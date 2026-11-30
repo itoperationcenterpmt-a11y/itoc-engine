@@ -5,7 +5,7 @@ const ADM = [
   ["sumber", "Data Sources", [["integrasi", "Integrations"], ["status", "Source Status"], ["pemetaan", "Mapping"], ["dilengkapi", "Needs Completion"]]],
   ["operasional", "Operations", [["personel", "Personnel"], ["tim", "Teams & Shifts"], ["parameter", "Targets & Parameters"], ["rumus", "Formulas"]]],
   ["notifikasi", "Notifications", [["smtp", "Email"], ["webhooks", "Webhooks"], ["schedules", "Scheduled Reports"], ["chatcmd", "Bot & Notifier API"]]],
-  ["sistem", "System", [["appearance", "Branding & Icons"], ["menu", "Menus & Widgets"], ["audit", "Audit Log"], ["sharelinks", "Share Links"], ["akses", "Page Access"], ["backup", "Backup & Restore"]]]
+  ["sistem", "System", [["tvview", "TV View"], ["appearance", "Branding & Icons"], ["menu", "Menus & Widgets"], ["audit", "Audit Log"], ["sharelinks", "Share Links"], ["akses", "Page Access"], ["backup", "Backup & Restore"]]]
 ];
 const COLN = {id: "ID", name: "Name", kind: "Type", aliases: "Aliases", active: "Active", sort: "Order", lat: "Latitude", lon: "Longitude", sys_name: "System Name", unit: "Unit", job: "Job Title",
   team_code: "Team Code", branch: "Branch", phone: "Phone", is_coordinator: "Coordinator", is_shared: "Shared", exclude_rank: "Exclude from Ranking", code: "Code", label: "Label",
@@ -94,6 +94,86 @@ function vSourceStatus() {
     S_.sources.map(s => [s.label, when(s), prog(s), ago(s.age_min), s.error ? {h: `<span class="errtx">${esc(String(s.error).slice(0, 140))}</span>`} : (s.last_msg || "–"), {h: pill((tone[s.state] || tone.off)[0], (tone[s.state] || tone.off)[1])}]), {empty: "No sources."})
     + `<h4 class="admsub">Sync Records</h4>` + tbl(["Time", "Source", "Result", "Rows", "Duration", "Message"], S_.log.map(l => [l.at.replace("T", " ").slice(0, 19), l.source, {h: !l.ok ? pill("crit", "Failed") : l.partial ? pill("warn", "Partial") : pill("good", "Success")}, l.rows, (l.ms / 1000).toFixed(1) + " s", l.msg]), {r: [3, 4], tall: true, empty: "No records."});
 }
+
+/* ---------- TV View (Monitoring Wall) ---------- */
+const TV = {d: null, view: "default", msg: null, busy: false};
+const tvSource = () => {
+  const P = CFG.params, rot = (P["ui.wall_rotate_tabs"] || []).filter(k => MODS[k]);
+  return {rotate: [...rot], slide: +P["ui.wall_slide_sec"] || 25, refresh: +P["ui.wall_refresh_sec"] || 60, max: +P["ui.wall_max_screens"] || 2, boards: JSON.parse(JSON.stringify(P["ui.wall_boards"] || {}))};
+};
+const tvBoard = key => ({...wbConf(key), ...(TV.d.boards[key] || {})});
+function vTvView() {
+  if (typeof WB_TILES === "undefined") { ensurePage("ringkasan").then(() => render(false)); return `<div class="empty sm">Loading TV View settings…</div>`; }
+  if (!TV.d) TV.d = tvSource();
+  const d = TV.d, can = CFG.me.is_admin, dis = can ? "" : " disabled";
+  const pages = Object.values(MODS).filter(m => !["admin", "report", "kelengkapan"].includes(m.key));
+  const nameOf = k => { const m = MODS[k] || {}; return (m.parent && MODS[m.parent] ? MODS[m.parent].label + " › " : "") + (m.label || k); };
+  const order = d.rotate.map((k, i) => `<li><b>${i + 1}. ${esc(nameOf(k))}</b><span class="acts"><button type="button" class="btn ghost sm" data-tv="up" data-k="${esc(k)}" aria-label="Move ${esc(nameOf(k))} up"${i ? "" : " disabled"}${dis}>▲</button><button type="button" class="btn ghost sm" data-tv="down" data-k="${esc(k)}" aria-label="Move ${esc(nameOf(k))} down"${i < d.rotate.length - 1 ? "" : " disabled"}${dis}>▼</button><button type="button" class="btn ghost sm" data-tv="drop" data-k="${esc(k)}"${dis}>Remove</button></span></li>`).join("");
+  const addable = pages.filter(m => !d.rotate.includes(m.key));
+  const num = (id, label, val, min, max, help) => `<div class="fld"><label for="${id}">${label}</label><input id="${id}" type="number" min="${min}" max="${max}" value="${val}"${dis}><span class="sub">${help}</span></div>`;
+  const profiles = CFG.profiles || [], b = tvBoard(TV.view);
+  const cardList = VIZ_WIDGETS.filter(w => /^viz-(gauge|spark|donut)-/.test(w.key));
+  const checks = (list, picked, attr) => `<div class="chkgrid">${list.map(([k, l]) => `<label class="chk"><input type="checkbox" ${attr}="${k}" ${picked.includes(k) ? "checked" : ""}${dis}> ${esc(l)}</label>`).join("")}</div>`;
+  const boardForm = b.mode === "layout" ? `<p class="sub">The TV shows the Overview exactly as this view lays it out (change it with <b>View → Customize this page</b> on the Overview), cut into screens.</p>` : `
+      <div class="fld wide"><label>Top cards (up to ${WB_CARDS_MAX}, left to right)</label><div class="tvcards">${[...Array(WB_CARDS_MAX).keys()].map(i => `<select data-tv-card="${i}" aria-label="Card ${i + 1}"${dis}><option value="">– empty –</option>${cardList.map(w => `<option value="${w.key}" ${b.cards[i] === w.key ? "selected" : ""}>${esc(w.title)}</option>`).join("")}</select>`).join("")}</div></div>
+      <div class="fld wide"><label>Live figures (middle row)</label>${checks(WB_TILES, b.tiles, "data-tv-tile")}</div>
+      <div class="fld wide"><label>Bottom panels</label>${checks(WB_PANELS, b.panels, "data-tv-panel")}</div>
+      <div class="fld wide"><label class="chk"><input type="checkbox" id="tvFresh" ${b.fresh ? "checked" : ""}${dis}> Show when each data source last updated</label></div>`;
+  return admTitle("TV View", "What the Monitoring Wall shows: the menus it rotates through, how long, and what the Overview looks like for each dashboard view.",
+      can ? `<button type="button" class="btn" data-tv="save"${TV.busy ? " disabled" : ""}>Save</button> <button type="button" class="btn ghost" data-tv="reset">Discard changes</button>` : "") +
+    (TV.msg ? `<div class="msg ${TV.msg.ok ? "ok" : "err"}">${esc(TV.msg.t)}</div>` : "") + `
+    <h4 class="admsub">1. Rotation</h4>
+    <ol class="tvorder">${order || `<li><span class="sub">No menu selected: the TV stays on the page it was started from.</span></li>`}</ol>
+    <div class="tbar">${can && addable.length ? `<select id="tvAdd" aria-label="Add a menu to the rotation"><option value="">+ Add a menu…</option>${addable.map(m => `<option value="${esc(m.key)}">${esc(nameOf(m.key))}</option>`).join("")}</select>` : ""}</div>
+    <div class="form formbox">${num("tvSlide", "Seconds per screen", d.slide, 5, 300, "20 to 30 seconds reads comfortably.")}${num("tvMax", "Screens per menu while rotating", d.max, 1, 6, "The first screens of a page carry its summary.")}${num("tvRefresh", "Data refresh (seconds)", d.refresh, 15, 600, "How often the TV fetches new figures.")}</div>
+    <h4 class="admsub">2. Overview on the TV, per dashboard view</h4>
+    <div class="seg tvviews">${profiles.map(p => `<button type="button" data-tv="view" data-k="${esc(p.key)}" aria-pressed="${p.key === TV.view}">${esc(p.name)}</button>`).join("")}</div>
+    <div class="form formbox">
+      <div class="fld wide"><label for="tvMode">Layout</label><select id="tvMode"${dis}><option value="board" ${b.mode !== "layout" ? "selected" : ""}>One-screen board (recommended for TV)</option><option value="layout" ${b.mode === "layout" ? "selected" : ""}>Follow this view's Overview layout (several screens)</option></select></div>
+      ${boardForm}
+      <div class="acts wide"><button type="button" class="btn ghost" data-tv="preview">Preview this view on TV</button>${TV.d.boards[TV.view] && can ? `<button type="button" class="btn ghost" data-tv="standard">Back to the standard setup</button>` : ""}<span class="sub">Preview uses the saved settings. Press Esc to leave it.</span></div>
+    </div>`;
+}
+/* keep what is typed while the form redraws */
+function tvRead() {
+  if (!TV.d || !$("tvSlide")) return;
+  TV.d.slide = +$("tvSlide").value || TV.d.slide; TV.d.max = +$("tvMax").value || TV.d.max; TV.d.refresh = +$("tvRefresh").value || TV.d.refresh;
+}
+document.addEventListener("change", e => {
+  if (S.tab !== "admin" || S.adm !== "tvview" || !TV.d) return;
+  const t = e.target; tvRead();
+  if (t.id === "tvAdd" && t.value) { TV.d.rotate.push(t.value); render(false); return; }
+  const isBoard = t.id === "tvMode" || t.id === "tvFresh" || t.dataset.tvCard !== undefined || t.dataset.tvTile !== undefined || t.dataset.tvPanel !== undefined;
+  if (!isBoard) return;
+  const b = JSON.parse(JSON.stringify(tvBoard(TV.view)));
+  if (t.id === "tvMode") b.mode = t.value;
+  else if (t.id === "tvFresh") b.fresh = t.checked;
+  else if (t.dataset.tvCard !== undefined) { const c = [...Array(WB_CARDS_MAX).keys()].map(i => { const el = document.querySelector(`[data-tv-card="${i}"]`); return el ? el.value : ""; }); b.cards = c.filter(Boolean); }
+  else { const attr = t.dataset.tvTile !== undefined ? "data-tv-tile" : "data-tv-panel", list = attr === "data-tv-tile" ? WB_TILES : WB_PANELS, picked = list.map(x => x[0]).filter(k => { const el = document.querySelector(`[${attr}="${k}"]`); return el && el.checked; }); b[attr === "data-tv-tile" ? "tiles" : "panels"] = picked; }
+  TV.d.boards[TV.view] = b; TV.msg = null; render(false);
+});
+document.addEventListener("click", async e => {
+  const el = e.target.closest("[data-tv]"); if (!el || !TV.d) return;
+  const a = el.dataset.tv, k = el.dataset.k; tvRead();
+  const move = step => { const i = TV.d.rotate.indexOf(k), j = i + step; if (i < 0 || j < 0 || j >= TV.d.rotate.length) return; [TV.d.rotate[i], TV.d.rotate[j]] = [TV.d.rotate[j], TV.d.rotate[i]]; };
+  if (a === "up") move(-1); else if (a === "down") move(1); else if (a === "drop") TV.d.rotate = TV.d.rotate.filter(x => x !== k);
+  else if (a === "view") TV.view = k;
+  else if (a === "standard") { delete TV.d.boards[TV.view]; }
+  else if (a === "reset") { TV.d = null; TV.msg = null; }
+  else if (a === "preview") {
+    WALL.restoreProfile = CFG.me.profile; CFG.me.profile = TV.view;                 // on screen only; the account keeps its own view
+    set({tab: "ringkasan"}); setWall(true); WALL.rotate = false; updateWallBar(); return;
+  } else if (a === "save") {
+    TV.busy = true; render(false);
+    try {
+      for (const [key, value] of [["ui.wall_rotate_tabs", TV.d.rotate], ["ui.wall_slide_sec", TV.d.slide], ["ui.wall_max_screens", TV.d.max], ["ui.wall_refresh_sec", TV.d.refresh], ["ui.wall_boards", TV.d.boards]])
+        await send("/api/admin/params/" + key, {value}, "PUT");
+      await reloadConfig(); WALL.customSlideSec = null; TV.d = null; TV.msg = {ok: true, t: "TV View saved. A TV that is already running picks it up when its page is reloaded."};
+    } catch (er) { TV.msg = {ok: false, t: er.message}; }
+    TV.busy = false;
+  }
+  render(false);
+});
 
 /* ---------- events ---------- */
 document.addEventListener("click", async e => {
@@ -482,9 +562,9 @@ function vAdmin() {
   if (S.adm === "pengguna") {
     const allU = V.users || [];
     const uq = (S.uQ || "").trim().toLowerCase(), ur = S.uRoleF || "";
-    const filtU = allU.filter(u => (!uq || (u.name + " " + u.u + " " + (u.site || "")).toLowerCase().includes(uq)) && (!ur || u.role === ur));
+    const filtU = allU.filter(u => (!uq || (u.name + " " + u.u + " " + (u.email || "") + " " + (u.site || "")).toLowerCase().includes(uq)) && (!ur || u.role === ur));
     const uRows = filtU.map(u => [
-      {h: `<span style="display:inline-flex;align-items:center;gap:8px">${pav(u.name || u.u, 1)}<span><b>${esc(u.name)}</b>${u.active ? "" : ` <span class="tag warn">Inactive</span>`}<span class="sub" style="display:block">@${esc(u.u)}</span></span></span>`},
+      {h: `<span style="display:inline-flex;align-items:center;gap:8px">${pav(u.name || u.u, 1)}<span><b>${esc(u.name)}</b>${u.active ? "" : ` <span class="tag warn">Inactive</span>`}<span class="sub" style="display:block">@${esc(u.u)}${u.email ? " · " + esc(u.email) : ` <span class="tag warn">No email</span>`}</span></span></span>`},
       {h: `<span class="tag" title="${esc(roleAccess(u.role))}">${esc(ROLES[u.role] || u.role)}</span>`},
       u.site || "All allowed",
       dtime(u.last),
@@ -495,6 +575,7 @@ function vAdmin() {
     ${S.addUser || eu ? `<form id="uF" class="form formbox" style="margin-bottom:12px">
       <div class="fld"><label for="uU">Username *</label><input id="uU" type="text" value="${eu ? esc(eu.u) : ""}" ${eu ? "readonly" : ""}></div>
       <div class="fld"><label for="uN">Name *</label><input id="uN" type="text" value="${eu ? esc(eu.name) : ""}"></div>
+      <div class="fld"><label for="uE">Email *</label><input id="uE" type="email" required maxlength="160" autocomplete="off" value="${eu ? esc(eu.email || "") : ""}"></div>
       <div class="fld"><label for="uR">Role *</label><select id="uR" ${isSelf ? "disabled" : ""}>${Object.entries(ROLES).map(([k, v]) => `<option value="${k}" ${eu && eu.role === k ? "selected" : ""}>${v}</option>`).join("")}</select></div>
       <div class="fld"><label for="uS">Branch (EOS only)</label><select id="uS"><option value="">–</option>${CFG.sites.map(x => `<option ${eu && eu.site === x ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></div>
       ${eu ? `<div class="fld"><label for="uAct">Account Status</label><select id="uAct" ${isSelf ? "disabled" : ""}><option value="1" ${eu.active ? "selected" : ""}>Active</option><option value="0" ${!eu.active ? "selected" : ""}>Inactive (Disabled)</option></select></div>` : ""}
@@ -506,7 +587,7 @@ function vAdmin() {
         <span class="msg err" id="uMsg"></span>
       </div></form>` : ""}
     <div class="toolbar mbar"><input type="search" id="uQ" class="msearch" value="${esc(S.uQ || "")}" placeholder="Search name, @username, or branch" aria-label="Search users"><select id="uRoleF" aria-label="Filter by role"><option value="">All roles</option>${Object.entries(ROLES).map(([k, v]) => `<option value="${esc(k)}" ${ur === k ? "selected" : ""}>${esc(v)}</option>`).join("")}</select><span class="sub">${fmt(filtU.length)} of ${fmt(allU.length)} shown</span></div>
-    ${tbl(["User", "Role", "Location Scope", "Last Login", "Actions"], uRows, {pageSize: 15, tall: true, empty: "No users match this filter."})}`;
+    ${tbl(["User", "Role", "Location Scope", "Last Login", "Actions"], uRows, {tools: false, tall: true, empty: "No users match this filter."})}`;
   }
   if (S.adm === "integrasi") body = vIntegrations();
   if (S.adm === "apikeys") body = vApiKeys();
@@ -527,6 +608,7 @@ function vAdmin() {
   if (S.adm === "status") body = vSourceStatus();
   if (S.adm === "akses") body = vAccess();
   if (S.adm === "appearance") body = vAppearance();
+  if (S.adm === "tvview") body = vTvView();
   if (S.adm === "audit") body = vAudit();
   if (S.adm === "backup") body = vBackup();
   return `<div class="grid"><section class="panel c12">${admNav()}${body}</section></div>`;

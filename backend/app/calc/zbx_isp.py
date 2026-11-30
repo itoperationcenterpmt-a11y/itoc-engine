@@ -59,6 +59,20 @@ def _resolve_loc(h: M.ZbxHost, cmap: dict, amap: dict) -> str:
     return fb.title() if fb != "-" else "-"
 
 
+def host_locator(db: Session):
+    """Function (ZbxHost) -> location name. The location is not stored on the host; this uses the same rules as the pages:
+    ISP hosts as on the NOC page (subzone first), all other hosts as on the Devices page (group code)."""
+    amap = _alias_map(db)
+    cmap = {m.code.lower(): m.site for m in db.query(M.ZbxLocMap) if m.site}
+
+    def loc(h: M.ZbxHost) -> str:
+        if _is_isp(h):
+            return _resolve_loc(h, cmap, amap)
+        c = (h.code or "").lower()
+        return cmap.get(c) or amap.get(c) or h.code or "-"
+    return loc
+
+
 def _agg(items: list) -> dict:
     c = {k: 0 for k in ("up", "down", "degraded", "maintenance", "disabled")}
     for h, _, _ in items:

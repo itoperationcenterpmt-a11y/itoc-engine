@@ -61,6 +61,7 @@ class User(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     username: Mapped[str] = mapped_column(String(60), unique=True)
     full_name: Mapped[str] = mapped_column(String(120))
+    email: Mapped[str | None] = mapped_column(String(160))   # required for new accounts; SSO finds the account by this address (NULL only on older accounts)
     role_key: Mapped[str] = mapped_column(ForeignKey("role.key"))
     password_hash: Mapped[str] = mapped_column(String(120))
     active: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -69,6 +70,9 @@ class User(Base):
     site: Mapped[str | None] = mapped_column(String(120))  # untuk role EOS: batasi ke branch sendiri
     profile: Mapped[str] = mapped_column(String(40), default="default", server_default="default")   # chosen dashboard profile
     role: Mapped[Role] = relationship(lazy="joined")
+
+
+Index("ux_app_user_email", func.lower(User.email), unique=True)
 
 
 class Site(Base):

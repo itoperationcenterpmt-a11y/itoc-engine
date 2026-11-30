@@ -6,14 +6,15 @@ try { if (localStorage.getItem("itoc.rail")) { document.addEventListener("DOMCon
    fetched the first time the page opens (ensurePage). FILE_DEPS lists the shared pieces a file needs;
    widget scripts (devices, wifi, xdr, cctv) are fetched when the page's data includes them, because the
    widget catalog and Overview tiles call their functions. */
-const PAGE_FILE = {report: "page-report.js", ringkasan: "page-ringkasan.js", servicedesk: "page-servicedesk.js", noc: "page-noc.js", soc: "page-soc.js",
+const PAGE_FILE = {executive: "page-executive.js", report: "page-report.js", ringkasan: "page-ringkasan.js", servicedesk: "page-servicedesk.js", noc: "page-noc.js", soc: "page-soc.js",
   devices: "devices.js", devnet: "devices.js", devcctv: "devices.js", devops: "devices.js", wifi: "wifi.js", xdr: "xdr.js", cctv: "cctv.js",
   internet: "internet.js", kuma: "kuma.js", insight: "insight.js", network: "groups.js", cyber: "groups.js",
   jadwal: "page-jadwal.js", serahterima: "page-handover.js", kelengkapan: "page-data.js", admin: "admin.js"};
 const FILE_DEPS = {
+  "page-report.js": ["insight.js"],
   "vendor/leaflet/leaflet.js": [], "devices.js": ["vendor/leaflet/leaflet.js", "insight.js"], "wifi.js": ["insight.js"], "xdr.js": ["insight.js"], "cctv.js": ["insight.js"],
   "page-zbxisp.js": ["insight.js"], "groups.js": ["wifi.js", "xdr.js", "page-zbxisp.js", "insight.js"], "internet.js": ["page-soc.js"], "page-soc.js": ["insight.js"], "page-noc.js": ["insight.js", "page-zbxisp.js"], "page-servicedesk.js": ["insight.js"],
-  "page-ringkasan.js": ["insight.js", "wifi.js", "xdr.js", "page-zbxisp.js"], "page-jadwal.js": ["page-handover.js"], "admin.js": ["integrations.js"], "integrations.js": ["admin.js"]
+  "page-ringkasan.js": ["insight.js", "wifi.js", "xdr.js", "page-zbxisp.js", "page-wall.js"], "page-executive.js": ["insight.js", "wifi.js", "xdr.js", "page-zbxisp.js"], "page-jadwal.js": ["page-handover.js"], "admin.js": ["integrations.js"], "integrations.js": ["admin.js"]
 };
 const WIDGET_FILE = {dev: "devices.js", xdr: "xdr.js", cctv: "cctv.js", wifi: "wifi.js", zbx_isp: "page-zbxisp.js"};   // data key in V → script that renders its widgets
 const JS_LOADED = {};
@@ -35,6 +36,19 @@ function pageFiles(tab) {
   Object.keys(WIDGET_FILE).forEach(k => { if (V && V[k]) add(WIDGET_FILE[k]); });
   return out;
 }
+/* A link to one panel: scroll there once the page has drawn it */
+let WANT_PANEL = null;
+function showWantedPanel() {
+  const w = WANT_PANEL;
+  if (!w || w.tab !== S.tab) return;
+  const h = [...$("view").querySelectorAll(".panel h2")].find(x => x.textContent.trim().startsWith(w.title));
+  if (!h || $("view").classList.contains("loading")) { if (Date.now() > w.until) WANT_PANEL = null; return; }
+  WANT_PANEL = null;
+  const p = h.closest(".panel"); p.classList.remove("secx");
+  const jump = () => { if (p.isConnected) p.scrollIntoView({block: "start"}); };
+  requestAnimationFrame(() => { jump(); p.classList.add("flash"); setTimeout(() => p.classList.remove("flash"), 1800); });
+  setTimeout(jump, 900);                                      // panels above that load their own data (SLA countdown) change the height afterwards
+}
 async function ensurePage(tab) {
   for (const f of pageFiles(tab)) await loadScript(f);
   if (!BASEMAP_ASKED && typeof loadBasemap === "function") {          // devices map background: loaded once, then the map pages are redrawn
@@ -42,8 +56,11 @@ async function ensurePage(tab) {
     loadBasemap().then(() => { if (BASEMAP && (DEVTAB(S.tab) || S.tab === "ringkasan")) render(false); });
   }
 }
+const zf = () => +document.documentElement.style.zoom || 1;     // display zoom in use (see theme.js)
+/* the Admin script loads the first time Admin opens */
+const admGoWhenReady = (page, tries = 40) => { if (typeof admGo === "function" && S.tab === "admin") admGo(page); else if (tries) setTimeout(() => admGoWhenReady(page, tries - 1), 150); };
 const devMaps = () => { if (typeof initDevMaps === "function") initDevMaps(); };
-const VIEWS = {report: () => vReport(), ringkasan: () => vRingkasan(), servicedesk: () => vSD(), noc: () => vNoc(), kuma: () => vKuma(), soc: () => vSoc(),
+const VIEWS = {executive: () => vExecutive(), report: () => vReport(), ringkasan: () => vRingkasan(), servicedesk: () => vSD(), noc: () => vNoc(), kuma: () => vKuma(), soc: () => vSoc(),
   devices: () => vDevices(), devnet: () => vDevices(), devcctv: () => vDevices(), devops: () => vDevices(), wifi: () => vWifi(), xdr: () => vXdr(), cctv: () => vCctv(),
   internet: () => vInternet(), insight: () => vInsight(), network: () => vNetwork(), cyber: () => vCyber(), jadwal: () => vJadwal(), serahterima: () => vHo(), incidents: () => vIncidents(),
   kelengkapan: () => vData(), admin: () => vAdmin()};
@@ -93,7 +110,9 @@ function buildWallSlides(keepIdx) {
     else { cur.push(...row.els); curH += addH; }
   });
   if (cur.length) slides.push(cur);
-  WALL.slides = slides.length ? slides : [items];
+  const rotating = WALL.rotate && wallRotationList().length > 1;
+  const maxScreens = Math.max(1, +(CFG.params["ui.wall_max_screens"] || 2));
+  WALL.slides = slides.length ? (rotating ? slides.slice(0, maxScreens) : slides) : [items];   // rotating: only the first screens of a menu; "Loop this page" shows them all
   WALL.idx = keepIdx ? Math.min(WALL.idx, WALL.slides.length - 1) : 0;
   showWallSlide(WALL.idx, false);
 }
@@ -125,18 +144,26 @@ function wallStep(dir) {
   }
   showWallSlide(next);
 }
+/* The Overview board fills what is left under the wall bar. The bar can wrap to two rows (long view names, narrow screens), so measure it last. */
+function fitWallBoard() {
+  const board = WALL.on && $("view").querySelector(".wallboard");
+  if (board && window.innerWidth > 1100) board.style.height = Math.max(520, window.innerHeight - Math.round(board.getBoundingClientRect().top + window.scrollY) - 14) + "px";
+  if (board && typeof wbTrim === "function") { fitCharts(); wbTrim(); }
+}
 function updateWallBar() {
   if (!WALL.on) return;
+  requestAnimationFrame(fitWallBoard);
   const t = $("wallTitle"), s = $("wallSub"), cd = $("wallCd"), sl = $("wallSl"), pl = $("wallPlay"), dots = $("wallDots"), prog = $("wallProg"), rb = $("wallRotBtn"), sel = $("wallSecSel");
   const n = WALL.slides.length || 1, curSec = wallCfgSlide(), rot = wallRotationList();
   if (t) t.textContent = $("ptitle").textContent || BRAND;
-  if (s) s.textContent = ctxTxt();
   if (sl) sl.textContent = (WALL.idx + 1) + " / " + n;
-  if (pl) { pl.textContent = WALL.paused ? "▶" : "⏸"; pl.title = WALL.paused ? "Resume slideshow (Space)" : "Pause slideshow (Space)"; }
+  const dw = $("wallDots"); if (dw) dw.title = "Screen " + (WALL.idx + 1) + " of " + n;
+  if (pl) { const want = WALL.paused ? "play" : "pause"; if (pl.dataset.state !== want) { pl.dataset.state = want; pl.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${WALL.paused ? '<path d="M8 5l11 7-11 7z"/>' : '<path d="M8 5v14M16 5v14"/>'}</svg>`; pl.title = WALL.paused ? "Resume (Space)" : "Pause (Space)"; pl.setAttribute("aria-label", WALL.paused ? "Resume" : "Pause"); } }
   if (dots) dots.innerHTML = Array.from({length: n}, (_, i) => `<button type="button" data-wdot="${i}" class="${i === WALL.idx ? "on" : ""}" aria-label="Slide ${i + 1}"></button>`).join("");
-  if (rb) { rb.hidden = rot.length < 2; rb.textContent = WALL.rotate ? "Rotate menus (" + rot.length + ")" : "Loop this page"; }
+  if (rb) { const tip = WALL.rotate ? "Rotating through " + rot.length + " menus. Click to stay on this page." : "Staying on this page. Click to rotate through " + rot.length + " menus."; rb.hidden = rot.length < 2; rb.setAttribute("aria-pressed", String(WALL.rotate)); rb.title = tip; rb.setAttribute("aria-label", tip); }
+  const pw = $("wallProfWrap"); if (pw) { pw.hidden = ((CFG && CFG.profiles) || []).length < 2; pw.title = "Dashboard view: " + ((((CFG && CFG.profiles) || []).find(p => p.key === curProfile()) || {}).name || ""); }
   if (sel) {
-    if (![...sel.options].some(o => +o.value === curSec)) sel.insertAdjacentHTML("afterbegin", `<option value="${curSec}">${curSec}s / slide</option>`);
+    if (![...sel.options].some(o => +o.value === curSec)) sel.insertAdjacentHTML("afterbegin", `<option value="${curSec}">${curSec}s</option>`);
     sel.value = String(curSec);
   }
   const wp = $("wallProfSel"), P = (CFG && CFG.profiles) || [];
@@ -144,12 +171,13 @@ function updateWallBar() {
     wp.hidden = P.length < 2;
     if (!wp.hidden) wp.innerHTML = P.map(p => `<option value="${esc(p.key)}" ${p.key === curProfile() ? "selected" : ""}>${esc(p.name)}</option>`).join("");
   }
-  if (cd) cd.textContent = "Refresh " + WALL.refLeft + "s";
+  if (cd) cd.textContent = WALL.refLeft + "s";
   if (prog) prog.style.width = Math.max(0, Math.min(100, (WALL.slideLeft / curSec) * 100)).toFixed(1) + "%";
 }
 function setWall(on) {
   WALL.on = !!on;
   document.body.classList.toggle("wall", WALL.on);
+  applyZoom();                                                // the wall is drawn at full size, the dashboard is fitted again afterwards
   if (WALL.on) {
     WALL.paused = false;
     WALL.slideSec = wallCfgSlide(); WALL.slideLeft = WALL.slideSec;
@@ -160,11 +188,14 @@ function setWall(on) {
     renderDuty();
     window.scrollTo({top: 0});
     if (document.documentElement.requestFullscreen && !document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {});
-    requestAnimationFrame(() => buildWallSlides(false));
+    if (S.tab === "ringkasan") render(false);                 // the Overview has its own one-screen wall board; render() then builds the slides
+    else requestAnimationFrame(() => buildWallSlides(false));
   } else {
     wallCollectItems().forEach(el => el.classList.remove("wslide-hide", "wslide-in", "wslide-full"));
     if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(() => {});
     window.dispatchEvent(new Event("resize"));
+    if (WALL.restoreProfile !== undefined) { CFG.me.profile = WALL.restoreProfile; delete WALL.restoreProfile; render(false); }   // end of a preview
+    else if (S.tab === "ringkasan") render(false);
   }
 }
 let _wallResizeT = null, _wallW = 0, _wallH = 0;
@@ -213,7 +244,7 @@ function groupSections() {
   const kp = grid.querySelector(":scope > [data-wkey=\"kpis\"]"); if (kp) grid.insertBefore(kp, jump);                  /* the KPI strip stays above the group headings */
   sets.forEach(g => {
     if (flat) st[g.i] = true; else if (st[g.i] === undefined) st[g.i] = !!g.first;
-    const h = document.createElement(flat ? "div" : "button"); if (!flat) h.type = "button"; h.className = "sechd" + (flat ? " flat" : ""); h.dataset.sec = g.i; if (!flat) h.setAttribute("aria-expanded", st[g.i]);
+    const h = document.createElement(flat ? "div" : "button"); if (!flat) h.type = "button"; h.className = "sechd" + (flat ? " flat" : ""); h.dataset.sec = g.i; if (flat && g === sets[0]) h.classList.add("lead"); if (!flat) h.setAttribute("aria-expanded", st[g.i]);
     h.innerHTML = `<b>${esc(g.label)}</b><span class="sub">${g.ps.length} widget${g.ps.length > 1 ? "s" : ""}</span>${flat ? "" : `<span class="sechint">${st[g.i] ? "Hide" : "Show"}</span>`}`;
     grid.insertBefore(h, ph);
     g.ps.forEach(p => { p.dataset.secm = g.i; p.classList.toggle("secx", !st[g.i]); grid.insertBefore(p, ph); });
@@ -228,13 +259,13 @@ function toggleSec(i, force) {
   const h = $("view").querySelector(`.sechd[data-sec="${i}"]`); if (h) { h.setAttribute("aria-expanded", on); h.querySelector(".sechint").textContent = on ? "Hide" : "Show"; }
   window.dispatchEvent(new Event("resize"));                                                                                 /* maps and charts inside a folded group measure themselves again */
 }
-const RELOAD = ["tab", "preset", "from", "to", "sf", "site", "cmp", "sensor", "rpreset", "kind", "dstat", "grp", "dtype", "rgrp", "rtech", "risp"];
+const RELOAD = ["tab", "preset", "from", "to", "sf", "site", "cmp", "sensor", "rpreset", "rkind", "rsecs", "kind", "dstat", "grp", "dtype", "rgrp", "rtech", "risp"];
 let seq = 0;
 async function render(reload) {
   writeHash(); renderShell(!!reload);
   const tab = S.tab;
   if (reload) {
-    const q = new URLSearchParams({from: S.from, to: S.to, shift: S.sf, site: S.site, cmp: S.cmp, sensor: S.sensor, preset: S.rpreset, kind: S.kind, dstat: S.dstat, grp: S.grp, dtype: S.dtype, ...ticketQ()}), my = ++seq;
+    const q = new URLSearchParams({from: S.from, to: S.to, shift: S.sf, site: S.site, cmp: S.cmp, sensor: S.sensor, preset: S.rpreset, rkind: S.rkind === "custom" ? ((S.rsecs || []).length ? "custom:" + S.rsecs.join(",") : "summary") : (S.rkind || "summary"), kind: S.kind, dstat: S.dstat, grp: S.grp, dtype: S.dtype, ...ticketQ()}), my = ++seq;
     $("view").classList.add("loading"); $("view").setAttribute("aria-busy", "true");
     try { const v = await api(`/api/view/${S.tab}?${q}`); if (my !== seq) return; V = v; }
     catch (e) { if (my === seq) { $("view").innerHTML = `<div class="grid"><section class="panel c12">${empty(esc(e.message))}</section></div>`; } return; }
@@ -244,7 +275,7 @@ async function render(reload) {
   try {
     await ensurePage(tab);
     if (S.tab !== tab) return;                                   // the user moved to another page while the script loaded
-    $("view").innerHTML = VIEWS[S.tab](); $("view").dataset.tab = S.tab; if (S.tab === "admin" && !CFG.me.is_admin) lockAdmin(); applyLayout(); kpiCols(); groupSections(); devMaps(); if (S.tab === "jadwal") { const td = $("view").querySelector(".sched .h.today"); if (td && td.scrollIntoView) td.scrollIntoView({inline: "center", block: "nearest"}); } if (WALL.on) requestAnimationFrame(() => buildWallSlides(WALL._keepIdx)); WALL._keepIdx = false;
+    $("view").innerHTML = VIEWS[S.tab](); $("view").dataset.tab = S.tab; if (S.tab === "admin" && !CFG.me.is_admin) lockAdmin(); applyLayout(); kpiCols(); groupSections(); devMaps(); showWantedPanel(); if (S.tab === "jadwal") { const td = $("view").querySelector(".sched .h.today"); if (td && td.scrollIntoView) td.scrollIntoView({inline: "center", block: "nearest"}); } if (WALL.on) requestAnimationFrame(() => buildWallSlides(WALL._keepIdx)); WALL._keepIdx = false;
   } catch (e) { console.error(e); $("view").innerHTML = `<div class="grid"><section class="panel c12">${empty("Could not display the page: " + esc(e.message))}</section></div>`; }
 }
 /* Read-only Admin (role with admin_view but not is_admin): every edit control is hidden; the server still rejects changes. */
@@ -288,11 +319,13 @@ function closePops() {
 }
 function profileSwitcher(on) {
   const w = $("profWrap"), P = CFG.profiles || [];
-  w.hidden = !(on && P.length > 1);
+  w.hidden = !(on && (P.length > 1 || CFG.me.is_admin));
   if (w.hidden) return;
   $("profSel").innerHTML = P.map(p => `<option value="${esc(p.key)}" ${p.key === curProfile() ? "selected" : ""} title="${esc(p.description || "")}">${esc(p.name)}</option>`).join("");
-  const pop = $("profPop");
-  if (pop) pop.innerHTML = `<div class="pop-hd"><b>Dashboard Profile</b><small>Switch layout preset</small></div>` + P.map(p => `<button type="button" role="menuitem" data-pick-prof="${esc(p.key)}" class="${p.key === curProfile() ? "on" : ""}" title="${esc(p.description || "")}"><span>${esc(p.name)}</span>${p.key === curProfile() ? "<b>✓</b>" : ""}</button>`).join("");
+  const cur = P.find(p => p.key === curProfile()) || P[0] || {name: "Default"}, nm = $("profName"), pop = $("profPop");
+  if (nm) nm.textContent = cur.name;
+  if (pop) pop.innerHTML = `<div class="pop-hd"><b>Dashboard view</b><small>What your pages show. Saved to your account.</small></div>` + P.map(p => `<button type="button" role="menuitem" data-pick-prof="${esc(p.key)}" class="${p.key === curProfile() ? "on" : ""}"><span>${esc(p.name)}</span>${p.key === curProfile() ? "<b>✓</b>" : "<b></b>"}<small>${esc(p.description || "")}</small></button>`).join("") +
+    (CFG.me.is_admin ? `<div class="pop-foot"><button type="button" role="menuitem" data-layopen>Customize this page</button>${MODS.admin ? `<button type="button" role="menuitem" data-tvopen>TV View settings</button>` : ""}</div>` : "");
 }
 function applyLayout() {
   const v = $("view"), on = LAYOUT_PAGES.includes(S.tab);
@@ -430,8 +463,8 @@ async function resetLayout() {
   CFG.layouts = (CFG.layouts || []).filter(x => !(x.profile === pf && x.page === S.tab && x.role === S.layRole));
   set({layEdit: false});
 }
-document.addEventListener("input", e => { const t = e.target; if (t.id === "wpq") { applyWP(); return; } if (t.id === "dq" && S.tab === "wifi") { applyWF(); return; } if (t.id === "dq") { const q = t.value.trim().toLowerCase(); document.querySelectorAll("#dlist tbody tr").forEach(r => { r.hidden = !!q && !r.textContent.toLowerCase().includes(q); }); return; } if (t.id === "mq") { const q = t.value.trim().toLowerCase(); document.querySelectorAll(".mcard,.pcard").forEach(c => { c.hidden = !!q && !c.dataset.q.includes(q); }); return; } if (t.dataset && t.dataset.layTitle !== undefined) t.closest(".wblock").dataset.title = t.value; });
-const set = (o, keepMsg) => { if (o.tab !== undefined && o.tab !== S.tab) Object.assign(o, {kind: "", grp: "", dtype: "", dstat: ""}); const re = Object.keys(o).some(k => RELOAD.includes(k) && o[k] !== S[k]); Object.assign(S, o); if (!keepMsg) S.msg = ""; render(re); };
+document.addEventListener("input", e => { const t = e.target; if (t.id === "mq") { const q = t.value.trim().toLowerCase(); document.querySelectorAll(".mcard,.pcard").forEach(c => { c.hidden = !!q && !c.dataset.q.includes(q); }); return; } if (t.dataset && t.dataset.layTitle !== undefined) t.closest(".wblock").dataset.title = t.value; });
+const set = (o, keepMsg) => { if (o.tab !== undefined && o.tab !== S.tab) o = {kind: "", grp: "", dtype: "", dstat: "", ...o}; const re = Object.keys(o).some(k => RELOAD.includes(k) && o[k] !== S[k]); Object.assign(S, o); if (!keepMsg) S.msg = ""; render(re); };
 const refresh = (o, keepMsg) => { Object.assign(S, o || {}); if (!keepMsg) S.msg = ""; render(true); };
 async function reloadConfig() { applyConfig(await api("/api/config")); }
 
@@ -575,7 +608,8 @@ document.addEventListener("click", async e => {
     else if (b.id === "wallPlay") { WALL.paused = !WALL.paused; updateWallBar(); return; }
     else if (b.id === "wallRotBtn") { WALL.rotate = !WALL.rotate; updateWallBar(); return; }
     else if (d.wdot !== undefined) { showWallSlide(+d.wdot); return; }
-    else if (b.id === "layBtn") set({layEdit: !S.layEdit, layRole: "", layProfile: curProfile()});
+    else if (b.id === "layBtn" || d.layopen !== undefined) { closePops(); set({layEdit: !S.layEdit, layRole: "", layProfile: curProfile()}); }
+    else if (d.tvopen !== undefined) { closePops(); set({tab: "admin"}); admGoWhenReady("tvview"); }
     else if (b.id === "profNew") await profileNew();
     else if (b.id === "profRename") await profileRename();
     else if (b.id === "profDel") await profileDelete();
@@ -591,7 +625,7 @@ document.addEventListener("click", async e => {
     else if (b.id === "moreBtn") { openSheet(true); }
     else if (d.closeSheet !== undefined) { openSheet(false); }
     else if (d.tab) { openSheet(false); set({tab: d.tab, hoForm: false, closing: null}); window.scrollTo({top: 0}); }
-    else if (d.go) { set({tab: d.go}); window.scrollTo({top: 0}); }
+    else if (d.go) { if (d.goto) WANT_PANEL = {tab: d.go, title: d.goto, until: Date.now() + 15000}; set({tab: d.go}); if (!d.goto) window.scrollTo({top: 0}); }
     else if (b.id === "pwT") { const i = $("lP"), show = i.type === "password"; i.type = show ? "text" : "password"; b.setAttribute("aria-pressed", String(show)); b.setAttribute("aria-label", show ? "Hide password" : "Show password"); }
     else if (b.id === "tsX") { await send("/api/admin/turnstile", {site_key: $("tsK").value, clear_secret: true}, "PUT"); S.params = null; refresh({msg: "Secret removed."}, true); }
     else if (d.pgdel !== undefined) { b.closest(".pgrp").remove(); }
@@ -650,8 +684,6 @@ document.addEventListener("change", async e => {
   else if (t.id === "layProf") set({layProfile: t.value});
   else if (t.id === "profSel" || t.id === "wallProfSel") { await send("/api/me/profile", {profile: t.value}, "PUT"); CFG.me.profile = t.value; render(false); }
   else if (t.id === "wallSecSel") { WALL.customSlideSec = +t.value || 15; WALL.slideLeft = wallCfgSlide(); updateWallBar(); }
-  else if (t.dataset.wf !== undefined) applyWF();
-  else if (t.dataset.wp !== undefined) applyWP();
   else if (t.dataset.wgroup !== undefined) {   // change the group filter on a map widget without adding a new widget
     const blk = t.closest(".wblock"), key = t.value ? "dev-map:" + encodeURIComponent(t.value) : "dev-map", w = widgetFind(key); if (!w) return;
     const {el} = widgetBlock(w), size = blk.dataset.size || w.size; el.className = el.className.replace(SZ, "").trim() + " " + size; el.dataset.size = size; el.dataset.title = blk.dataset.title || "";
@@ -685,7 +717,6 @@ document.addEventListener("change", async e => {
   }
 });
 document.addEventListener("input", e => {
-  if (e.target.id === "zq" && typeof applyZispFilter === "function") applyZispFilter();
 });
 document.addEventListener("submit", async e => {
   e.preventDefault(); const f = e.target, v = id => ($(id) ? $(id).value.trim() : "");
@@ -705,8 +736,8 @@ document.addEventListener("submit", async e => {
     refresh({msg: errs.length ? "Some failed: " + errs.join("; ") : changed.length ? `Saved (${changed.length} parameters). All figures are recalculated.` : "No changes."}, true);
   }
   if (f.id === "uF") {
-    if (S.editUser) { try { const b = {full_name: v("uN"), site: v("uS") || ""}; if (!$("uR").disabled) b.role_key = v("uR"); if ($("uAct") && !$("uAct").disabled) b.active = $("uAct").value === "1"; await send("/api/admin/users/" + encodeURIComponent(S.editUser), b, "PATCH"); await reloadConfig(); refresh({editUser: "", msg: `Account ${S.editUser} updated.`}, true); } catch (err) { $("uMsg").textContent = err.message; } return; }
-    try { const r = await send("/api/admin/users", {username: v("uU"), full_name: v("uN"), role_key: v("uR"), site: v("uS") || null}); refresh({addUser: false, msg: `Account ${v("uU")} created. Initial password: ${r.initial_password} (must be changed at first login).`}, true); }
+    if (S.editUser) { try { const b = {full_name: v("uN"), email: v("uE"), site: v("uS") || ""}; if (!$("uR").disabled) b.role_key = v("uR"); if ($("uAct") && !$("uAct").disabled) b.active = $("uAct").value === "1"; await send("/api/admin/users/" + encodeURIComponent(S.editUser), b, "PATCH"); await reloadConfig(); refresh({editUser: "", msg: `Account ${S.editUser} updated.`}, true); } catch (err) { $("uMsg").textContent = err.message; } return; }
+    try { const r = await send("/api/admin/users", {username: v("uU"), full_name: v("uN"), email: v("uE"), role_key: v("uR"), site: v("uS") || null}); refresh({addUser: false, msg: `Account ${v("uU")} created. Initial password: ${r.initial_password} (must be changed at first login).`}, true); }
     catch (err) { $("uMsg").textContent = err.message; }
   }
   if (f.id === "mF") {
@@ -753,11 +784,12 @@ document.addEventListener("pointerdown", e => {
   if (!el) { tip.hidden = true; return; }
   tip.textContent = el.dataset.tip; tip.hidden = false;
   const w = tip.offsetWidth, h = tip.offsetHeight;
-  tip.style.left = Math.max(8, Math.min(innerWidth - w - 8, e.clientX - w / 2)) + "px";
-  tip.style.top = Math.max(8, e.clientY - h - 14) + "px";
+  const z = zf();
+  tip.style.left = Math.max(8, Math.min(innerWidth / z - w - 8, e.clientX / z - w / 2)) + "px";
+  tip.style.top = Math.max(8, e.clientY / z - h - 14) + "px";
 });
-document.addEventListener("pointermove", e => { if (tip.hidden) return; const w = tip.offsetWidth, h = tip.offsetHeight; tip.style.left = Math.min(innerWidth - w - 8, e.clientX + 12) + "px"; tip.style.top = (e.clientY + 14 + h > innerHeight ? e.clientY - h - 10 : e.clientY + 14) + "px"; });
-document.addEventListener("focusin", e => { const el = e.target.closest(".ib"); if (!el) return; const r = el.getBoundingClientRect(); tip.textContent = el.dataset.tip; tip.hidden = false; tip.style.left = Math.min(innerWidth - tip.offsetWidth - 8, r.left) + "px"; tip.style.top = r.bottom + 6 + "px"; });
+document.addEventListener("pointermove", e => { if (tip.hidden) return; const z = zf(), w = tip.offsetWidth, h = tip.offsetHeight, x = e.clientX / z, y = e.clientY / z; tip.style.left = Math.min(innerWidth / z - w - 8, x + 12) + "px"; tip.style.top = (y + 14 + h > innerHeight / z ? y - h - 10 : y + 14) + "px"; });
+document.addEventListener("focusin", e => { const el = e.target.closest(".ib"); if (!el) return; const z = zf(), r = el.getBoundingClientRect(); tip.textContent = el.dataset.tip; tip.hidden = false; tip.style.left = Math.min(innerWidth / z - tip.offsetWidth - 8, r.left / z) + "px"; tip.style.top = r.bottom / z + 6 + "px"; });
 document.addEventListener("focusout", () => { tip.hidden = true; });
 setInterval(() => {
   if (!CFG || $("app").hidden || document.hidden) return;
@@ -777,7 +809,7 @@ setInterval(() => {
 function showLogin(msg, change) {
   $("app").hidden = true; $("login").hidden = false;
   const ssoErr = new URLSearchParams(location.search).get("sso_err");
-  const ssoErrMap = {not_registered: "Your SSO account is not registered yet. Contact an administrator.", domain_denied: "Your email domain is not permitted for SSO sign-in.", inactive: "Your account is currently disabled.", expired_state: "SSO session expired. Please try again.", invalid_state: "Invalid SSO state. Please try again.", token_failed: "SSO authentication failed with identity provider."};
+  const ssoErrMap = {not_registered: "Your SSO account is not registered yet. Contact an administrator.", domain_denied: "Your email domain is not permitted for SSO sign-in.", inactive: "Your account is currently disabled.", no_email: "Your SSO account did not send an email address. Contact an administrator.", email_unverified: "Your SSO email address is not verified.", expired_state: "SSO session expired. Please try again.", invalid_state: "Invalid SSO state. Please try again.", token_failed: "SSO authentication failed with identity provider."};
   const errTxt = msg || (ssoErr ? (ssoErrMap[ssoErr] || ("SSO sign-in error: " + ssoErr)) : "");
   const ssoBlock = LOGIN.sso_enabled ? `<div class="sso-sep"><span>or</span></div><a class="sso-btn" href="/api/auth/sso/login"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>Sign in with ${esc(LOGIN.sso_label || "Corporate SSO")}</a>` : "";
   const form = change
@@ -785,7 +817,7 @@ function showLogin(msg, change) {
       <div class="fld"><label for="oP">Current password</label><input type="password" id="oP" autocomplete="current-password"></div><div class="fld"><label for="nP">New password</label><input type="password" id="nP" autocomplete="new-password"></div><div class="fld"><label for="nP2">Repeat new password</label><input type="password" id="nP2" autocomplete="new-password"></div>
       <button class="btn" type="submit">Save</button><span class="msg err" id="lMsg">${esc(errTxt)}</span></form>`
     : `<form id="loginF" class="loginbox"><div class="lhead"><h1>Sign in</h1></div>
-      <div class="fld"><label for="lU">Username</label><input type="text" id="lU" autocomplete="username"></div><div class="fld"><label for="lP">Password</label><div class="pw"><input type="password" id="lP" autocomplete="current-password"><button type="button" class="pwt" id="pwT" aria-label="Show password" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button></div></div>
+      <div class="fld"><label for="lU">Username or email</label><input type="text" id="lU" autocomplete="username" autocapitalize="none" spellcheck="false"></div><div class="fld"><label for="lP">Password</label><div class="pw"><input type="password" id="lP" autocomplete="current-password"><button type="button" class="pwt" id="pwT" aria-label="Show password" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button></div></div>
       ${LOGIN.turnstile ? `<div class="fld"><label>Security verification</label><div class="cf-turnstile" data-sitekey="${esc(LOGIN.turnstile)}"></div></div>` : ""}
       <button class="btn" type="submit">Sign in</button>${ssoBlock}<span class="msg err" id="lMsg" role="alert">${esc(errTxt)}</span>
       <p class="lg-help">Forgot your password? ${LOGIN.support_phone ? `<a href="https://wa.me/${esc(String(LOGIN.support_phone).replace(/\D/g, ""))}?text=${encodeURIComponent("Hello IT Care, I forgot my TERA Dashboard password.")}" target="_blank" rel="noopener noreferrer">Contact us</a>` : "Contact us"}</p></form>`;
@@ -824,6 +856,13 @@ async function boot() {
   readHash(); render(true);
 }
 boot();
+window.addEventListener("popstate", () => {
+  if (!CFG || $("app").hidden) return;
+  const before = S.tab;
+  readHash();
+  if (S.tab !== before) Object.assign(S, {kind: "", grp: "", dtype: "", dstat: "", hoForm: false, closing: null, msg: ""});
+  render(true);
+});
 
 /* If the server was rebuilt while this tab stayed open, offer a reload (otherwise the tab keeps running the old code). */
 let BUILD0 = null;

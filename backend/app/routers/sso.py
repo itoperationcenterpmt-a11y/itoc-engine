@@ -11,12 +11,13 @@ import jwt
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 from .. import vault
 from ..config import settings
 from ..db import get_db
 from ..models import Role, User
-from ..security import hash_pw, is_https, make_token, random_pw, require_admin, require_admin_area, set_session
+from ..security import clean_email, hash_pw, is_https, make_token, random_pw, require_admin, require_admin_area, set_session
 from ..store import audit, bump_config, load_config
 
 log = logging.getLogger("itoc.sso")
@@ -34,7 +35,7 @@ DEFAULTS = {
     "client_id": "",
     "scopes": "openid email profile",
     "auto_provision": False,
-    "default_role": "management",
+    "default_role": "manajemen",
     "allowed_domains": "",
     "username_claim": "preferred_username",
     "name_claim": "name",
@@ -161,7 +162,7 @@ def sso_callback(request: Request, code: str = "", state: str = "", error: str =
     u_claim = (c.get("username_claim") or "preferred_username").strip()
     n_claim = (c.get("name_claim") or "name").strip()
     raw_id = str(claims.get(u_claim) or claims.get("email") or claims.get("upn") or claims.get("sub") or "").strip().lower()
-    email = str(claims.get("email") or (raw_id if "@" in raw_id else "")).strip().lower()
+    email = clean_email(str(claims.get("email") or (raw_id if "@" in raw_id else "")))
     full_name = str(claims.get(n_claim) or claims.get("given_name") or raw_id.split("@")[0] or "SSO User").strip()[:120]
     if not raw_id:
         return RedirectResponse("/?sso_err=no_identity", status_code=302)
@@ -169,13 +170,18 @@ def sso_callback(request: Request, code: str = "", state: str = "", error: str =
     # Check allowed domains if configured
     allowed = [d.strip().lower().lstrip("@") for d in str(c.get("allowed_domains") or "").split(",") if d.strip()]
     if allowed:
-        dom = email.split("@")[-1] if "@" in email else (raw_id.split("@")[-1] if "@" in raw_id else "")
-        if dom not in allowed:
+        doms = {v.split("@")[-1] for v in (email, raw_id) if "@" in v}   # every address in the identity must be allowed
+        if not doms or not doms <= set(allowed):
             return RedirectResponse("/?sso_err=domain_denied", status_code=302)
 
-    # Match existing user by full email/upn OR local part before @
-    short = raw_id.split("@")[0]
-    u = db.query(User).filter(User.username.in_([raw_id[:60], short[:60]])).first()
+    # Accounts are found by their email address, never by the part before @ (admin@other-domain is not the local "admin").
+    if not email:
+        return RedirectResponse("/?sso_err=no_email", status_code=302)
+    if str(claims.get("email_verified", "")).lower() == "false":
+        return RedirectResponse("/?sso_err=email_unverified", status_code=302)
+    u = db.query(User).filter(func.lower(User.email) == email).first()
+    if not u and "@" in raw_id:                                   # older accounts whose username already is the full address
+        u = db.query(User).filter(User.username == raw_id[:60], User.email.is_(None)).first()
     cfg = load_config(db)
     ip = request.client.host if request.client else "?"
     if not u:
@@ -183,11 +189,16 @@ def sso_callback(request: Request, code: str = "", state: str = "", error: str =
             audit(db, raw_id[:60], "SSO login denied (not provisioned)", {"ip": ip}, cfg.p("tz_offset_hours", 7))
             db.commit()
             return RedirectResponse("/?sso_err=not_registered", status_code=302)
-        rk = c.get("default_role") or "management"
+        rk = c.get("default_role") or DEFAULTS["default_role"]
+        if not db.get(Role, rk):                                   # a deleted or old role key must not break the sign-in
+            rk = DEFAULTS["default_role"]
         if not db.get(Role, rk):
-            rk = "management"
-        uname = short[:60] if not db.query(User).filter_by(username=short[:60]).first() else raw_id[:60]
-        u = User(username=uname, full_name=full_name, role_key=rk, active=True, password_hash=hash_pw(random_pw() + secrets.token_hex(8)), must_change_pw=False)
+            return RedirectResponse("/?sso_err=not_registered", status_code=302)
+        short = raw_id.split("@")[0][:60]
+        uname = short if not db.query(User).filter_by(username=short).first() else email[:60]
+        if db.query(User).filter_by(username=uname).first():
+            return RedirectResponse("/?sso_err=not_registered", status_code=302)
+        u = User(email=email, username=uname, full_name=full_name, role_key=rk, active=True, password_hash=hash_pw(random_pw() + secrets.token_hex(8)), must_change_pw=False)
         db.add(u)
         audit(db, uname, f"SSO auto-provisioned account ({rk})", {"ip": ip, "email": email}, cfg.p("tz_offset_hours", 7))
 
@@ -214,7 +225,7 @@ class SsoIn(BaseModel):
     clear_secret: bool = False
     scopes: str = "openid email profile"
     auto_provision: bool = False
-    default_role: str = "management"
+    default_role: str = "manajemen"
     allowed_domains: str = ""
     username_claim: str = "preferred_username"
     name_claim: str = "name"
@@ -232,6 +243,8 @@ def sso_get(request: Request, db: Session = Depends(get_db)):
 
 @admin.put("")
 def sso_set(body: SsoIn, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    if not db.get(Role, body.default_role):
+        raise HTTPException(422, "Unknown default role")
     cur = _cfg(db)
     data = body.model_dump(exclude={"client_secret", "clear_secret"})
     if body.clear_secret:

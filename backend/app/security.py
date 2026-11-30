@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
 import hashlib
+import re
 import secrets
 import threading
 import time
@@ -21,6 +22,12 @@ def check_pw(pw: str, h: str) -> bool:
         return bcrypt.checkpw(pw.encode(), h.encode())
     except ValueError:
         return False
+
+
+def clean_email(value: str | None) -> str:
+    """Lower-case account email; "" when it is not a usable address."""
+    v = (value or "").strip().lower()
+    return v if len(v) <= 160 and re.fullmatch(r"[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+", v) else ""
 
 
 def random_pw() -> str:

@@ -8,24 +8,44 @@
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 from .. import mailer, notify, report as REP, report_export as EXP
+from ..calc.zbx_isp import _is_isp, host_locator
 from ..db import get_db, session_scope
 from ..insight import shift_summary
 from ..models import (
     DataSource, Handover, IncidentUpdate, Insight, MajorIncident,
-    Person, PrtgSensor, ReportSchedule, Role, Site, Ticket, User, ZbxHost,
+    Person, PrtgSensor, ReportSchedule, Role, Site, Ticket, User, Webhook, ZbxHost,
 )
 from ..security import can_see, current_user, effective_site, require_admin, require_admin_area, require_write
 from ..store import audit, bump_data, load_config
+from ..views import _tsite
 
 router = APIRouter(prefix="/api", tags=["ops"])
 sched_admin = APIRouter(prefix="/api/admin/schedules", tags=["admin-schedules"], dependencies=[Depends(require_admin_area)])
 
 
 # ==================== 1. LIVE ALERT CENTER ====================
+def _insight_scope(q, site_lock: str):
+    return q.where(or_(Insight.site == site_lock, Insight.site.is_(None), Insight.site == "")) if site_lock else q
+
+
+def _require_incidents(user: User) -> None:
+    if not can_see(user, "incidents"):
+        raise HTTPException(403, "This account has no access to Incidents")
+
+
+def _incident_for(db: Session, user: User, iid: int) -> MajorIncident:
+    _require_incidents(user)
+    inc = db.get(MajorIncident, iid)
+    lock = effective_site(user, db)
+    if not inc or (lock and inc.site and inc.site != lock):
+        raise HTTPException(404, "Incident not found")
+    return inc
+
+
 @router.get("/alerts")
 def alerts_list(db: Session = Depends(get_db), user: User = Depends(current_user)):
     cfg = load_config(db)
@@ -33,11 +53,16 @@ def alerts_list(db: Session = Depends(get_db), user: User = Depends(current_user
     items = []
     # Active Insights (warn / crit)
     q = select(Insight).where(Insight.status.in_(["new", "read"]), Insight.severity.in_(["crit", "warn"])).order_by(Insight.status.asc(), Insight.severity.asc(), Insight.last_seen.desc()).limit(30)
-    if site_lock:
-        q = q.where(or_(Insight.site == site_lock, Insight.site.is_(None)))
+    full = can_see(user, "insight")
+    if full:
+        q = _insight_scope(q, site_lock)
+    else:                                       # without the Insights menu: only findings about pages the role can open, and only its own location
+        q = q.where(Insight.tab.in_([m["key"] for m in cfg.modules if can_see(user, m["key"])]))
+        if site_lock:
+            q = q.where(Insight.site == site_lock)
     for r in db.scalars(q):
         items.append({
-            "id": f"ins:{r.id}", "ins_id": r.id, "sev": r.severity, "unread": r.status == "new",
+            "id": f"ins:{r.id}", "ins_id": r.id, "sev": r.severity, "unread": r.status == "new", "can_ack": full,   # acknowledging changes it for everyone
             "title": r.title, "detail": (r.detail or "")[:180], "tab": r.tab or "insight", "site": r.site or "",
             "at": int(r.last_seen.timestamp() * 1000) if r.last_seen else None, "ack_by": r.ack_by or "",
         })
@@ -45,7 +70,7 @@ def alerts_list(db: Session = Depends(get_db), user: User = Depends(current_user
     iq = select(MajorIncident).where(MajorIncident.status != "resolved").order_by(MajorIncident.started_at.desc()).limit(10)
     if site_lock:
         iq = iq.where(or_(MajorIncident.site == site_lock, MajorIncident.site.is_(None)))
-    for inc in db.scalars(iq):
+    for inc in (db.scalars(iq) if can_see(user, "incidents") else []):
         items.append({
             "id": f"inc:{inc.id}", "inc_id": inc.id, "sev": "crit" if inc.severity == "sev1" else "warn", "unread": True,
             "title": f"[{inc.severity.upper()}] {inc.title}", "detail": (inc.summary or inc.site or "Active major incident")[:160],
@@ -66,7 +91,9 @@ def alerts_list(db: Session = Depends(get_db), user: User = Depends(current_user
 
 @router.post("/alerts/ack/{ins_id}")
 def alert_ack(ins_id: int, db: Session = Depends(get_db), user: User = Depends(current_user)):
-    r = db.get(Insight, ins_id)
+    if not can_see(user, "insight"):
+        raise HTTPException(403, "This account has no access to Insights")
+    r = db.scalars(_insight_scope(select(Insight).where(Insight.id == ins_id), effective_site(user, db))).first()
     if not r:
         raise HTTPException(404, "Alert not found")
     cfg = load_config(db)
@@ -78,10 +105,13 @@ def alert_ack(ins_id: int, db: Session = Depends(get_db), user: User = Depends(c
 
 @router.post("/alerts/ack-all")
 def alert_ack_all(db: Session = Depends(get_db), user: User = Depends(current_user)):
+    if not can_see(user, "insight"):
+        raise HTTPException(403, "This account has no access to Insights")
     cfg = load_config(db)
     now = cfg.now()
     n = 0
-    for r in db.scalars(select(Insight).where(Insight.status == "new", Insight.severity.in_(["crit", "warn"]))):
+    q = select(Insight).where(Insight.status == "new", Insight.severity.in_(["crit", "warn"]))
+    for r in db.scalars(_insight_scope(q, effective_site(user, db))):
         r.status, r.ack_by, r.ack_at = "read", user.username, now
         n += 1
     db.commit()
@@ -117,18 +147,22 @@ def global_search(q: str = Query("", min_length=0, max_length=100), db: Session 
 
     # Devices & ISP hosts
     if can_see(user, "devices") or can_see(user, "noc"):
-        dq = select(ZbxHost).where(or_(ZbxHost.name.ilike(like, escape="\\"), ZbxHost.ip.ilike(like, escape="\\"), ZbxHost.site.ilike(like, escape="\\"))).limit(8)
-        if site_lock:
-            dq = dq.where(ZbxHost.site == site_lock)
-        for d in db.scalars(dq):
-            is_isp = (d.name or "").upper().startswith("ISP-")
-            out["devices"].append({"name": d.name, "ip": d.ip or "", "site": d.site or "", "status": d.status or "", "tab": "noc" if is_isp else "devices"})
+        loc_of = host_locator(db)
+        for d in db.scalars(select(ZbxHost).order_by(ZbxHost.name)):
+            loc = loc_of(d)
+            if site_lock and loc != site_lock:
+                continue
+            tab = "noc" if _is_isp(d) and can_see(user, "noc") else "devices"
+            if can_see(user, tab) and any(ql in (v or "").lower() for v in (d.name, d.ip, loc)):   # only results the user can open
+                out["devices"].append({"name": d.name, "ip": d.ip or "", "site": loc if loc in cfg.sites else "", "status": d.status or "", "tab": tab})
+                if len(out["devices"]) == 8:
+                    break
 
     # Tickets
     if can_see(user, "servicedesk"):
         tq = select(Ticket).where(or_(Ticket.id.ilike(like, escape="\\"), Ticket.subject.ilike(like, escape="\\"), Ticket.site.ilike(like, escape="\\"), Ticket.technician.ilike(like, escape="\\"))).order_by(Ticket.created_at.desc()).limit(8)
         if site_lock:
-            tq = tq.where(Ticket.site == site_lock)
+            tq = tq.where(_tsite(db, site_lock))
         for t in db.scalars(tq):
             out["tickets"].append({"id": t.id, "subject": (t.subject or "")[:90], "site": t.site or "", "status": t.status or "", "tech": t.technician or ""})
 
@@ -139,6 +173,8 @@ def global_search(q: str = Query("", min_length=0, max_length=100), db: Session 
             out["people"].append({"name": p.name, "unit": p.unit or "", "job": p.job or "", "branch": p.branch or "", "phone": p.phone or ""})
 
     # Major Incidents
+    if not can_see(user, "incidents"):
+        return out
     iq = select(MajorIncident).where(or_(MajorIncident.title.ilike(like, escape="\\"), MajorIncident.site.ilike(like, escape="\\"))).order_by(MajorIncident.started_at.desc()).limit(5)
     if site_lock:
         iq = iq.where(or_(MajorIncident.site == site_lock, MajorIncident.site.is_(None)))
@@ -156,18 +192,18 @@ def sla_risk(site: str = "", db: Session = Depends(get_db), user: User = Depends
     cfg = load_config(db)
     site_lock = effective_site(user, db) or site
     closed = set(cfg.p("sd.closed_statuses") or ["Closed", "Resolved"])
-    onhold = set(cfg.p("sd.onhold_statuses") or ["Onhold", "On Hold"])
+    onhold = {x.lower() for x in (cfg.p("sd.onhold_statuses") or ["Onhold", "On Hold"])}
     sla_map = {str(k).lower(): float(v) for k, v in (cfg.sla or {}).items() if v}
     default_h = sla_map.get("normal") or sla_map.get("medium") or 24.0
     now = cfg.now()
 
-    q = select(Ticket).where(Ticket.status.notin_(list(closed)), Ticket.created_at.isnot(None)).order_by(Ticket.created_at.asc()).limit(200)
+    q = select(Ticket).where(Ticket.status.notin_(list(closed)), Ticket.resolved_at.is_(None))
     if site_lock:
-        q = q.where(Ticket.site == site_lock)
+        q = q.where(_tsite(db, site_lock))
 
     rows = []
     for t in db.scalars(q):
-        if t.status in onhold:
+        if (t.status or "").lower() in onhold:
             continue
         sla_h = sla_map.get(str(t.sla_name or "").lower()) or sla_map.get(str(t.priority or "").lower()) or default_h
         due = t.created_at + timedelta(hours=sla_h)
@@ -209,6 +245,7 @@ class UpdateIn(BaseModel):
 
 @router.get("/incidents")
 def incidents_list(status: str = "all", site: str = "", db: Session = Depends(get_db), user: User = Depends(current_user)):
+    _require_incidents(user)
     cfg = load_config(db)
     site_lock = effective_site(user, db) or site
     q = select(MajorIncident).order_by(MajorIncident.status.asc(), MajorIncident.started_at.desc()).limit(60)
@@ -229,8 +266,14 @@ def incidents_list(status: str = "all", site: str = "", db: Session = Depends(ge
     now = cfg.now()
     # Auto-detect suggested site outages (site with >=1 ISP down AND >=3 devices down, not already an open incident)
     open_sites = {x.site for x in incs if x.status != "resolved" and x.site}
-    isp_down = dict(db.execute(select(ZbxHost.site, func.count()).where(ZbxHost.status == "down", ZbxHost.name.ilike("ISP-%"), ZbxHost.site.isnot(None)).group_by(ZbxHost.site)).all())
-    dev_down = dict(db.execute(select(ZbxHost.site, func.count()).where(ZbxHost.status == "down", ZbxHost.site.isnot(None)).group_by(ZbxHost.site)).all())
+    loc_of, isp_down, dev_down = host_locator(db), {}, {}
+    for h in db.scalars(select(ZbxHost).where(ZbxHost.status == "down")):
+        loc = loc_of(h)
+        if loc not in cfg.sites:                        # only master locations can be chosen for an incident
+            continue
+        if _is_isp(h):
+            isp_down[loc] = isp_down.get(loc, 0) + 1
+        dev_down[loc] = dev_down.get(loc, 0) + 1         # all down hosts, ISP links included
     suggested = []
     for st_name, n_isp in isp_down.items():
         if st_name in open_sites or (site_lock and st_name != site_lock):
@@ -255,6 +298,8 @@ def incidents_list(status: str = "all", site: str = "", db: Session = Depends(ge
 
 @router.post("/incidents")
 def incident_create(body: IncidentIn, db: Session = Depends(get_db), user: User = Depends(require_write)):
+    _require_incidents(user)
+    body.site = effective_site(user, db) or body.site
     if not body.title.strip():
         raise HTTPException(422, "Incident title is required")
     sev = body.severity if body.severity in ("sev1", "sev2", "sev3") else "sev2"
@@ -267,19 +312,17 @@ def incident_create(body: IncidentIn, db: Session = Depends(get_db), user: User 
     )
     db.add(inc)
     db.flush()
-    db.add(IncidentUpdate(incident_id=inc.id, at=now, author=user.full_name, kind="update", message=f"Major incident declared ({sev.upper()})." + (f" {body.summary.strip()}" if body.summary else "")))
+    db.add(IncidentUpdate(incident_id=inc.id, at=now, author=user.full_name, kind="update", message=f"Incident created ({sev.upper()})." + (f" {body.summary.strip()}" if body.summary else "")))
     audit(db, user.username, f"Declared major incident #{inc.id}: {inc.title[:100]}")
     db.commit()
-    notify.fire("incident_new", f"[{sev.upper()} MAJOR INCIDENT] {inc.title}" + (f" · Site: {inc.site}" if inc.site else "") + f" · Commander: {inc.commander}", {"id": inc.id})
+    notify.fire("incident_new", f"[{sev.upper()} INCIDENT] {inc.title}" + (f" · Site: {inc.site}" if inc.site else "") + f" · Person in charge: {inc.commander}", {"id": inc.id})
     bump_data()
     return {"ok": True, "id": inc.id}
 
 
 @router.patch("/incidents/{iid}")
 def incident_patch(iid: int, body: IncidentPatch, db: Session = Depends(get_db), user: User = Depends(require_write)):
-    inc = db.get(MajorIncident, iid)
-    if not inc:
-        raise HTTPException(404, "Incident not found")
+    inc = _incident_for(db, user, iid)
     cfg = load_config(db)
     now = cfg.now()
     if body.severity in ("sev1", "sev2", "sev3"):
@@ -295,7 +338,7 @@ def incident_patch(iid: int, body: IncidentPatch, db: Session = Depends(get_db),
         if body.status == "resolved":
             inc.resolved_at = now
             db.add(IncidentUpdate(incident_id=inc.id, at=now, author=user.full_name, kind="resolved", message="Incident resolved." + (f" Root cause: {inc.root_cause}" if inc.root_cause else "")))
-            notify.fire("incident_resolved", f"[RESOLVED] Major Incident #{inc.id}: {inc.title}" + (f" · Root cause: {inc.root_cause}" if inc.root_cause else ""), {"id": inc.id})
+            notify.fire("incident_resolved", f"[RESOLVED] Incident #{inc.id}: {inc.title}" + (f" · Root cause: {inc.root_cause}" if inc.root_cause else ""), {"id": inc.id})
         else:
             inc.resolved_at = None
             db.add(IncidentUpdate(incident_id=inc.id, at=now, author=user.full_name, kind="update", message=f"Status changed to {body.status}."))
@@ -307,17 +350,18 @@ def incident_patch(iid: int, body: IncidentPatch, db: Session = Depends(get_db),
 
 @router.post("/incidents/{iid}/updates")
 def incident_add_update(iid: int, body: UpdateIn, db: Session = Depends(get_db), user: User = Depends(require_write)):
-    inc = db.get(MajorIncident, iid)
-    if not inc:
-        raise HTTPException(404, "Incident not found")
+    inc = _incident_for(db, user, iid)
     if not body.message.strip():
         raise HTTPException(422, "Update message is required")
     kind = body.kind if body.kind in ("update", "escalation", "mitigation", "resolved") else "update"
     now = load_config(db).now()
     db.add(IncidentUpdate(incident_id=inc.id, at=now, author=user.full_name, kind=kind, message=body.message.strip()))
-    if kind == "resolved" and inc.status != "resolved":
+    resolved = kind == "resolved" and inc.status != "resolved"
+    if resolved:
         inc.status, inc.resolved_at = "resolved", now
     db.commit()
+    if resolved:
+        notify.fire("incident_resolved", f"[RESOLVED] Incident #{inc.id}: {inc.title}", {"id": inc.id})
     bump_data()
     return {"ok": True}
 
@@ -336,6 +380,15 @@ class SchedIn(BaseModel):
     channel: str = "webhook"
     recipients: str | None = None
 
+    @field_validator("run_time")
+    @classmethod
+    def _hhmm(cls, v: str) -> str:
+        """The worker compares text with HH:MM, so "8:00" is stored as "08:00" and anything else is refused."""
+        try:
+            return datetime.strptime(v.strip(), "%H:%M").strftime("%H:%M")
+        except ValueError:
+            raise ValueError("Run time must be HH:MM, for example 08:00")
+
 
 def _run_schedule_obj(db: Session, s: ReportSchedule) -> str:
     cfg = load_config(db)
@@ -347,8 +400,9 @@ def _run_schedule_obj(db: Session, s: ReportSchedule) -> str:
     attachments = []
 
     if s.report_kind == "shift_summary" or s.fmt == "text":
-        res = shift_summary(db, cfg, scope="24h" if s.frequency in ("daily", "shift") else ("7d" if s.frequency == "weekly" else "30d"), kind="full", site=s.site or "")
-        body_text = res.get("text") or "No summary generated."
+        kind = "eos" if s.site else {"noc": "noc", "cyber": "soc"}.get(s.report_kind, "full")   # "full" always covers all locations; one location uses the branch view
+        scope = "24h" if s.frequency in ("daily", "shift") else ("7d" if s.frequency == "weekly" else "30d")
+        body_text = shift_summary(db, cfg, scope=scope, kind=kind, site=s.site or "") or "No summary generated."
     else:
         admin_u = db.query(User).join(Role, User.role_key == Role.key).filter(Role.is_admin.is_(True), User.active.is_(True)).first()
         if not admin_u:
@@ -362,7 +416,10 @@ def _run_schedule_obj(db: Session, s: ReportSchedule) -> str:
             attachments.append((f"tera-{s.report_kind}-{today.isoformat()}.xlsx", EXP.to_xlsx(model), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
 
     sent = []
-    if s.channel in ("webhook", "both"):
+    has_hook = any("scheduled_report" in (w.events or []) for w in db.query(Webhook).filter_by(enabled=True))
+    if s.channel == "webhook" and not has_hook:                 # never report "sent" when nothing can receive it
+        raise RuntimeError("No active webhook is subscribed to 'Scheduled report' (Admin > Notifications > Webhooks)")
+    if s.channel in ("webhook", "both") and has_hook:
         notify.fire("scheduled_report", f"{subject}\n\n{body_text[:3500]}", {"schedule_id": s.id, "name": s.name})
         sent.append("webhook")
     if s.channel in ("email", "both"):

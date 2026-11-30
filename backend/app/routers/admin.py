@@ -3,13 +3,13 @@ dan langsung membatalkan cache konfigurasi sehingga semua halaman dihitung ulang
 from datetime import date, datetime
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import inspect, select, String, Integer, SmallInteger, Float, Boolean, BigInteger, Text, Date, DateTime
+from sqlalchemy import func, inspect, select, String, Integer, SmallInteger, Float, Boolean, BigInteger, Text, Date, DateTime
 from sqlalchemy.dialects.postgresql import JSONB, ARRAY
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from ..db import get_db
 from ..models import MASTER, Parameter, User, Role, Layout, LayoutProfile
-from ..security import require_admin, require_admin_area, hash_pw, random_pw
+from ..security import require_admin, require_admin_area, clean_email, hash_pw, random_pw
 from ..store import load_config, audit, bump_config, bump_data
 
 router = APIRouter(prefix="/api/admin", tags=["admin"], dependencies=[Depends(require_admin_area)])
@@ -333,11 +333,23 @@ def security_check(db: Session = Depends(get_db)):
 class UserIn(BaseModel):
     username: str
     full_name: str
+    email: str
     role_key: str
     site: str | None = None
 
 
+def _account_email(db: Session, value: str, username: str) -> str:
+    email = clean_email(value)
+    if not email:
+        raise HTTPException(422, "A valid email address is required.")
+    other = db.query(User).filter(func.lower(User.email) == email, User.username != username).first()
+    if other:
+        raise HTTPException(409, f"This email is already used by account {other.username}.")
+    return email
+
+
 class UserPatch(BaseModel):
+    email: str | None = None
     full_name: str | None = None
     active: bool | None = None
     role_key: str | None = None
@@ -355,8 +367,9 @@ def user_create(body: UserIn, db: Session = Depends(get_db), user: User = Depend
         raise HTTPException(409, "Username is already taken.")
     if not db.get(Role, body.role_key):
         raise HTTPException(422, "Unknown role")
+    email = _account_email(db, body.email, u)
     pw = random_pw()
-    db.add(User(username=u, full_name=body.full_name.strip(), role_key=body.role_key, site=body.site or None, password_hash=hash_pw(pw), must_change_pw=True))
+    db.add(User(username=u, email=email, full_name=body.full_name.strip(), role_key=body.role_key, site=body.site or None, password_hash=hash_pw(pw), must_change_pw=True))
     audit(db, user.username, "Adding account " + u)
     db.commit()
     return {"ok": True, "initial_password": pw}
@@ -373,6 +386,11 @@ def user_patch(username: str, body: UserPatch, db: Session = Depends(get_db), us
     if body.active is not None:
         u.active = body.active
         audit(db, user.username, ("Mengaktifkan" if body.active else "Menonaktifkan") + " account " + u.username)
+    if body.email is not None:
+        email = _account_email(db, body.email, u.username)
+        if email != u.email:
+            u.email = email
+            audit(db, user.username, f"Changed the email of account {u.username}")
     if body.full_name is not None:
         if not body.full_name.strip():
             raise HTTPException(422, "Name is required.")

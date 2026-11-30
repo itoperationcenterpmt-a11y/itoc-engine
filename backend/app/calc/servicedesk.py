@@ -242,6 +242,14 @@ def calc(rows: list[list], cfg: Config, d_from: date, d_to: date, shift: int = 0
     R["openList"] = [{**row(d), "age": round((now - d["t"][12]).total_seconds() / 8640) / 10} for d in D if d["open"]][:50]
     R["longest"] = [{**row(d), "days": d["dur"] / 24, "pola": polas.get(d["pola"], "")}
                     for d in sorted((d for d in D if d["dur"] is not None), key=lambda d: -d["dur"])[:25]]
+    def detail(d):
+        return {**row(d), "sla": d["t"][8], "mode": d["t"][1], "hours": d["dur"]}
+    newest = sorted(D, key=lambda d: d["t"][12], reverse=True)
+    # 0-minute tickets are mostly entered after the work was done (opened and closed at once). By agreement they do not break the SLA
+    # (a duration of 0 is within every target, see derive()), but they stay visible as a recording anomaly.
+    R["zeroList"] = [detail(d) for d in newest if d["pola"] == "zero"][:200]
+    R["zeroWithinSla"] = sum(1 for d in D if d["pola"] == "zero" and d["sla"] == "in")
+    R["slaOutList"] = [{**detail(d), "target": cfg.sla.get(d["t"][8])} for d in newest if d["sla"] == "out"][:200]
     if with_list:                                               # every ticket of the selection, newest first, for the downloadable report
         lab = {"in": "Within target", "out": "Over target", "none": "No SLA", "na": "No duration"}
         f_ = lambda x: x.strftime("%Y-%m-%d %H:%M") if x else ""

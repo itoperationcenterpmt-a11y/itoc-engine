@@ -116,7 +116,7 @@ def build(db: Session, cfg: Config, site: str = "", kind: str = "", status: str 
         sel = [r for r in rows if not status or r[0].status == status]
         list_n = len(sel)
         sel.sort(key=lambda r: (ORDER.get(r[0].status, 9), -(age(r[0]) or 0), r[0].name))
-        lst = [item(h, loc) for h, loc in sel[:500]]
+        lst = [item(h, loc) for h, loc in sel[:5000]]
     src = db.get(M.DataSource, "zabbix")
     last = max((h.updated_at for h, _ in allrows), default=None)
     every = (src.interval_min if src else 5) or 5

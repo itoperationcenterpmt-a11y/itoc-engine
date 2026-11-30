@@ -9,7 +9,7 @@ Versi engine dari mockup `ITOC Dashboard Revisi`. Perhitungan pindah ke server (
 ```bash
 cp .env.example .env          # isi DB_PASSWORD, ITOC_JWT_SECRET, kredensial konektor
 docker compose up -d --build  # db + api (migrasi & seed konfigurasi otomatis) + worker sinkron
-docker compose exec api python -m app.cli create-user superadmin1 "Super Admin 1" superadmin
+docker compose exec api python -m app.cli create-user superadmin1 "Super Admin 1" superadmin --email=superadmin1@perusahaan.co.id
 docker compose exec api python -m app.cli seed-demo     # opsional, data dummy untuk mencoba
 ```
 Dengan Caddy/proxy yang sudah ada di server: aplikasi listen di 127.0.0.1:8000 dan Caddy yang memberi HTTPS (contoh: `deploy/Caddyfile.example`). Tanpa proxy lain: buat sertifikat uji `sh deploy/gen-cert.sh <nama-host-atau-IP>` lalu `docker compose --profile proxy up -d`, dan buka https://localhost (peringatan browser muncul sampai sertifikat resmi dipasang). Login dengan password awal yang dicetak, lalu ganti password.

@@ -43,6 +43,10 @@ def _hidden_param(user, key: str) -> bool:
     return any(key.startswith(p) and not can_see(user, m) for p, m in PARAM_MODULE)
 
 
+# pages that only have content when their data source runs: hidden from the menu while that source is switched off
+PAGE_SOURCE = {"kuma": "uptimekuma", "wifi": "ruckus", "xdr": "trendmicro", "cctv": "milestone"}
+
+
 @router.get("/config")
 def config(user: User = Depends(current_user), db: Session = Depends(get_db)):
     """Semua yang dulu tertanam di app.js: menu, filter, preset, shift, rotasi, lokasi, personel, parameter, rumus."""
@@ -53,6 +57,7 @@ def config(user: User = Depends(current_user), db: Session = Depends(get_db)):
                "can_write": user.role.can_write, "must_change_pw": user.must_change_pw, "wifi_kill": wifi_calc.can_kill(user, c),
                "uploads": ["*"] if user.role.is_admin else (user.role.uploads or []), "profile": user.profile or "default"},
         "modules": [m for m in c.modules if can_see(user, m["key"])],
+        "idle_modules": [k for k, src in PAGE_SOURCE.items() if src in c.sources and not c.sources[src]["enabled"]],
         "roles": c.roles if (user.role.is_admin or user.role.admin_view) else {user.role_key: c.roles.get(user.role_key)},
         "shifts": c.shifts, "teams": c.teams, "rotation": P.get("rotation"), "sites": c.sites, "people": c.people,
         "layouts": c.layouts, "profiles": c.profiles, "build": BUILD,
@@ -66,7 +71,7 @@ def config(user: User = Depends(current_user), db: Session = Depends(get_db)):
 
 @router.get("/view/{tab}")
 def view(tab: str, d_from: date = Query(alias="from"), d_to: date = Query(alias="to"), shift: int = 0, site: str = "", cmp: bool = False,
-         sensor: str = "", preset: str = "standar", kind: str = "", dstat: str = "", grp: str = "", dtype: str = "", rgrp: str = "", rtech: str = "", risp: str = "", user: User = Depends(current_user), db: Session = Depends(get_db)):
+         sensor: str = "", preset: str = "standar", kind: str = "", dstat: str = "", grp: str = "", dtype: str = "", rgrp: str = "", rtech: str = "", risp: str = "", rkind: str = "", user: User = Depends(current_user), db: Session = Depends(get_db)):
     if not can_see(user, tab):
         raise HTTPException(403, "You have no access to this page")
     c = load_config(db)
@@ -77,7 +82,7 @@ def view(tab: str, d_from: date = Query(alias="from"), d_to: date = Query(alias=
         raise HTTPException(400, f"Rentang maksimal {max_days} hari")
     site = effective_site(user, db) or site  # IT Care (kantor pusat) dan EOS (lokasi sendiri) dikunci ke lokasinya
     flt = views.Filt(d_from, d_to, shift, site, cmp, sensor, kind, dstat, grp, dtype, rgrp, rtech, risp)
-    flt.preset = preset
+    flt.preset, flt.rkind = preset, rkind[:200]
     return views.bundle(db, c, tab, flt, user)
 
 

@@ -153,7 +153,7 @@ def d_ticket_trends(db: Session, cfg: Config) -> list[dict]:
     s = sla[-4:]
     low = float(cfg.p("sd.sla_warn", 0.9) or 0.9)
     if None not in s and s[3] < low and s[0] - s[3] >= 0.05 and s[3] < s[2] <= s[1] + 0.02:
-        out.append(_ins("sla_trend", "tickets", "warn", "Ticket SLA compliance is falling", f"Within SLA fell from {fmt(s[0] * 100, 1)}% to {fmt(s[3] * 100, 1)}% over 4 weeks (target {fmt(low * 100)}%).", "servicedesk", {"weekly_sla": [round(v, 3) for v in s]}))
+        out.append(_ins("sla_trend", "tickets", "warn", "SLA of tickets closed each week is falling", f"Counted by the week a ticket was closed, within SLA went from {fmt(s[0] * 100, 1)}% to {fmt(s[3] * 100, 1)}% over 4 weeks (target {fmt(low * 100)}%). Closing old tickets lowers this figure; the SLA by week of creation is on the Management Summary.", "servicedesk", {"weekly_sla": [round(v, 3) for v in s]}))
     return out
 
 
@@ -555,7 +555,7 @@ def d_data_quality(db: Session, cfg: Config) -> list[dict]:
         out.append(_ins(f"dq_prtg:{y}", "data", "warn", "PRTG data for yesterday is incomplete", f"{got} of {n_sensor * 24} expected hourly readings ({fmt(got / (n_sensor * 24) * 100)}%). Link availability for that day may be misstated.", "kelengkapan", {"readings": got, "expected": n_sensor * 24}))
     bad = [s.label for s in db.scalars(select(M.DataSource).where(M.DataSource.enabled.is_(True), M.DataSource.mode == "api", M.DataSource.last_error.is_not(None)))]
     if bad:
-        out.append(_ins("dq_sources", "data", "crit", f"{len(bad)} data sources are failing", ", ".join(bad[:5]) + ". Numbers from these sources are no longer updating. See Admin > System > Source Status.", "kelengkapan", {"sources": len(bad)}))
+        out.append(_ins("dq_sources", "data", "crit", f"{len(bad)} data source{'s are' if len(bad) > 1 else ' is'} failing", ", ".join(bad[:5]) + ". Numbers from these sources are no longer updating. See Admin > System > Source Status.", "kelengkapan", {"sources": len(bad)}))
     unmapped = db.scalar(select(func.count()).select_from(M.ZbxLocMap).where(M.ZbxLocMap.site.is_(None)))
     if unmapped:
         out.append(_ins("dq_unmapped", "data", "info", f"{unmapped} Zabbix location codes are not mapped", "Devices with these codes are left out of per-location totals. Map them in Admin > Data Sources > Mapping.", "devices", {"codes": unmapped}))
@@ -624,8 +624,13 @@ def site_health(db: Session, cfg: Config) -> list[dict]:
     amap = _alias_map(db)
     sites = [s.name for s in db.scalars(select(M.Site).where(M.Site.active.is_(True)))]
     norm_site = lambda raw: amap.get((raw or "").strip().lower()) or next((s for s in sites if s.lower() == (raw or "").strip().lower()), None)
+    since = today - timedelta(days=7)
+    seen = set(db.scalars(select(M.PrtgHourly.sensor_id).where(M.PrtgHourly.ts >= datetime(since.year, since.month, since.day), M.PrtgHourly.seen.is_(True)).distinct()))
+    seen |= set(db.scalars(select(M.PrtgDaily.sensor_id).where(M.PrtgDaily.day >= since).distinct()))
     dev = {}
     for s in db.scalars(select(M.PrtgSensor).where(M.PrtgSensor.active.is_(True))):
+        if s.id not in seen:                          # no data is not the same as no downtime: such a location falls back to the live Zabbix ISP figure
+            continue
         ns = norm_site(s.device) or s.device
         if ns:
             dev[s.id] = ns

@@ -1,7 +1,7 @@
 """python -m app.cli <perintah>
   migrate                    jalankan migrasi Alembic
   seed-config [--overwrite] [--only=modules,roles]  isi master & parameter dari seed/defaults.json (tanpa --overwrite: hanya yang belum ada; --only membatasi tabel yang ditimpa)
-  create-user USER NAMA ROLE buat akun (password awal dicetak)
+  create-user USER NAMA ROLE --email=ALAMAT   buat akun (password awal dicetak)
   seed-demo                  isi data dummy untuk mencoba (JANGAN di produksi)
   seed-demo-itcare           tambah 4 personel dummy IT Care bila belum ada (aman diulang)
   clear-demo                 hapus data demo (tiket, sensor PRTG, batch SOC, serah terima, log); data nyata tidak disentuh
@@ -17,7 +17,7 @@ from pathlib import Path
 from sqlalchemy.dialects.postgresql import insert
 from .db import session_scope
 from . import models as M
-from .security import hash_pw, random_pw
+from .security import clean_email, hash_pw, random_pw
 
 SEED = Path(__file__).resolve().parent.parent / "seed" / "defaults.json"
 TABLES = [("parameters", M.Parameter, ["key"]), ("modules", M.Module, ["key"]), ("widgets", M.Widget, ["key"]), ("roles", M.Role, ["key"]), ("shifts", M.Shift, ["no"]), ("teams", M.Team, ["code"]),
@@ -67,10 +67,13 @@ def seed_users(pw="password123", reset=False):
     print(f"Password semua akun yang dibuat/direset: {pw}")
 
 
-def create_user(username, name, role, pw=None):
+def create_user(username, name, role, pw=None, email=""):
+    email = clean_email(email)
+    if not email:
+        print("Email wajib diisi: create-user USER NAMA ROLE --email=nama@perusahaan.co.id"); sys.exit(1)
     pw = pw or random_pw()
     with session_scope() as db:
-        db.add(M.User(username=username.lower(), full_name=name, role_key=role, password_hash=hash_pw(pw), must_change_pw=True))
+        db.add(M.User(email=email, username=username.lower(), full_name=name, role_key=role, password_hash=hash_pw(pw), must_change_pw=True))
     print(f"Akun {username} dibuat. Password awal: {pw}")
 
 
@@ -97,7 +100,8 @@ def main(argv):
         only = next((a.split("=", 1)[1].split(",") for a in args if a.startswith("--only=")), None)
         seed_config("--overwrite" in args, only)
     elif cmd == "create-user":
-        create_user(*args[:4])
+        email = next((a.split("=", 1)[1] for a in args if a.startswith("--email=")), "")
+        create_user(*[a for a in args if not a.startswith("--email=")][:4], email=email)
     elif cmd == "seed-demo":
         from . import demo
         with session_scope() as db:

@@ -9,6 +9,11 @@
 "use strict";
 
 /* ==================== 1. LIVE ALERT BELL ==================== */
+/* Where "View" goes. Integration findings and failed syncs live inside Admin; null = no page this user can open. */
+function bellTarget(tab) {
+  if (tab === "integrations" || tab === "admin") return MODS.admin ? {tab: "admin", adm: tab === "integrations" ? "integrasi" : "status"} : null;
+  return MODS[tab] ? {tab} : null;
+}
 const ALERTS = {items: [], unread: 0, timer: null};
 async function loadAlerts() {
   if (!CFG || $("app").hidden) return;
@@ -27,7 +32,7 @@ function renderBellPop() {
   const rows = ALERTS.items;
   pop.innerHTML = `<div class="pop-hd" style="display:flex;align-items:center;justify-content:space-between;gap:8px">
       <div><b>Alerts &amp; Notifications</b><small>${ALERTS.unread ? ALERTS.unread + " unread" : "All caught up"}</small></div>
-      ${ALERTS.unread ? `<button type="button" class="btn ghost sm" data-ack-all style="margin:0">Ack All</button>` : ""}
+      ${rows.some(a => a.can_ack && a.unread) ? `<button type="button" class="btn ghost sm" data-ack-all style="margin:0">Ack All</button>` : ""}
     </div>
     <div class="bell-list">${rows.length ? rows.map(a => `
       <div class="bell-item ${a.sev} ${a.unread ? "unread" : ""}">
@@ -35,7 +40,7 @@ function renderBellPop() {
           <b>${esc(a.title)}</b>
           <span class="sub">${esc(a.detail)}</span>
           <div class="bell-meta"><span>${a.site ? esc(a.site) + " · " : ""}${a.at ? dtime(a.at) : "Live"}</span>
-            <span class="acts">${a.ins_id && a.unread ? `<button type="button" class="btn ghost sm" data-ack-ins="${a.ins_id}" style="margin:0">Ack</button>` : ""}<button type="button" class="btn ghost sm" data-bell-go="${esc(a.tab)}" data-bell-site="${esc(a.site || "")}" style="margin:0">View →</button></span>
+            <span class="acts">${a.can_ack && a.unread ? `<button type="button" class="btn ghost sm" data-ack-ins="${a.ins_id}" style="margin:0">Ack</button>` : ""}${bellTarget(a.tab) ? `<button type="button" class="btn ghost sm" data-bell-go="${esc(a.tab)}" data-bell-site="${esc(a.site || "")}" style="margin:0">View →</button>` : ""}</span>
           </div>
         </div>
       </div>`).join("") : `<div class="empty sm" style="padding:18px">No active alerts. Everything looks healthy.</div>`}</div>`;
@@ -65,7 +70,7 @@ async function runSearch(q) {
     const tks = (r.tickets || []).map(t => `<button type="button" class="srch-row" data-srch-tab="servicedesk" data-srch-site="${esc(t.site)}"><b>#${esc(t.id)} · ${esc(t.subject)}</b><span class="sub">${esc(t.site)} · ${esc(t.tech)} · ${esc(t.status)}</span></button>`).join("");
     const ppl = (r.people || []).map(p => `<button type="button" class="srch-row" data-srch-tab="jadwal"><b>${esc(p.name)}</b><span class="sub">${esc(p.unit)}${p.branch ? " · " + esc(p.branch) : ""}${p.phone ? " · " + esc(p.phone) : ""}</span></button>`).join("");
     const incs = (r.incidents || []).map(i => `<button type="button" class="srch-row" data-srch-tab="incidents"><b>[${esc(i.severity.toUpperCase())}] ${esc(i.title)}</b><span class="sub">${esc(i.site || "All")} · ${esc(i.status)}</span></button>`).join("");
-    const all = sec("Menus", menus) + sec("Locations", sites) + sec("Major Incidents", incs) + sec("Devices & ISP Links", devs) + sec("Tickets", tks) + sec("Personnel", ppl);
+    const all = sec("Menus", menus) + sec("Locations", sites) + sec("Incidents", incs) + sec("Devices & ISP Links", devs) + sec("Tickets", tks) + sec("Personnel", ppl);
     res.innerHTML = all || `<div class="empty sm" style="padding:20px">No matches found for "${esc(q)}".</div>`;
   } catch (e) { res.innerHTML = `<div class="msg err">${esc(e.message)}</div>`; }
 }
@@ -103,18 +108,18 @@ function fmtElapsed(min) {
   return d ? `${d}d ${h}h ${m}m` : h ? `${h}h ${m}m` : `${m}m`;
 }
 function vIncidents() {
-  if (!INC.data) { loadIncidents(); return `<div class="grid"><section class="panel c12"><div class="empty sm">Loading Major Incident War Room…</div></section></div>`; }
-  const D = INC.data, canW = CFG.me.can_write || CFG.me.is_admin;
+  if (!INC.data) { loadIncidents(); return `<div class="grid"><section class="panel c12"><div class="empty sm">Loading incidents…</div></section></div>`; }
+  const D = INC.data, canW = CFG.me.can_write;
   const sevPill = s => pill(s === "sev1" ? "crit" : s === "sev2" ? "warn" : "idle", s.toUpperCase());
   const stPillI = s => pill(s === "resolved" ? "good" : s === "monitoring" ? "warn" : "crit", s === "resolved" ? "Resolved" : s === "monitoring" ? "Monitoring" : "Active");
-  const sug = (D.suggested || []).length && canW ? `<div class="inc-sug"><b>Auto-Detected Multi-System Outages</b>${D.suggested.map(x => `<div class="inc-sug-row"><span>${esc(x.title)}</span><button type="button" class="btn sm" data-inc-quick="${esc(x.site)}" data-inc-qtitle="${esc(x.title)}">Declare Incident</button></div>`).join("")}</div>` : "";
+  const sug = (D.suggested || []).length && canW ? `<div class="inc-sug"><b>Suggested from monitoring</b>${D.suggested.map(x => `<div class="inc-sug-row"><span>${esc(x.title)}</span><button type="button" class="btn sm" data-inc-quick="${esc(x.site)}" data-inc-qtitle="${esc(x.title)}">Create Incident</button></div>`).join("")}</div>` : "";
   const form = INC.showNew ? `<form id="incNewF" class="form formbox" style="margin-bottom:12px">
-    <div class="fld wide"><label for="incT">Incident Title *</label><input id="incT" type="text" placeholder="e.g. Branch Bagendang total uplink & CCTV outage" required></div>
-    <div class="fld"><label for="incSev">Severity</label><select id="incSev"><option value="sev1">SEV1 · Critical Outage</option><option value="sev2" selected>SEV2 · Major Degradation</option><option value="sev3">SEV3 · Localized Impact</option></select></div>
+    <div class="fld wide"><label for="incT">Incident Title *</label><input id="incT" type="text" placeholder="e.g. Network down at a branch" required></div>
+    <div class="fld"><label for="incSev">Severity</label><select id="incSev"><option value="sev1">SEV1 · Critical</option><option value="sev2" selected>SEV2 · Major</option><option value="sev3">SEV3 · Minor</option></select></div>
     <div class="fld"><label for="incSite">Affected Location</label><select id="incSite"><option value="">Multiple / All locations</option>${CFG.sites.map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join("")}</select></div>
-    <div class="fld"><label for="incCmd">Incident Commander</label><input id="incCmd" type="text" value="${esc(CFG.me.name || "")}"></div>
-    <div class="fld wide"><label for="incSum">Initial Impact Summary</label><textarea id="incSum" rows="2" placeholder="Describe affected services, ISP links, devices, or operational impact…"></textarea></div>
-    <div class="acts wide"><button class="btn" type="submit">Declare Major Incident</button><button class="btn ghost" type="button" data-inc-act="cancel">Cancel</button></div></form>` : "";
+    <div class="fld"><label for="incCmd">Person in charge</label><input id="incCmd" type="text" value="${esc(CFG.me.name || "")}"></div>
+    <div class="fld wide"><label for="incSum">Initial Impact Summary</label><textarea id="incSum" rows="2" placeholder="What is affected and what is the impact?"></textarea></div>
+    <div class="acts wide"><button class="btn" type="submit">Create Incident</button><button class="btn ghost" type="button" data-inc-act="cancel">Cancel</button></div></form>` : "";
   const cards = (D.rows || []).map(x => `<article class="panel c12 inc-card ${x.status === "resolved" ? "res" : x.severity}">
     <header>
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
@@ -125,7 +130,7 @@ function vIncidents() {
     </header>
     <div class="rflags">
       ${x.site ? `<span>Location: <b>${esc(x.site)}</b></span>` : ""}
-      <span>Commander: <b>${esc(x.commander || "–")}</b></span>
+      <span>Person in charge: <b>${esc(x.commander || "–")}</b></span>
       ${x.root_cause ? `<span>Root Cause: <b>${esc(x.root_cause)}</b></span>` : ""}
     </div>
     ${x.summary ? `<p style="margin:0;color:var(--ink2)">${esc(x.summary)}</p>` : ""}
@@ -143,24 +148,24 @@ function vIncidents() {
       </div>
       ${INC.updId === x.id ? `<form class="form formbox" data-inc-updf="${x.id}" style="margin-top:6px">
         <div class="fld"><label>Entry Type</label><select name="kind"><option value="update">Status Update</option><option value="escalation">Escalation</option><option value="mitigation">Mitigation Applied</option></select></div>
-        <div class="fld wide"><label>Timeline Message *</label><input name="message" type="text" placeholder="e.g. Escalated to ISP Astinet NOC, ticket #..." required></div>
+        <div class="fld wide"><label>Timeline Message *</label><input name="message" type="text" placeholder="e.g. Escalated to the vendor, ticket #…" required></div>
         <div class="acts wide"><button class="btn sm" type="submit">Post Update</button><button type="button" class="btn ghost sm" data-inc-upd="0">Cancel</button></div></form>` : ""}
       ${INC.resolveId === x.id ? `<form class="form formbox" data-inc-resf="${x.id}" style="margin-top:6px">
-        <div class="fld wide"><label>Root Cause &amp; Resolution Summary *</label><input name="root_cause" type="text" placeholder="e.g. Fiber cut repaired by ISP at 14:20 WIB; all links restored" required></div>
+        <div class="fld wide"><label>Root Cause &amp; Resolution Summary *</label><input name="root_cause" type="text" placeholder="e.g. Cause found and fixed; service restored at 14:20" required></div>
         <div class="acts wide"><button class="btn sm" type="submit">Confirm Resolved</button><button type="button" class="btn ghost sm" data-inc-res="0">Cancel</button></div></form>` : ""}
     ` : ""}
   </article>`).join("");
   return `<div class="grid"><section class="panel c12">
     <header>
-      <div><h2>Major Incident War Room</h2><span class="sub">Coordinate cross-shift major outages, escalations, and root cause timelines</span></div>
+      <div><h2>Incidents</h2><span class="sub">Record and follow up disruptions across shifts</span></div>
       <div class="acts">
         <div class="seg">${[["open", "Active (" + (D.open_count || 0) + ")"], ["resolved", "Resolved"], ["all", "All"]].map(([k, l]) => `<button type="button" data-inc-flt="${k}" aria-pressed="${INC.filter === k}">${l}</button>`).join("")}</div>
-        ${canW ? `<button type="button" class="btn" data-inc-act="new">+ Declare Incident</button>` : ""}
+        ${canW ? `<button type="button" class="btn" data-inc-act="new">+ New Incident</button>` : ""}
       </div>
     </header>
     ${INC.msg ? `<div class="msg ${INC.msg.ok ? "ok" : "err"}">${esc(INC.msg.t)}</div>` : ""}
     ${sug}${form}
-    ${cards || `<div class="empty sm">No ${INC.filter === "open" ? "active" : ""} major incidents. All operations normal.</div>`}
+    ${cards || `<div class="empty sm">No ${INC.filter === "open" ? "active " : ""}incidents.</div>`}
   </section></div>`;
 }
 
@@ -173,7 +178,7 @@ async function loadSso() {
 function vSso() {
   if (!SSO_ST.d) { loadSso(); return `<div class="empty sm">Loading SSO configuration…</div>`; }
   const d = SSO_ST.d;
-  return admTitle("Single Sign-On (SSO / OIDC)", "Connect TERA Dashboard to Microsoft Entra ID (Azure AD), Keycloak, Google Workspace, or any standard OpenID Connect identity provider.", `<button type="button" class="btn ghost sm" data-sso="test">Test OIDC Discovery</button>`) +
+  return admTitle("Single Sign-On (SSO / OIDC)", "Connect TERA Dashboard to Microsoft Entra ID (Azure AD), Keycloak, Google Workspace, or any standard OpenID Connect identity provider. An SSO sign-in finds the account by the email set in Admin &rarr; Users.", `<button type="button" class="btn ghost sm" data-sso="test">Test OIDC Discovery</button>`) +
     (SSO_ST.msg ? `<div class="msg ${SSO_ST.msg.ok ? "ok" : "err"}">${esc(SSO_ST.msg.t)}</div>` : "") +
     `<form class="form formbox" data-sso-form style="margin-top:6px">
       <div class="fld wide"><label class="chk"><input type="checkbox" id="ssoEn" ${d.enabled ? "checked" : ""}> <b>Enable SSO Sign-In on Login Page</b></label></div>
@@ -183,7 +188,7 @@ function vSso() {
       <div class="fld"><label for="ssoCid">Client ID *</label><input id="ssoCid" type="text" value="${esc(d.client_id || "")}"></div>
       <div class="fld"><label for="ssoSec">Client Secret ${d.secret_set ? "(saved — leave blank to keep)" : ""}</label><input id="ssoSec" type="password" placeholder="${d.secret_set ? "••••••••" : "Enter client secret"}"></div>
       <div class="fld"><label for="ssoScp">Scopes</label><input id="ssoScp" type="text" value="${esc(d.scopes || "openid email profile")}"></div>
-      <div class="fld"><label for="ssoDom">Allowed Email Domains (comma-separated, optional)</label><input id="ssoDom" type="text" value="${esc(d.allowed_domains || "")}" placeholder="e.g. pelindomultiterminal.co.id"></div>
+      <div class="fld"><label for="ssoDom">Allowed Email Domains (comma-separated, recommended)</label><input id="ssoDom" type="text" value="${esc(d.allowed_domains || "")}" placeholder="e.g. pelindomultiterminal.co.id"></div>
       <div class="fld"><label for="ssoUcl">Username Claim</label><input id="ssoUcl" type="text" value="${esc(d.username_claim || "preferred_username")}"></div>
       <div class="fld"><label for="ssoNcl">Display Name Claim</label><input id="ssoNcl" type="text" value="${esc(d.name_claim || "name")}"></div>
       <div class="fld"><label for="ssoRole">Auto-Provision Default Role</label><select id="ssoRole">${Object.entries(ROLES).map(([k, v]) => `<option value="${esc(k)}" ${d.default_role === k ? "selected" : ""}>${esc(v)}</option>`).join("")}</select></div>
@@ -247,7 +252,7 @@ document.addEventListener("click", async e => {
   if (b.hasAttribute("data-ack-all")) { await send("/api/alerts/ack-all", {}); loadAlerts(); return; }
   if (b.dataset.bellGo) {
     const p = $("bellPop"); if (p) p.hidden = true;
-    const o = {tab: b.dataset.bellGo}; if (b.dataset.bellSite && !CFG.me.site) o.site = b.dataset.bellSite;
+    const o = bellTarget(b.dataset.bellGo); if (!o) return; if (b.dataset.bellSite && !CFG.me.site) o.site = b.dataset.bellSite;
     set(o); return;
   }
   if (b.dataset.srchTab || b.dataset.srchSite) {
@@ -258,11 +263,12 @@ document.addEventListener("click", async e => {
     set(o); return;
   }
   // Major Incidents
+  if (b.dataset.incFlt || b.dataset.incUpd !== undefined || b.dataset.incRes !== undefined || b.dataset.incMon) INC.msg = null;   // an old success message must not stay after the next action
   if (b.dataset.incFlt) { INC.filter = b.dataset.incFlt; INC.data = null; render(false); return; }
   if (b.dataset.incAct === "new") { INC.showNew = true; INC.msg = null; render(false); return; }
   if (b.dataset.incAct === "cancel") { INC.showNew = false; render(false); return; }
   if (b.dataset.incQuick) {
-    try { await send("/api/incidents", {title: b.dataset.incQtitle, severity: "sev1", site: b.dataset.incQuick, summary: "Declared from auto-detected multi-system site outage."}); INC.data = null; INC.msg = {ok: true, t: "Major incident declared."}; loadAlerts(); render(false); }
+    try { await send("/api/incidents", {title: b.dataset.incQtitle, severity: "sev1", site: b.dataset.incQuick, summary: "Created from a monitoring suggestion."}); INC.data = null; INC.msg = {ok: true, t: "Incident created."}; loadAlerts(); render(false); }
     catch (er) { INC.msg = {ok: false, t: er.message}; render(false); }
     return;
   }
@@ -301,7 +307,7 @@ document.addEventListener("submit", async e => {
   const f = e.target;
   if (f.id === "incNewF") {
     e.preventDefault(); e.stopImmediatePropagation();
-    try { await send("/api/incidents", {title: $("incT").value, severity: $("incSev").value, site: $("incSite").value || null, commander: $("incCmd").value, summary: $("incSum").value}); INC.showNew = false; INC.data = null; INC.msg = {ok: true, t: "Major incident declared and alert dispatched."}; loadAlerts(); }
+    try { await send("/api/incidents", {title: $("incT").value, severity: $("incSev").value, site: $("incSite").value || null, commander: $("incCmd").value, summary: $("incSum").value}); INC.showNew = false; INC.data = null; INC.msg = {ok: true, t: "Incident created."}; loadAlerts(); }
     catch (er) { INC.msg = {ok: false, t: er.message}; }
     render(false); return;
   }
@@ -313,7 +319,7 @@ document.addEventListener("submit", async e => {
   }
   if (f.dataset && f.dataset.incResf) {
     e.preventDefault(); e.stopImmediatePropagation();
-    try { await send("/api/incidents/" + f.dataset.incResf, {status: "resolved", root_cause: f.root_cause.value}, "PATCH"); INC.resolveId = null; INC.data = null; loadAlerts(); }
+    try { await send("/api/incidents/" + f.dataset.incResf, {status: "resolved", root_cause: f.root_cause.value}, "PATCH"); INC.resolveId = null; INC.msg = {ok: true, t: "Incident resolved."}; INC.data = null; loadAlerts(); }
     catch (er) { INC.msg = {ok: false, t: er.message}; }
     render(false); return;
   }

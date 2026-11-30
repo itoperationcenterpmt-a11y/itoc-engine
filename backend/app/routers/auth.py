@@ -57,12 +57,14 @@ def _verify_captcha(db: Session, cfg, token: str, ip: str):
 @router.post("/login")
 def login(body: Login, request: Request, response: Response, db: Session = Depends(get_db)):
     cfg = load_config(db)
-    name = body.username.strip().lower()[:60]
+    name = body.username.strip().lower()[:160]                    # a username or an email address
     ip = request.client.host if request.client else "?"
-    if _locked(db, cfg, name, ip):
+    u = db.query(User).filter_by(username=name).one_or_none()
+    if not u and "@" in name:
+        u = db.query(User).filter(func.lower(User.email) == name).one_or_none()
+    if _locked(db, cfg, u.username if u else name, ip):          # counted per account, so switching between username and email gives no extra tries
         raise HTTPException(429, "Too many login attempts. Try again in a few minutes.")
     _verify_captcha(db, cfg, body.captcha, ip)
-    u = db.query(User).filter_by(username=name).one_or_none()
     ok = check_pw(body.password, u.password_hash if u else _DUMMY)   # waktu proses sama untuk akun yang tidak ada
     if not u or not u.active or not ok:
         audit(db, u.username if u else "(unknown)", "Login failed", {"ip": ip, **({} if u else {"tried": name[:40]})}, cfg.p("tz_offset_hours", 7))

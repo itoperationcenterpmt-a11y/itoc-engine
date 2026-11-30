@@ -260,7 +260,7 @@ function vAudit() {
       <label class="sub">User <select data-f="who"><option value="">All</option>${AUD.users.map(u => `<option ${u === f.who ? "selected" : ""}>${esc(u)}</option>`).join("")}</select></label>
       <input type="search" class="msearch" data-f="q" value="${esc(f.q)}" placeholder="Search activity or user" aria-label="Search">
       <button class="btn" type="submit">Apply</button><button class="btn ghost" type="button" data-int="audreset">Reset</button></form>
-    ${tbl(["Time (WIB)", "User", "Activity"], rows, {tall: true, empty: "No records for this filter."})}
+    ${tbl(["Time (WIB)", "User", "Activity"], rows, {tools: false, tall: true, empty: "No records for this filter."})}
     ${AUD.rows.length < AUD.total ? `<div class="toolbar" style="margin-top:10px"><button class="btn ghost" type="button" data-int="audmore">Show more</button></div>` : ""}`;
 }
 document.addEventListener("click", e => {

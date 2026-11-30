@@ -5,7 +5,7 @@ function nice(v) { if (v <= 0) return 1; const p = Math.pow(10, Math.floor(Math.
 function xl(labels, x, y) { const n = labels.length, sparse = labels.some(t => t === ""), k = sparse ? 1 : Math.ceil(n / 12); return labels.map((t, i) => (i % k === 0) ? `<text x="${x(i)}" y="${y}" text-anchor="middle">${esc(t)}</text>` : "").join(""); }
 const empty = (t) => `<div class="empty"><b>No data yet</b><span>${t || "No data for this filter. Try changing the period, shift, or location."}</span></div>`;
 function axisFmt(v, unit) { return unit === "mbps" ? fx(v, v < 10 && v ? 1 : 0) : fmt(v); }
-function bars(B, series, o = {}) {
+function barsRaw(B, series, o = {}) {
   const W = o.w || 720, Hh = o.h || 220, L = 52, R = 16, T = 10, Bm = 26, pw = W - L - R, ph = Hh - T - Bm, n = B.length, k = series.length, dec = o.dec || 0, ff = v => dec ? fx(v, dec) : fmt(v);
   if (!n || !series.some(s => s.v.some(v => v > 0))) return empty(o.empty);
   const refV = o.ref && o.ref.v > 0 ? o.ref.v : 0;
@@ -21,7 +21,7 @@ function bars(B, series, o = {}) {
   const sumBar = n > 1 ? `<div class="csum"><span>Total <b>${ff(sumAll)}${esc(o.unit || "")}</b></span><span>Avg <b>${ff(sumAll / n)}${esc(o.unit || "")}</b></span><span>Peak <b>${ff(peakV)}${esc(o.unit || "")}</b>${B[peakI] && B[peakI].label ? " (" + esc(B[peakI].label) + ")" : ""}</span></div>` : "";
   return sumBar + `<svg class="chart" viewBox="0 0 ${W} ${Hh}" role="img" aria-label="${esc(o.label || "")}">${g}${m}${xl(B.map(b => b.label), i => L + gw * i + gw / 2, Hh - 8)}</svg>`;
 }
-function lines(B, series, o = {}) {
+function linesRaw(B, series, o = {}) {
   const W = o.w || 720, Hh = o.h || 230, L = 52, R = 26, T = 10, Bm = 26, pw = W - L - R, ph = Hh - T - Bm, n = B.length;
   const vals = series.flatMap(s => s.v.filter(v => v != null)); if (!n || !vals.some(v => v > 0)) return empty(o.empty);
   const refV = o.ref && o.ref.v > 0 ? o.ref.v : 0;
@@ -34,6 +34,31 @@ function lines(B, series, o = {}) {
   B.forEach((b, i) => { ov += `<rect x="${x(i) - gw / 2}" y="${T}" width="${gw}" height="${ph}" fill="transparent" data-tip="${esc(b.full + "\n" + series.map(s => s.name + ": " + (s.v[i] == null ? "no data" : fx(s.v[i], o.dec ?? 1) + (o.unit || ""))).join("\n"))}"/>`; });
   return `<svg class="chart" viewBox="0 0 ${W} ${Hh}" role="img" aria-label="${esc(o.label || "")}">${g}${m}${ov}${xl(B.map(b => b.label), x, Hh - 8)}</svg>`;
 }
+/* Bar and line charts are drawn at the width of their box and redrawn when it changes, so text and bars keep one size
+   on a narrow card and on a full-width panel alike (a single fixed drawing stretched to fit made them tiny or huge). */
+const _FIT = {};
+let _FITSEQ = 0;
+function fitted(draw, B, series, o) {
+  const id = "c" + (++_FITSEQ), first = draw(B, series, o);
+  if (!first.includes("<svg")) return first;                       // nothing to draw: the empty message
+  _FIT[id] = {draw, B, series, o};
+  if (_FITSEQ > 600) delete _FIT["c" + (_FITSEQ - 600)];
+  return `<div class="fitc" data-fit="${id}">${first}</div>`;
+}
+const bars = (B, series, o = {}) => fitted(barsRaw, B, series, o);
+const lines = (B, series, o = {}) => fitted(linesRaw, B, series, o);
+function fitCharts() {
+  document.querySelectorAll(".fitc").forEach(el => {
+    const c = _FIT[el.dataset.fit], w = Math.round(el.clientWidth);
+    if (!c || w < 120 || Math.abs(w - (+el.dataset.w || 0)) < 6) return;
+    el.dataset.w = w;
+    el.innerHTML = c.draw(c.B, c.series, {...c.o, w: Math.max(300, w), h: c.o.h || Math.round(Math.max(190, Math.min(250, w * .3)))});
+  });
+}
+let _fitQueued = false;
+const queueFit = () => { if (_fitQueued) return; _fitQueued = true; setTimeout(() => { _fitQueued = false; fitCharts(); }, 60); };
+document.addEventListener("DOMContentLoaded", () => { const app = document.getElementById("app"); if (app) new MutationObserver(queueFit).observe(app, {childList: true, subtree: true, attributes: true, attributeFilter: ["class", "hidden"]}); });
+window.addEventListener("resize", queueFit);
 function hbars(rows, o = {}) {
   const e = rows.filter(x => x[1] > 0 || (x[2] || 0) > 0); if (!e.length) return empty();
   const mx = Math.max(...e.map(x => Math.max(x[1], x[2] || 0))), tot = e.reduce((a, x) => a + (x[1] || 0), 0) || 1;
@@ -50,24 +75,73 @@ function delta(cur, prev, o = {}) {
   return `<span class="dl ${good == null ? "flat" : good ? "good" : "bad"}">${d > 0 ? "▲" : "▼"} ${txt}</span>`;
 }
 const kpi = (l, v, d, o = {}) => `<div class="kpi ${o.cls || ""}"><span class="lbl">${l}${o.tip ? info(o.tip) : ""}</span><span class="v">${v}</span><span class="d">${o.dl || ""}${d || ""}</span></div>`;
-const _TBLP = {};
+/* ---------- tables ----------
+   Every data table works the same way. Search, column filters and sorting act on ALL rows, not only on the page in view.
+   The toolbar appears when a table has more than TBL_TOOLS rows. What was typed or picked is kept while the page redraws. */
+const _TBLP = {};                      // live tables by id
+const _TBLVIEW = {};                   // search, filters, sort and page, remembered per page and table
 let _TBLSEQ = 0;
-function _tblRender(id) {
-  const st = _TBLP[id]; if (!st) return "";
-  const {H, R, isN, cell, ps, tall, auto} = st, pages = Math.max(1, Math.ceil(R.length / ps));
-  st.p = Math.max(0, Math.min(st.p, pages - 1));
-  const a = st.p * ps, b = Math.min(R.length, a + ps), slice = R.slice(a, b);
-  const body = slice.map(r => `<tr>${r.map((c, i) => typeof c === "string" && !isN[i] && c.length > 48 ? `<td class="t cut" data-l="${esc(H[i])}" title="${esc(c)}">${esc(c)}</td>` : `<td class="${isN[i] ? "r num" : "t" + (typeof c === "string" && c.length <= 28 ? " nw" : "")}" data-l="${esc(H[i])}">${cell(c)}</td>`).join("")}</tr>`).join("");
-  const pag = pages > 1 ? `<div class="tpag"><span class="sub">Showing ${fmt(a + 1)}–${fmt(b)} of ${fmt(R.length)} rows</span><span class="acts"><button type="button" class="btn ghost sm" data-tpag="${id}" data-tp="${st.p - 1}"${st.p <= 0 ? " disabled" : ""}>‹ Prev</button><span class="sub num">Page ${st.p + 1} / ${pages}</span><button type="button" class="btn ghost sm" data-tpag="${id}" data-tp="${st.p + 1}"${st.p >= pages - 1 ? " disabled" : ""}>Next ›</button></span></div>` : (auto ? `<div class="sub tcount">${fmt(R.length)} rows · scroll inside the table to see more</div>` : "");
-  return `<div class="scroll ${tall || auto ? "tall" : ""}"><table class="rt"><thead><tr>${H.map((h, i) => `<th class="${isN[i] ? "r" : ""}">${esc(h)}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table></div>${pag}`;
+const TBL_TOOLS = 10, TBL_SIZES = [10, 25, 50, 100];
+/* columns that get a drop-down filter, most useful first; a table shows at most three */
+const TBL_FILTERS = ["Status", "Severity", "Location", "Server", "Provider", "Type", "SLA", "SLA Target", "Priority", "Category", "Technician", "Mode", "SSID", "Zone", "AP", "Band", "Source", "Result", "Unit", "Zabbix", "Role"];
+
+const tblText = c => c == null ? "" : typeof c === "object" ? String(c.h != null ? c.h : "").replace(/<[^>]*>/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/\s+/g, " ").trim() : String(c);
+const TBL_MONTHS = {jan: 0, feb: 1, mar: 2, apr: 3, may: 4, mei: 4, jun: 5, jul: 6, aug: 7, agu: 7, sep: 8, oct: 9, okt: 9, nov: 10, dec: 11, des: 11};
+/* value used to sort: numbers, dates such as "29 Nov 2026, 20:00" and figures such as "99,5%" or "1.204" sort by size, the rest by text */
+function tblKey(c) {
+  if (typeof c === "number") return c;
+  const t = tblText(c);
+  if (!t || t === "–" || t === "-") return null;
+  const d = t.match(/^(\d{1,2}) ([A-Za-z]{3})[a-z]* (\d{4})(?:\D+(\d{1,2})[.:](\d{2}))?/);
+  if (d && TBL_MONTHS[d[2].toLowerCase()] !== undefined) return Date.UTC(+d[3], TBL_MONTHS[d[2].toLowerCase()], +d[1], +(d[4] || 0), +(d[5] || 0));
+  const n = t.match(/^-?\d{1,3}(?:\.\d{3})*(?:,\d+)?(?=\s*(?:%|$|h\b|d\b|min\b))|^-?\d+(?:,\d+)?(?=\s*(?:%|$|h\b|d\b|min\b))/);
+  return n ? parseFloat(n[0].replace(/\./g, "").replace(",", ".")) : t.toLowerCase();
 }
-document.addEventListener("click", e => {
-  const b = e.target.closest("[data-tpag]"); if (!b) return;
-  const id = b.dataset.tpag, st = _TBLP[id]; if (!st) return;
-  st.p = +b.dataset.tp || 0;
-  const w = document.querySelector(`[data-twrap="${id}"]`);
-  if (w) w.innerHTML = _tblRender(id);
+function tblShown(st) {
+  const v = st.view, q = v.q.trim().toLowerCase(), picks = Object.entries(v.f).filter(([, x]) => x);
+  let idx = st.R.map((_, i) => i);
+  if (q) idx = idx.filter(i => (st.hay[i] || (st.hay[i] = st.R[i].map(tblText).join(" \u0001 ").toLowerCase())).includes(q));
+  picks.forEach(([col, val]) => { const j = st.H.indexOf(col); if (j >= 0) idx = idx.filter(i => tblText(st.R[i][j]) === val); });
+  if (v.sort >= 0 && v.sort < st.H.length) {
+    const keys = new Map(idx.map(i => [i, tblKey(st.R[i][v.sort])]));
+    idx.sort((x, y) => { const p = keys.get(x), r = keys.get(y); if (p === null || r === null) return (p === null) - (r === null);       // blanks always last
+      return v.dir * (typeof p === "number" && typeof r === "number" ? p - r : String(p).localeCompare(String(r), undefined, {numeric: true})); });
+  }
+  return idx;
+}
+function tblBody(id) {
+  const st = _TBLP[id]; if (!st) return "";
+  const {H, R, isN, cell, tall} = st, v = st.view, idx = tblShown(st), ps = st.tools ? v.size : Math.max(1, idx.length);
+  const pages = Math.max(1, Math.ceil(idx.length / ps));
+  v.p = Math.max(0, Math.min(v.p, pages - 1));
+  const a = v.p * ps, z = Math.min(idx.length, a + ps);
+  const rows = idx.slice(a, z).map(i => `<tr>${R[i].map((c, j) => typeof c === "string" && !isN[j] && c.length > 48 ? `<td class="t cut" data-l="${esc(H[j])}" title="${esc(c)}">${esc(c)}</td>` : `<td class="${isN[j] ? "r num" : "t" + (typeof c === "string" && c.length <= 28 ? " nw" : "")}" data-l="${esc(H[j])}">${cell(c)}</td>`).join("")}</tr>`).join("");
+  const head = H.map((h, j) => { const on = v.sort === j, cls = isN[j] ? "r" : "";
+    return !st.tools ? `<th class="${cls}">${esc(h)}</th>` : `<th class="${cls}" aria-sort="${on ? (v.dir > 0 ? "ascending" : "descending") : "none"}"><button type="button" class="thb" data-tsort="${j}" title="Sort by ${esc(h)}">${esc(h)}<i aria-hidden="true">${on ? (v.dir > 0 ? "▲" : "▼") : ""}</i></button></th>`; }).join("");
+  const filtered = idx.length !== R.length;
+  const foot = !st.tools ? "" : `<div class="tpag"><span class="sub" role="status">${idx.length ? fmt(a + 1) + "–" + fmt(z) + " of " + fmt(idx.length) : "0"} rows${filtered ? " (filtered from " + fmt(R.length) + ")" : ""}</span><span class="acts"><label class="tsize"><span>Rows</span><select data-tsize aria-label="Rows per page">${TBL_SIZES.map(n => `<option ${n === v.size ? "selected" : ""}>${n}</option>`).join("")}</select></label><button type="button" class="btn ghost sm" data-tpag="${v.p - 1}"${v.p <= 0 ? " disabled" : ""}>‹ Prev</button><span class="sub num">${v.p + 1} / ${pages}</span><button type="button" class="btn ghost sm" data-tpag="${v.p + 1}"${v.p >= pages - 1 ? " disabled" : ""}>Next ›</button></span></div>`;
+  return `<div class="scroll ${tall || ps > 25 ? "tall" : ""}"><table class="rt"><thead><tr>${head}</tr></thead><tbody>${rows || `<tr><td class="t tnone" colspan="${H.length}">No row matches the search or filters.</td></tr>`}</tbody></table></div>${foot}`;
+}
+const tblRedraw = wrap => { const b = wrap.querySelector(":scope > .tbody"); if (b) b.innerHTML = tblBody(wrap.dataset.twrap); const c = wrap.querySelector(":scope > .tbar [data-tclear]"), st = _TBLP[wrap.dataset.twrap]; if (c && st) c.hidden = !(st.view.q || Object.values(st.view.f).some(Boolean)); };
+function tblEvent(e, apply) {
+  const wrap = e.target.closest && e.target.closest("[data-twrap]"); if (!wrap) return;
+  const st = _TBLP[wrap.dataset.twrap]; if (st && apply(st.view, wrap, st) !== false) tblRedraw(wrap);
+}
+document.addEventListener("input", e => { if (e.target.matches && e.target.matches("[data-tq]")) tblEvent(e, v => { v.q = e.target.value; v.p = 0; }); });
+document.addEventListener("change", e => {
+  if (!e.target.matches) return;
+  if (e.target.matches("[data-tf]")) tblEvent(e, v => { v.f[e.target.dataset.tf] = e.target.value; v.p = 0; });
+  else if (e.target.matches("[data-tsize]")) tblEvent(e, v => { v.size = +e.target.value || 25; v.p = 0; });
 });
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-tsort], [data-tpag], [data-tclear]"); if (!b) return;
+  tblEvent(e, (v, wrap) => {
+    if (b.dataset.tpag !== undefined) v.p = +b.dataset.tpag || 0;
+    else if (b.dataset.tsort !== undefined) { const j = +b.dataset.tsort; if (v.sort !== j) { v.sort = j; v.dir = 1; } else if (v.dir > 0) v.dir = -1; else v.sort = -1; v.p = 0; }
+    else { v.q = ""; v.f = {}; v.p = 0; wrap.querySelectorAll(":scope > .tbar input, :scope > .tbar select").forEach(x => { x.value = ""; }); }
+  });
+});
+/* o: r = right-aligned columns, empty, tall, trimEmpty, pageSize (rows per page), filters (column names, or false for none), tools: false for a plain table (the page has its own filters) */
 function tbl(heads, rows, o = {}) {
   if (!rows.length) return `<div class="empty sm">${o.empty || "No data for this filter."}</div>`;
   const blank = c => c == null || c === "" || c === "-" || c === "–" || (typeof c === "object" && c.h != null && /^<span[^>]*>[-–\s]*<\/span>$/.test(String(c.h).trim()));
@@ -83,18 +157,27 @@ function tbl(heads, rows, o = {}) {
   }
   const isN = H.map((h, i) => R.some(r => typeof r[i] === "number") || rSet.has(i));
   const cell = c => blank(c) ? `<span class="sub">–</span>` : typeof c === "number" ? (Number.isInteger(c) ? fmt(c) : fx(c, 2)) : c.h != null ? c.h : esc(c);
-  const auto = R.length > (o.max || 12) && o.tall !== false;
-  const ps = o.pageSize || (R.length > 100 ? 50 : R.length);
-  if (R.length > ps) {
-    const id = "t" + (++_TBLSEQ);
-    _TBLP[id] = {H, R, isN, cell, ps, p: 0, tall: !!o.tall, auto};
-    return `<div data-twrap="${id}">${_tblRender(id)}</div>`;
+  const tools = o.tools !== false && R.length > TBL_TOOLS;
+  const key = (typeof S !== "undefined" ? S.tab : "") + "|" + heads.join("|");
+  const view = _TBLVIEW[key] || (_TBLVIEW[key] = {q: "", f: {}, sort: -1, dir: 1, p: 0, size: TBL_SIZES.includes(o.pageSize) ? o.pageSize : o.pageSize && o.pageSize < 25 ? 10 : 25});
+  const id = "t" + (++_TBLSEQ);
+  _TBLP[id] = {H, R, isN, cell, tools, tall: !!o.tall, view, hay: []};
+  if (_TBLSEQ > 400) delete _TBLP["t" + (_TBLSEQ - 400)];          // tables of earlier redraws
+  let bar = "";
+  if (tools) {
+    const wanted = o.filters === false ? [] : (o.filters || TBL_FILTERS).filter(n => H.includes(n));
+    const picks = wanted.map(n => { const j = H.indexOf(n), vals = [...new Set(R.map(r => tblText(r[j])).filter(x => x && x !== "–" && x !== "-"))];
+      return vals.length > 1 && vals.length <= 80 ? [n, vals.sort((x, y) => x.localeCompare(y, undefined, {numeric: true}))] : null; }).filter(Boolean).slice(0, 3);
+    Object.keys(view.f).forEach(n => { const p = picks.find(x => x[0] === n); if (!p || (view.f[n] && !p[1].includes(view.f[n]))) delete view.f[n]; });   // the value is gone after a page filter changed
+    bar = `<div class="tbar"><input type="search" data-tq class="msearch" value="${esc(view.q)}" placeholder="Search all ${fmt(R.length)} rows" aria-label="Search this table">${picks.map(([n, vals]) => `<select data-tf="${esc(n)}" aria-label="Filter by ${esc(n)}"><option value="">${esc(n)}: all</option>${vals.map(x => `<option value="${esc(x)}" ${view.f[n] === x ? "selected" : ""}>${esc(x)}</option>`).join("")}</select>`).join("")}<button type="button" class="btn ghost sm" data-tclear${view.q || Object.values(view.f).some(Boolean) ? "" : " hidden"}>Clear</button></div>`;
   }
-  return `<div class="scroll ${o.tall || auto ? "tall" : ""}"><table class="rt"><thead><tr>${H.map((h, i) => `<th class="${isN[i] ? "r" : ""}">${esc(h)}</th>`).join("")}</tr></thead><tbody>` + R.map(r => `<tr>${r.map((c, i) => typeof c === "string" && !isN[i] && c.length > 48 ? `<td class="t cut" data-l="${esc(H[i])}" title="${esc(c)}">${esc(c)}</td>` : `<td class="${isN[i] ? "r num" : "t" + (typeof c === "string" && c.length <= 28 ? " nw" : "")}" data-l="${esc(H[i])}">${cell(c)}</td>`).join("")}</tr>`).join("") + `</tbody></table></div>` + (auto ? `<div class="sub tcount">${fmt(R.length)} rows · scroll inside the table to see more</div>` : "");
+  return `<div data-twrap="${id}">${bar}<div class="tbody">${tblBody(id)}</div></div>`;
 }
 const dayB = arr => arr.map(x => ({label: dmon(x.date), full: dlong(x.date)}));
 const stPill = s => ({h: s === NST.ok ? pill("good", s) : s === NST.bad ? pill("crit", s) : pill("idle", s)});
 const go = (tab, t) => `<a class="lnk" href="#${tab}" data-go="${tab}">${t || "View details"} →</a>`;
+/* Like go(), and scrolls to the panel whose title starts with `panelTitle`, so a number leads to its own list */
+const goTo = (tab, panelTitle, t) => `<a class="lnk" href="#${tab}" data-go="${tab}" data-goto="${panelTitle}">${t || "View details"} →</a>`;
 
 /* ---------- header, nav, filter ---------- */
 const ICO = {
@@ -124,10 +207,14 @@ const ICO = {
 };
 const icon = k => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICO[(MODS[k] || {}).icon] || '<circle cx="12" cy="12" r="4"/>'}</svg>`;const topOf = k => { const p = (MODS[k] || {}).parent; return p && MODS[p] ? p : k; };
 /* Sub-menu: a parent page and its children (e.g. Report + Handover) as tabs inside the page */
-const SUBSUM = {network: "Summary", cyber: "Summary", devices: "Summary"};
+const SUBSUM = {network: "Summary", cyber: "Summary", devices: "Summary", jadwal: "Team Schedule"};
+/* Sidebar headings, in this order. A top menu not listed here goes under "More". */
+const NAV_GROUPS = [["Summary", ["ringkasan", "executive"]], ["Monitor", ["network", "cyber", "devices"]], ["Service", ["servicedesk", "jadwal"]], ["Reports", ["report"]], ["System", ["admin"]]];
+const navIdle = k => ((CFG && CFG.idle_modules) || []).includes(k) && k !== S.tab;      // its data source is switched off: nothing to show yet
+const MOBILE_MAIN = ["ringkasan", "servicedesk", "network", "cyber"];                    // the four entries of the phone's bottom bar
 const SUBHIDE = ["serahterima"];                                       /* children that are shown inside their parent page instead of as a tab (Handover, below Personnel > ITOC) */
 function subnav(parent) {
-  const items = TABS.filter(t => !SUBHIDE.includes(t[0]) && (t[0] === parent || (MODS[t[0]] || {}).parent === parent));
+  const items = TABS.filter(t => !SUBHIDE.includes(t[0]) && !navIdle(t[0]) && (t[0] === parent || (MODS[t[0]] || {}).parent === parent));
   return items.length < 2 ? "" : `<div class="subtabs">${items.map(([k, l]) => `<a href="#${k}" data-tab="${k}" aria-selected="${k === S.tab}">${esc(k === parent && SUBSUM[parent] ? SUBSUM[parent] : l)}</a>`).join("")}</div>`;
 }
 /* Running shift clock: called on render and every second so it never freezes. */
@@ -152,10 +239,13 @@ function renderShell(loading) {
   if (loading && (!$("view").innerHTML.trim() || $("view").dataset.tab !== S.tab)) $("view").innerHTML = skeletonHtml();
   const NAVT = TABS.filter(t => topOf(t[0]) === t[0]), curTop = topOf(S.tab);
   /* The pages under a menu item (ISP, WiFi, ...) are listed under it in the sidebar while it is open; on a phone they stay as tabs inside the page */
-  const subL = k => { const it = TABS.filter(t => !SUBHIDE.includes(t[0]) && (t[0] === k || (MODS[t[0]] || {}).parent === k)); return it.length < 2 ? "" : it.map(([sk, sl]) => `<a role="tab" class="subl" href="#${sk}" data-tab="${sk}" aria-selected="${sk === S.tab}">${esc(sk === k && SUBSUM[k] ? SUBSUM[k] : sl)}</a>`).join(""); }, SHORT = {cyber: "Cyber"};
-  $("tabs").innerHTML = NAVT.map(([k, l, bd], idx) => `<a role="tab"${idx >= 4 ? ' class="mhide"' : ""} href="#${k}" data-tab="${k}" title="${esc(l)}" aria-selected="${k === curTop}">${icon(k)}<span>${SHORT[k] ? `<span class="lf">${esc(l)}</span><span class="ls">${SHORT[k]}</span>` : esc(l)}</span></a>${k === curTop ? subL(k) : ""}`).join("");
+  const subL = k => { const it = TABS.filter(t => !SUBHIDE.includes(t[0]) && !navIdle(t[0]) && (t[0] === k || (MODS[t[0]] || {}).parent === k)); return it.length < 2 ? "" : it.map(([sk, sl]) => `<a role="tab" class="subl" href="#${sk}" data-tab="${sk}" aria-selected="${sk === S.tab}">${esc(sk === k && SUBSUM[k] ? SUBSUM[k] : sl)}</a>`).join(""); }, SHORT = {cyber: "Cyber"};
+  const listed = new Set(NAV_GROUPS.flatMap(g => g[1]));
+  const grouped = [...NAV_GROUPS, ["More", NAVT.map(t => t[0]).filter(k => !listed.has(k))]].map(([g, keys]) => [g, keys.map(k => NAVT.find(t => t[0] === k)).filter(Boolean)]).filter(g => g[1].length);
+  const flatNav = grouped.flatMap(g => g[1]), main4 = [...MOBILE_MAIN.filter(k => flatNav.some(t => t[0] === k)), ...flatNav.map(t => t[0]).filter(k => !MOBILE_MAIN.includes(k))].slice(0, 4);
+  $("tabs").innerHTML = grouped.map(([g, items]) => `<span class="navhd" aria-hidden="true">${g}</span>` + items.map(([k, l]) => `<a role="tab"${main4.includes(k) ? "" : ' class="mhide"'} href="#${k}" data-tab="${k}" title="${esc(l)}" aria-selected="${k === curTop}">${icon(k)}<span>${SHORT[k] ? `<span class="lf">${esc(l)}</span><span class="ls">${SHORT[k]}</span>` : esc(l)}</span></a>${k === curTop ? subL(k) : ""}`).join("")).join("");
   $("sheetGrid").innerHTML = NAVT.map(([k, l, bd]) => `<a href="#${k}" data-tab="${k}" aria-selected="${k === curTop}">${icon(k)}<span>${esc(l)}</span></a>`).join("");
-  $("moreBtn").classList.toggle("on", NAVT.findIndex(t => t[0] === curTop) > 3);
+  $("moreBtn").classList.toggle("on", !main4.includes(curTop));
   const cur = TABS.find(t => t[0] === S.tab), par = (MODS[S.tab] || {}).parent, grp = SUBSUM[S.tab] ? S.tab : (SUBSUM[par] ? par : "");
   const crumb = $("pcrumb");
   if (crumb) crumb.textContent = !cur ? "TERA" : grp ? (MODS[grp].label + " › " + (S.tab === grp ? SUBSUM[grp] : cur[1])).toUpperCase() : ("DASHBOARD › " + cur[1]).toUpperCase();

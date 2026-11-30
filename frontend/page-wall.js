@@ -1,0 +1,84 @@
+"use strict";
+/* Monitoring Wall for the Overview: one 16:9 screen without scrolling, readable from a distance.
+   Every figure appears once. Top: the targets (same gauges as the Overview). Middle: what is happening now. Bottom: where to look, and how fresh the data is. */
+
+const wbTile = (tone, label, value, sub) => `<div class="wb-tile ${tone}"><span class="k">${label}</span><b>${value}</b><span class="s">${sub}</span></div>`;
+
+function wbLive(keys) {
+  const out = {}, Z = V.zbx_isp, D = V.dev, C = V.cctv, W = V.wifi, X = V.xdr, H = V.ho_open, T = V.tk, R = V.soc;
+  if (Z && Z.all && Z.all.total) out.isp = (wbTile(Z.all.siteDown ? "crit" : Z.all.down ? "warn" : "good", "ISP links down", fmt(Z.all.down), Z.all.down ? esc(Z.down.slice(0, 2).map(x => x.loc + " · " + x.provider).join(", ")) : fmt(Z.all.online) + " of " + fmt(Z.all.total) + " reachable"));
+  if (D && D.all && D.all.total) out.devices = (wbTile(D.all.down ? "warn" : "good", "Devices down", fmt(D.all.down), fmt(D.all.down - (D.chronic || 0)) + " recent · " + fmt(D.chronic || 0) + " over " + fmt(D.chronicDays || 30) + " days"));
+  if (C && C.configured && C.zbx) out.cameras = (wbTile(C.zbx.down ? "warn" : "good", "Cameras offline", fmt(C.zbx.down), fmt(C.zbx.up + C.zbx.other) + " online · " + fmt(C.zbx.none) + " no status"));
+  if (W && W.apTotal) out.wifi = (wbTile(W.apTotal - W.apOnline ? "warn" : "good", "WiFi APs offline", fmt(W.apTotal - W.apOnline), "of " + fmt(W.apTotal) + " · " + fmt(W.total) + " clients"));
+  if (X && X.configured) out.xdr = (wbTile(X.backlogCH ? "warn" : "good", "XDR critical/high open", fmt(X.backlogCH || 0), "all periods · " + fmt(X.backlog || 0) + " open in total"));
+  if (H) { const hi = H.filter(h => prTone(h.prio) === "crit").length; out.handover = (wbTile(hi ? "crit" : H.length ? "warn" : "good", "Open handovers", fmt(H.length), hi ? fmt(hi) + " high priority" : H.length ? esc(H[0].title) : "nothing pending")); }
+  if (T) out.tickets = wbTile(T.open ? "warn" : "good", "Open tickets", fmt(T.open), fmt(T.slaOut || 0) + " over SLA in the period");
+  if (R && R.hasData) out.ndr = wbTile(R.chAlert ? "warn" : "good", "NDR alert only", fmt(R.chAlert), "critical + high not blocked · " + fmt(R.ch) + " events");
+  return keys.map(k => out[k] || "").join("");
+}
+
+function wbSites() {
+  const rows = ((V.viz && V.viz.wall) || []).slice(0, 14);
+  if (!rows.length) return `<div class="empty sm">No location data yet.</div>`;
+  return `<table class="wb-tbl"><thead><tr><th>Location</th><th>Health</th><th>Link, 7 days</th><th>Devices down</th><th>Tickets past SLA</th></tr></thead><tbody>${rows.map(x => { const tone = x.score >= 80 ? "good" : x.score >= 60 ? "warn" : "crit";
+    return `<tr><td>${esc(x.site)}</td><td><span class="wb-score ${tone}">${tone === "good" ? "✓" : tone === "warn" ? "!" : "✕"} ${fmt(x.score)}</span></td><td>${x.link == null ? "–" : pc(x.link, 2)}</td><td>${x.devTotal ? fmt(x.devDown) + " / " + fmt(x.devTotal) : "–"}</td><td>${fmt(x.overdue)}</td></tr>`; }).join("")}</tbody></table>`;
+}
+
+function wbFindings() {
+  const rows = ((V.insight && V.insight.open) || []).filter(r => (r.sev === "crit" || r.sev === "warn") && r.kind !== "data" && !["kelengkapan", "integrations"].includes(r.tab) && !/^(xdr_backlog|dev_chronic)/.test(r.key || "")).slice(0, 12);   // those two already have their own tile
+  return rows.length ? `<ul class="wb-list">${rows.map(r => `<li class="${r.sev}"><i>${r.sev === "crit" ? "✕" : "!"}</i><span>${esc(r.title)}</span></li>`).join("")}</ul>` : `<div class="empty sm">No open findings.</div>`;
+}
+
+/* The lists are drawn long and then cut to what fits, so the lower half is filled on any screen and nothing is clipped */
+function wbTrim() {
+  document.querySelectorAll(".wallboard .wb-bottom > .panel").forEach(p => {
+    const rows = [...p.querySelectorAll(".wb-tbl tbody tr, .wb-list li, .plist li")];
+    rows.forEach(r => { r.hidden = false; });
+    const limit = p.getBoundingClientRect().bottom - 8;
+    for (let i = rows.length - 1; i > 0 && rows[i].getBoundingClientRect().bottom > limit; i--) rows[i].hidden = true;
+  });
+}
+
+function wbFresh() {
+  const rows = V.freshness || [];
+  if (!rows.length) return "";
+  const today = iso(nowMs());
+  const clock = at => dtime(at).split(", ").pop();
+  const when = s => s.at == null ? "no data yet" : s.late ? "since " + (iso(s.at) === today ? clock(s.at) : dtime(s.at)) : clock(s.at);   // "since" only for a source that has stopped
+  return `<div class="wb-fresh"><span class="k">Data updated</span>${rows.map(s => `<span class="wb-src ${s.late ? "late" : ""}"><i>${s.late ? "!" : "✓"}</i>${esc(s.label)} <em>${esc(when(s))}</em></span>`).join("")}</div>`;
+}
+
+/* What each dashboard view shows on the TV. An admin can change this under Admin > System > TV View (parameter ui.wall_boards).
+   mode "board" = the one-screen board; mode "layout" = the Overview exactly as that view lays it out, cut into slides. */
+const WB_CARDS_MAX = 4;
+const WB_TILES = [["isp", "ISP links down"], ["devices", "Devices down"], ["cameras", "Cameras offline"], ["wifi", "WiFi APs offline"], ["xdr", "XDR critical/high open"], ["ndr", "NDR alert only"], ["tickets", "Open tickets"], ["handover", "Open handovers"]];
+const WB_PANELS = [["sites", "Locations that need attention"], ["findings", "Active findings"], ["duty", "On duty (shows staff names)"]];
+const WB_BASE = {mode: "board", cards: ["viz-gauge-sla", "viz-gauge-link", "viz-gauge-devices", "viz-gauge-ms-servers"], tiles: ["isp", "devices", "cameras", "wifi", "xdr", "handover"], panels: ["sites", "findings", "duty"], fresh: true};
+const WB_DEFAULTS = {
+  default: WB_BASE,
+  noc: {...WB_BASE, cards: ["viz-gauge-zbxisp", "viz-gauge-link", "viz-gauge-devices", "viz-gauge-ap"], tiles: ["isp", "devices", "cameras", "wifi"]},
+  security: {...WB_BASE, cards: ["viz-spark-ndr", "viz-spark-xdr", "viz-donut-ndr-action", "viz-donut-xdr"], tiles: ["xdr", "ndr", "handover"], panels: ["findings", "duty"]},
+  management: {...WB_BASE, tiles: ["isp", "devices", "cameras", "wifi", "tickets"], panels: ["sites", "findings"]},
+  branch: {...WB_BASE, cards: ["viz-gauge-link", "viz-gauge-zbxisp", "viz-gauge-devices", "viz-gauge-sla"], tiles: ["isp", "devices", "wifi", "tickets", "handover"]},
+};
+function wbConf(profile) {
+  const saved = ((CFG.params["ui.wall_boards"] || {})[profile]) || {};
+  return {...(WB_DEFAULTS[profile] || WB_BASE), ...saved};
+}
+
+function vWallBoard() {
+  const conf = wbConf(curProfile());
+  const cards = conf.cards.slice(0, WB_CARDS_MAX).map(k => { const w = widgetFind(k); try { return w && widgetOk(w) ? w.html() : ""; } catch (e) { console.error(e); return ""; } }).filter(Boolean);
+  const now = nowShift(), box = (cls, title, sub, body) => `<section class="panel ${cls}"><header><h2>${title}</h2><span class="sub">${sub}</span></header>${body}</section>`;
+  const parts = {
+    sites: ["1.5fr", () => box("wb-sites", "Locations that need attention", "lowest health first · link 45%, devices 35%, tickets 20%", wbSites())],
+    findings: ["1.1fr", () => box("", "Active findings", "critical first", wbFindings())],
+    duty: [".8fr", () => box("wb-duty", "On duty", shiftHours(now.shift), onDuty(now))]};
+  const shown = conf.panels.filter(k => parts[k]);
+  return `<div class="wallboard">
+    ${cards.length ? `<div class="wb-kpis" style="--n:${cards.length}">${cards.join("")}</div>` : ""}
+    ${conf.tiles.length ? `<div class="wb-live">${wbLive(conf.tiles)}</div>` : ""}
+    <div class="wb-bottom" style="grid-template-columns:${shown.map(k => "minmax(0," + parts[k][0] + ")").join(" ") || "1fr"}">${shown.map(k => parts[k][1]()).join("")}</div>
+    ${conf.fresh ? wbFresh() : ""}
+  </div>`;
+}

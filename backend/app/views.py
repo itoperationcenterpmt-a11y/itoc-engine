@@ -53,6 +53,19 @@ def _tk(db, cfg: Config, a: date, b: date, shift: int, site: str, group: str = "
     return cached(("tk", a, b, shift, site, group, tech, with_list), run)
 
 
+def sla_weekly(db, cfg: Config, end: date, shift: int, site: str, weeks: int = 8) -> list[dict]:
+    """Ticket SLA per 7-day window ending at the last day of the filter, oldest first. Same calculation as the headline figure."""
+    end = min(end, cfg.now().date())
+    out = []
+    for i in range(weeks - 1, -1, -1):
+        b = end - timedelta(days=7 * i)
+        a = b - timedelta(days=6)
+        t = _tk(db, cfg, a, b, shift, site)
+        rated = t["slaIn"] + t["slaOut"]
+        out.append({"from": iso(a), "to": iso(b), "n": t["n"], "pct": t["slaPct"] if rated >= 5 else None})   # under 5 rated tickets says nothing
+    return out
+
+
 def _net_base(db, cfg, a, b, shift, site):
     return cached(("nb", a, b, shift, site), lambda: NET.build(db, cfg, a, b, shift, site))
 
@@ -96,6 +109,18 @@ def sources(db: Session, cfg: Config) -> list[dict]:
     return out
 
 
+def freshness(cfg: Config) -> list[dict]:
+    """When each enabled data source last delivered. No error text: it can contain internal addresses."""
+    out = []
+    for s in sorted(cfg.sources.values(), key=lambda x: x["label"]):
+        if not s["enabled"] or s["mode"] != "api":
+            continue
+        at = s["last_ok_at"]
+        late = at is None or (cfg.now() - at).total_seconds() > max(s["interval_min"] * 3, 15) * 60
+        out.append({"key": s["key"], "label": s["label"], "at": ms(at), "late": bool(late or s["last_error"])})
+    return out
+
+
 def _open_tickets(db, cfg, site, limit=None, older_than_days=None):
     q = select(M.Ticket).where(M.Ticket.resolved_at.is_(None), M.Ticket.status.not_in(cfg.p("sd.closed_statuses")))
     if site:
@@ -118,6 +143,26 @@ def bundle(db: Session, cfg: Config, tab: str, f: Filt, user: M.User) -> dict:
     ok = lambda k: tab == k or can_see(user, k)  # Ringkasan hanya memuat bagian yang boleh dilihat role ini (mis. IT Care/EOS tanpa SOC)
     a, b, sh, st = f.d_from, f.d_to, f.shift, f.site
     pa, pb = f.prev
+    if tab in ("ringkasan", "servicedesk", "executive") and ok("servicedesk"):
+        V["sla_weekly"] = sla_weekly(db, cfg, b, sh, st)
+    if tab == "executive":                                     # Management Summary: this period against the one before, only the areas the role may see
+        if ok("servicedesk"):
+            V["tk"], V["tk_prev"] = _tk(db, cfg, a, b, sh, st), _tk(db, cfg, pa, pb, sh, st)
+        if ok("noc"):
+            V["net"], V["net_prev"] = _net(db, cfg, a, b, sh, st), _net(db, cfg, pa, pb, sh, st)
+            V["zbx_isp"] = ZBXISP.build(db, cfg, a, b, st, full=False)
+        if ok("soc"):
+            V["soc"], V["soc_prev"] = _soc(db, cfg, a, b)["R"], _soc(db, cfg, pa, pb)["R"]
+        if ok("devices"):
+            V["dev"] = DEV.build(db, cfg, st, "", "", full=False)
+        if ok("cctv"):
+            V["cctv"] = CCTV.build(db, cfg, full=False)
+        if ok("wifi"):
+            V["wifi"] = WIFI.build(db, cfg, user)
+        if ok("xdr"):
+            V["xdr"] = XDR.build(db, cfg, a, b, "")
+        wall = VIZ.build(db, cfg, a, b, _tsite(db, st) if st else None)["wall"]     # location health; a location-locked account sees only its own row
+        V["health"] = [r for r in wall if not st or r["site"] == st]
     if tab in ("ringkasan", "servicedesk") and ok("servicedesk"):
         V["tk"] = _tk(db, cfg, a, b, sh, st)
         V["tk_prev"] = _tk(db, cfg, pa, pb, sh, st) if f.cmp else None
@@ -138,6 +183,7 @@ def bundle(db: Session, cfg: Config, tab: str, f: Filt, user: M.User) -> dict:
     if tab == "soc" and ok("soc"):
         V["socfw"] = SOCFW.build(db, cfg, a, b, st)
     if tab == "ringkasan":
+        V["freshness"] = freshness(cfg)
         if ok("servicedesk"):
             V["open_old"] = _open_tickets(db, cfg, st, older_than_days=cfg.p("sd.open_alert_days"))
         if ok("serahterima"):
@@ -201,13 +247,10 @@ def bundle(db: Session, cfg: Config, tab: str, f: Filt, user: M.User) -> dict:
     if tab == "report":
         from . import report
         preset = getattr(f, "preset", "standar")
-        rp = report.build(db, cfg, user, f, "full", preset)
-        if any(k["key"] == "performance" for k in rp.get("kinds", [])) and not any(s["key"] == "performance" for s in rp.get("sections", [])):
-            pf = report.build(db, cfg, user, f, "performance", preset)
-            rp["sections"] = rp.get("sections", []) + [s for s in pf.get("sections", []) if s["key"] == "performance"]
-        V["report"] = rp
+        # the same build as the download, so the preview shows what the file will contain for these options
+        V["report"] = report.build(db, cfg, user, f, getattr(f, "rkind", "") or "summary", preset)
     if tab == "admin" and (user.role.is_admin or user.role.admin_view):
-        V["users"] = [] if not user.role.is_admin and "pengguna" in locked_pages(db) else [{"u": u.username, "name": u.full_name, "role": u.role_key, "last": ms(u.last_login), "active": u.active, "site": u.site}
+        V["users"] = [] if not user.role.is_admin and "pengguna" in locked_pages(db) else [{"u": u.username, "name": u.full_name, "email": u.email or "", "role": u.role_key, "last": ms(u.last_login), "active": u.active, "site": u.site}
                       for u in db.scalars(select(M.User).order_by(M.User.id))]
     return V
 
