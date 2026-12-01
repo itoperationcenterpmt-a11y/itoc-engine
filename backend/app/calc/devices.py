@@ -27,7 +27,7 @@ def _agg(items):
     return {"total": len(items), "up": up, "down": down, "deg": c["degraded"], "maint": c["maintenance"], "off": c["disabled"], "avail": up / (up + down) if up + down else None}
 
 
-def build(db: Session, cfg: Config, site: str = "", kind: str = "", status: str = "", full: bool = False, grp: str = "", dtype: str = "", down_all: bool = False) -> dict:
+def build(db: Session, cfg: Config, site: str = "", kind: str = "", status: str = "", full: bool = False, grp: str = "", dtype: str = "", down_all: bool = False, skip_type: str = "") -> dict:
     labels = cfg.p("dev.kind_labels", {}) or {}
     chronic_h = 24 * int(cfg.p("dev.chronic_days", 30) or 30)
     amap = _alias_map(db)
@@ -45,7 +45,7 @@ def build(db: Session, cfg: Config, site: str = "", kind: str = "", status: str 
             unmapped[loc] = unmapped.get(loc, 0) + 1
         allrows.append((h, loc))
     by_site = [r for r in allrows if not site or r[1] == site]
-    base = [r for r in by_site if (not kind or r[0].kind == kind) and (not grp or grp in (r[0].groups or []))]      # sebelum filter tipe: dipakai untuk ringkasan per tipe
+    base = [r for r in by_site if (not kind or r[0].kind == kind) and (not grp or grp in (r[0].groups or [])) and (not skip_type or r[0].dev_code != skip_type)]      # sebelum filter tipe: dipakai untuk ringkasan per tipe
     rows = [r for r in base if not dtype or (r[0].dev_code or "-") == dtype]
 
     def age(h):
@@ -127,7 +127,7 @@ def build(db: Session, cfg: Config, site: str = "", kind: str = "", status: str 
             "list": lst, "listN": list_n, "updated": ms(last + (now - datetime.utcnow())) if last else None, "stale": stale,
             "configured": bool(src and (src.config or {}).get("base_url")), "enabled": bool(src and src.enabled), "error": src.last_error if src else None}
 
-def history(db: Session, cfg: Config, a, b, site: str = "", kind: str = "", dtype: str = "", every: bool = False) -> dict:
+def history(db: Session, cfg: Config, a, b, site: str = "", kind: str = "", dtype: str = "", every: bool = False, skip_type: str = "", grp: str = "") -> dict:
     """Riwayat down dari tabel zbx_event pada rentang tanggal a..b: kejadian, downtime (jam), perangkat terdampak, MTTR, per hari, lokasi, tipe, perangkat, dan masalah dominan."""
     from datetime import time as _t, timedelta
     labels = cfg.p("dev.kind_labels", {}) or {}
@@ -137,7 +137,7 @@ def history(db: Session, cfg: Config, a, b, site: str = "", kind: str = "", dtyp
     t0, t1 = datetime.combine(a, _t.min), min(datetime.combine(b + timedelta(days=1), _t.min), now)
     hosts = {h.hostid: h for h in db.query(M.ZbxHost)}
     loc_of = lambda c: cmap.get((c or "").lower()) or amap.get((c or "").lower()) or (c or "-")
-    base = [h for h in hosts.values() if (not site or loc_of(h.code) == site) and (not kind or h.kind == kind) and (not dtype or (h.dev_code or "-") == dtype)]
+    base = [h for h in hosts.values() if (not site or loc_of(h.code) == site) and (not kind or h.kind == kind) and (not dtype or (h.dev_code or "-") == dtype) and (not skip_type or h.dev_code != skip_type) and (not grp or grp in (h.groups or []))]
     ov = lambda s, e, x0, x1: max(0.0, (min(e, x1) - max(s, x0)).total_seconds()) / 3600
     evs = db.query(M.ZbxEvent).filter(M.ZbxEvent.start_at < t1, (M.ZbxEvent.end_at.is_(None)) | (M.ZbxEvent.end_at >= t0)).all()
     daily = {}
@@ -152,7 +152,7 @@ def history(db: Session, cfg: Config, a, b, site: str = "", kind: str = "", dtyp
         loc = loc_of(code)
         dc = (e.dev_code or "-") if h is None else (h.dev_code or "-")
         kd = e.kind or (h.kind if h else "")
-        if (site and loc != site) or (kind and kd != kind) or (dtype and dc != dtype):
+        if (site and loc != site) or (kind and kd != kind) or (dtype and dc != dtype) or (skip_type and dc == skip_type) or (grp and (h is None or grp not in (h.groups or []))):
             continue
         end = e.end_at or now
         hrs = ov(e.start_at, end, t0, t1)

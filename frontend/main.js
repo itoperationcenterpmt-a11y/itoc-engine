@@ -275,8 +275,19 @@ async function render(reload) {
   try {
     await ensurePage(tab);
     if (S.tab !== tab) return;                                   // the user moved to another page while the script loaded
-    $("view").innerHTML = VIEWS[S.tab](); $("view").dataset.tab = S.tab; if (S.tab === "admin" && !CFG.me.is_admin) lockAdmin(); applyLayout(); kpiCols(); groupSections(); devMaps(); showWantedPanel(); if (S.tab === "jadwal") { const td = $("view").querySelector(".sched .h.today"); if (td && td.scrollIntoView) td.scrollIntoView({inline: "center", block: "nearest"}); } if (WALL.on) requestAnimationFrame(() => buildWallSlides(WALL._keepIdx)); WALL._keepIdx = false;
+    $("view").innerHTML = VIEWS[S.tab](); $("view").dataset.tab = S.tab; if (S.tab === "admin" && !CFG.me.is_admin) lockAdmin(); applyLayout(); markAllLoc(); kpiCols(); groupSections(); devMaps(); showWantedPanel(); if (S.tab === "jadwal") { const td = $("view").querySelector(".sched .h.today"); if (td && td.scrollIntoView) td.scrollIntoView({inline: "center", block: "nearest"}); } if (WALL.on) requestAnimationFrame(() => buildWallSlides(WALL._keepIdx)); WALL._keepIdx = false;
   } catch (e) { console.error(e); $("view").innerHTML = `<div class="grid"><section class="panel c12">${empty("Could not display the page: " + esc(e.message))}</section></div>`; }
+}
+/* On the summary pages a location filter cannot split every source (NDR, XDR, surveillance inventory, the Wi-Fi 24-hour trend): those panels say so. */
+const ALL_LOC_PANELS = /\b(NDR|XDR|CCTV)\b|cameras?\b|surveillance|threat|firewall|client trend|clients · 24/i;
+function markAllLoc() {
+  if (!S.site) return;
+  const summary = ["ringkasan", "executive", "network"].includes(S.tab), netIns = ["network", "noc"].includes(S.tab);   /* only the network pages filter their insights */
+  $("view").querySelectorAll(".panel > header").forEach(h => {
+    const t = h.querySelector("h2"), name = t ? t.textContent.trim() : "";
+    if (!t || h.querySelector(".allloc") || !((summary && ALL_LOC_PANELS.test(name)) || (!netIns && S.tab !== "insight" && name === "Insights"))) return;
+    t.insertAdjacentHTML("afterend", `<span class="tag allloc" title="This figure is not split by location">All locations</span>`);
+  });
 }
 /* Read-only Admin (role with admin_view but not is_admin): every edit control is hidden; the server still rejects changes. */
 function lockAdmin() {

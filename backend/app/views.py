@@ -158,7 +158,7 @@ def bundle(db: Session, cfg: Config, tab: str, f: Filt, user: M.User) -> dict:
         if ok("cctv"):
             V["cctv"] = CCTV.build(db, cfg, full=False)
         if ok("wifi"):
-            V["wifi"] = WIFI.build(db, cfg, user)
+            V["wifi"] = WIFI.build(db, cfg, user, site=st)
         if ok("xdr"):
             V["xdr"] = XDR.build(db, cfg, a, b, "")
         wall = VIZ.build(db, cfg, a, b, _tsite(db, st) if st else None)["wall"]     # location health; a location-locked account sees only its own row
@@ -197,7 +197,7 @@ def bundle(db: Session, cfg: Config, tab: str, f: Filt, user: M.User) -> dict:
     if dev_tab or (tab == "ringkasan" and ok("devices")):
         V["dev"] = DEV.build(db, cfg, st, dkind, f.dstat, full=dev_tab, grp=f.grp, dtype=f.dtype)
         if dev_tab:
-            V["dev"]["hist"] = DEV.history(db, cfg, f.d_from, f.d_to, st, dkind, f.dtype)
+            V["dev"]["hist"] = DEV.history(db, cfg, f.d_from, f.d_to, st, dkind, f.dtype, grp=f.grp)
     if tab == "xdr" or (tab in ("ringkasan", "cyber") and ok("xdr")):
         V["xdr"] = XDR.build(db, cfg, a, b, f.kind if tab == "xdr" and f.kind in XDR.SEV else "")
     if tab in ("ringkasan", "servicedesk", "noc", "network", "cyber", "devices"):
@@ -209,7 +209,7 @@ def bundle(db: Session, cfg: Config, tab: str, f: Filt, user: M.User) -> dict:
     if tab == "wifi":
         V["wifi"] = WIFI.build(db, cfg, user, zone=f.dtype, ssid=f.grp, band=f.kind, site=st, a=f.d_from, b=f.d_to)
     if tab in ("ringkasan", "network") and ok("wifi"):
-        V["wifi"] = WIFI.build(db, cfg, user)
+        V["wifi"] = WIFI.build(db, cfg, user, site=st)
     if tab == "noc":
         nb = _net_base(db, cfg, a, b, sh, st)
         sens = nb["N"]["sensors"]

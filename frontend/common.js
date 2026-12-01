@@ -263,7 +263,7 @@ function renderShell(loading) {
   const gl = ((V.dev && V.dev.groups) || []).filter(g => !S.kind || g.kind === S.kind);
   const WF = S.tab === "wifi" && V.wifi ? V.wifi.opts : null;
   [["gKind", "Band", "Category"], ["gGrp", "SSID", "Group"], ["gTyp", "Zone", "Type"]].forEach(([id, w, d]) => { $(id).querySelector(".k").textContent = S.tab === "wifi" ? w : S.tab === "xdr" && id === "gKind" ? "Severity" : S.tab === "cctv" ? {gGrp: "Server", gTyp: "Hardware", gKind: "Type"}[id] || d : d; });
-  const MS_ = S.tab === "cctv" && V.cctv ? V.cctv.opts : null;
+  const MS_ = S.tab === "cctv" && V.cctv && V.cctv.opts && V.cctv.opts.servers ? V.cctv.opts : null;   /* the page bar is drawn before the new data arrives: V may still hold the short summary of the previous page */
   if (MS_) {
     $("fKind").innerHTML = [["", "All"], ["fix", "FIX"], ["ptz", "PTZ"], ["pa", "Public Announcers"]].map(([k, l]) => `<button type="button" data-k="${esc(k)}" aria-pressed="${S.kind === k}">${esc(l)}</button>`).join("");
     $("fGrp").innerHTML = `<option value="">All servers</option>` + MS_.servers.map(z => `<option ${z === S.grp ? "selected" : ""}>${esc(z)}</option>`).join("");
@@ -278,7 +278,8 @@ function renderShell(loading) {
   $("fKind").innerHTML = [["", "All"], ...kinds].map(([k, l]) => `<button type="button" data-k="${esc(k)}" aria-pressed="${S.kind === k}">${esc(l)}</button>`).join("");
   }
   if (S.tab === "xdr") $("fKind").innerHTML = [["", "All"], ["critical", "Critical"], ["high", "High"], ["medium", "Medium"], ["low", "Low"]].map(([k, l]) => `<button type="button" data-k="${esc(k)}" aria-pressed="${S.kind === k}">${esc(l)}</button>`).join("");
-  $("fStat").innerHTML = (S.tab === "cctv" ? [["", "All"], ["up", "Online"], ["down", "Offline"], ["nozbx", "No status"], ["rec", "Recording"], ["norec", "Not recording"], ["off", "Disabled"]] : SL).map(([k, l]) => `<button type="button" data-st="${k}" aria-pressed="${S.dstat === k}">${l}</button>`).join("");
+  const stList = S.tab === "cctv" ? [["", "All"], ["up", "Online"], ["down", "Offline"], ["nozbx", "No status"], ["rec", "Recording"], ["norec", "Not recording"], ["off", "Disabled"]] : SL;   /* the CCTV inventory has its own states */
+  $("fStat").innerHTML = stList.map(([k, l]) => `<button type="button" data-st="${k}" aria-pressed="${S.dstat === k}">${l}</button>`).join("");
   $("gKind").hidden = !ap.k; $("gStat").hidden = !ap.t; $("gGrp").hidden = !ap.g; $("gTyp").hidden = !ap.y;
   /* Period and Location stay in view; the other filters fold behind "More filters" until one of them is in use */
   const exIds = ["gKind", "gStat", "gGrp", "gTyp"], exN = exIds.filter(id => !$(id).hidden).length, exUse = !!(ap.k && S.kind || ap.t && S.dstat || ap.g && S.grp || ap.y && S.dtype), exOpen = S.fMore || exUse;
@@ -292,7 +293,7 @@ function renderShell(loading) {
   [["gPeriode", ap.p], ["gShift", ap.s], ["gSite", ap.l], ["gCmp", ap.p && ap.c]].forEach(([id, on]) => { const el = $(id); el.hidden = !on; el.classList.toggle("na", !on); el.querySelectorAll("button,select,input").forEach(x => x.disabled = !on); });
   if (CFG.me.site) { $("fSite").disabled = true; $("gSite").classList.add("na"); }
   const chips = [], active = [], hasNa = anyF && (!ap.s && S.sf || !ap.l && S.site);
-  if (ap.p) active.push(rangeTxt()); if (ap.s && S.sf) active.push("shift " + SN[S.sf] + " (" + shiftHours(S.sf) + ")"); if (ap.l && S.site) active.push(S.site); if (ap.k && S.kind) active.push(S.tab === "wifi" || S.tab === "xdr" ? S.kind : (KL[S.kind] || S.kind)); if (ap.g && S.grp) active.push(S.grp); if (ap.y && S.dtype) active.push(((V.dev && V.dev.byType.find(t => t.code === S.dtype)) || {k: S.dtype}).k); if (ap.t && S.dstat) active.push(SL.find(x => x[0] === S.dstat)[1]); if (S.cmp && $("gCmp").querySelector("input:not(:disabled)")) active.push("vs " + dmon(prevRange().from) + " – " + dmon(prevRange().to));
+  if (ap.p) active.push(rangeTxt()); if (ap.s && S.sf) active.push("shift " + SN[S.sf] + " (" + shiftHours(S.sf) + ")"); if (ap.l && S.site) active.push(S.site); if (ap.k && S.kind) active.push(S.tab === "wifi" || S.tab === "xdr" ? S.kind : (KL[S.kind] || S.kind)); if (ap.g && S.grp) active.push(S.grp); if (ap.y && S.dtype) active.push(((V.dev && V.dev.byType.find(t => t.code === S.dtype)) || {k: S.dtype}).k); if (ap.t && S.dstat) active.push((stList.find(x => x[0] === S.dstat) || [S.dstat, S.dstat])[1]); if (S.cmp && $("gCmp").querySelector("input:not(:disabled)")) active.push("vs " + dmon(prevRange().from) + " – " + dmon(prevRange().to));
   if (anyF) { chips.push(`<span class="on">Active filter: <b>${esc(active.join(" · ") || "All")}</b></span>`);
     if (hasNa) chips.push(`<span class="na-txt">${(!ap.s && S.sf ? "Shift" : "") + (!ap.s && S.sf && !ap.l && S.site ? " and " : "") + (!ap.l && S.site ? "location" : "")} does not apply on this page</span>`); }
   $("fApplies").innerHTML = chips.join("");
@@ -309,6 +310,8 @@ const spark = (v, c) => {
   return `<svg class="spark" viewBox="0 0 100 22" preserveAspectRatio="none" aria-hidden="true"><polyline points="${pts}" fill="none" stroke="var(${c})" stroke-width="1.6" stroke-linejoin="round" vector-effect="non-scaling-stroke"/></svg>`;
 };
 const stile = (tab, name, tone, head, sub, o = {}) => `<button type="button" class="stile ${tone}" data-go="${tab}"${o.tip ? ` title="${esc(o.tip)}"` : ""}><span class="k">${esc(name)}</span><b>${head}</b><span class="sub">${sub}</span>${o.dl ? `<span class="sub">${o.dl}</span>` : ""}${o.spark || ""}</button>`;
+const allLocTxt = () => S.site ? " · all locations" : "";   /* for figures a location filter cannot split */
+const stileAll = (tab, name, tone, head, sub, o) => stile(tab, name, tone, head, sub + allLocTxt(), o);
 const fold = (title, body) => `<details class="fold"><summary>${title}</summary>${body}</details>`;
 const attRow = a => `<li class="${a[0]}"><span>${a[1]}</span>${go(a[2], "View")}</li>`;
 

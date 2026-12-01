@@ -581,6 +581,68 @@ def _kuma(db, cfg, f, preset="standar"):
 CCTV_IDS = ["cctv_zbx", "cctv_rec", "cctv_down_loc", "cctv_norec_srv", "cctv_h_daily", "cctv_h_events"]
 
 
+PA_CODE = "PA"   # Zabbix device type code of public announcers (IP speakers)
+
+
+def _announcers(db, cfg, f, preset, ms_pa, server_site):
+    """Public announcers of every Zabbix category (CCTV, gate system, network). Speakers registered in Milestone are listed apart:
+    some may be the same units, so the two sources are never added together. None when there is no speaker at all."""
+    from .calc import devices as DEV
+    every = preset == "lengkap"
+    D = DEV.build(db, cfg, f.site, "", "", full=True, dtype=PA_CODE, down_all=every)
+    A = D["all"]
+    if not A["total"] and not ms_pa:
+        return None
+    s = {"key": "announcer", "title": "Public Announcer", "kpis": [], "charts": [], "tables": [], "notes": [], "attention": []}
+    kpis = []
+    if A["total"]:
+        H = DEV.history(db, cfg, f.d_from, f.d_to, f.site, "", PA_CODE, every=every)
+        s["notes"].append("IP speakers monitored in Zabbix, all categories. Status is a live snapshot at report time; incidents and downtime follow the report period"
+                          + (" (recorded since " + H["since"][:10] + ")" if H.get("since") else "") + ".")
+        kinds = {}
+        for d in D["list"]:
+            o = kinds.setdefault(d["kindLabel"] or "-", {"total": 0, "up": 0, "down": 0})
+            o["total"] += 1
+            if d["status"] in ("up", "down"):
+                o[d["status"]] += 1
+        kinds = sorted(kinds.items(), key=lambda kv: -kv[1]["total"])
+        locs = sorted(D["byLoc"], key=lambda r: (-r["down"], -r["total"], r["k"]))
+        kpis = [_kpi("Speakers", A["total"], "n", "monitored in Zabbix"), _kpi("Online", A["up"], "n", fmt_p(A["avail"], 1) + " of the active ones" if A["avail"] is not None else ""),
+                _kpi("Down", A["down"], "n", f"{D['chronic']} over {D['chronicDays']} days"), _kpi("Availability now", A["avail"], "p2", "online ÷ (online + down)"),
+                _kpi("Interface Issue", A["deg"], "n", "ping OK, SNMP/agent unavailable"), _kpi("Down incidents (period)", H["events"], "n", "speakers"),
+                _kpi("Period downtime (hours)", H["hours"], "f0", fmt_n(H["hosts"]) + " speakers affected")]
+        s["charts"] = [c for c in [
+            _chart("Speaker status", ["Online", "Down", "Interface", "Maintenance"], [{"name": "Speakers", "values": [A["up"], A["down"], A["deg"], A["maint"]]}], "donut"),
+            _top("Top 10 locations by speakers down", [(r["k"], r["down"]) for r in locs], "Down"),
+            _chart("Speakers per category", [k for k, _ in kinds], [{"name": "Online", "values": [o["up"] for _, o in kinds]}, {"name": "Down", "values": [o["down"] for _, o in kinds]}], "stack"),
+            _daily("Speaker downtime (hours)", [x["date"] for x in H["daily"]], [{"name": "Hours", "values": [x["hours"] for x in H["daily"]]}])
+        ] if c and any(any(v for v in se["values"]) for se in c["series"])]
+        s["tables"].append(_table("Speakers per location", ["Location", "Speakers", "Online", "Down", "Interface", "Availability"], ["t", "n", "n", "n", "n", "p1"],
+                                  [[r["k"], r["total"], r["up"], r["down"], r["deg"], r["avail"]] for r in _cap(locs, preset, 40)]))
+        if D["down"]:
+            s["tables"].append(_table("Speakers down", ["Device", "Category", "Location", "Down for (h)", "Problem"], ["t", "t", "t", "f1", "t"],
+                                      [[x["name"], x["kindLabel"], x["loc"], x["ageH"], x.get("problem")] for x in _cap(D["down"], preset, 30)]))
+        s["tables"].append(_table("Speaker downtime per location (period)", ["Location", "Incidents", "Downtime (h)", "Speakers", "Availability"], ["t", "n", "f1", "n", "p1"],
+                                  [[r["k"], r["events"], r["hours"], r["hosts"], r["avail"]] for r in H["byLoc"]]))
+        s["tables"].append(_table("Most frequently down speakers (period)", ["Device", "Incidents", "Downtime (h)"], ["t", "n", "f1"], [[r["k"], r["events"], r["hours"]] for r in H["byHost"]]))
+        if A["down"]:
+            s["attention"].append(f"{A['down']} public announcers down, {D['chronic']} of them over {D['chronicDays']} days")
+    if ms_pa:
+        kpis.append(_kpi("Speakers in surveillance servers", len(ms_pa), "n", "separate source, not added to Zabbix"))
+        s["notes"].append("Speakers registered in the surveillance servers are a separate source and may include units already counted in Zabbix.")
+        srv = {}
+        for c in ms_pa:
+            o = srv.setdefault(c["server"], [0, 0, 0, 0, 0])
+            o[0] += 1
+            o[{"up": 1, "down": 2, "degraded": 3}.get(c["zbx"], 4)] += 1
+        s["tables"].append(_table("Speakers in surveillance servers", ["Server", "Location", "Speakers", "Online", "Down", "Interface", "No status"], ["t", "t", "n", "n", "n", "n", "n"],
+                                  [[k, server_site(k), *v] for k, v in sorted(srv.items(), key=lambda kv: -kv[1][0])]))
+    if A["total"] and every:
+        kpis += [_kpi("Average recovery (hours)", H["mttr"], "f1", "resolved incidents"), _kpi("Period availability", H["avail"], "p2", "1 − downtime ÷ (speakers × period)")]
+    s["kpis"] = kpis
+    return s
+
+
 def _cctv(db, cfg, f, preset="standar"):
     """CCTV in one report: the cameras and servers of Milestone together with the CCTV devices of Zabbix, per location, with the period history from Zabbix."""
     from .calc import cctv as CCTV, devices as DEV
@@ -602,8 +664,13 @@ def _cctv(db, cfg, f, preset="standar"):
         part = {st for nm, st in names.items() if q and (q in nm or nm.startswith(w[0] if w else "#"))}
         return next(iter(part)) if len(part) == 1 else "Unmapped"
     Mi = CCTV.build(db, cfg, full=True)
-    D = DEV.build(db, cfg, f.site, "CCTV", "", down_all=every)
-    H = DEV.history(db, cfg, f.d_from, f.d_to, f.site, "CCTV", every=every)
+    # public announcers (IP speakers) get their own section, so they are left out of the CCTV device figures
+    D = DEV.build(db, cfg, f.site, "CCTV", "", down_all=every, skip_type=PA_CODE)
+    H = DEV.history(db, cfg, f.d_from, f.d_to, f.site, "CCTV", every=every, skip_type=PA_CODE)
+    ms_pa = [c for c in Mi["list"] if c["type"] == "pa" and (not f.site or server_site(c["server"]) == f.site)] if Mi["configured"] else []
+    pa = _announcers(db, cfg, f, preset, ms_pa, server_site)
+    if pa:
+        s["more"] = [pa]
     cams = [c for c in Mi["list"] if c["type"] != "pa" and (not f.site or server_site(c["server"]) == f.site)] if Mi["configured"] else []
     srvs = [x for x in Mi["servers"] if not f.site or server_site(x["name"]) == f.site] if Mi["configured"] else []
     A = D["all"]
@@ -611,6 +678,8 @@ def _cctv(db, cfg, f, preset="standar"):
         s["notes"].append("No video surveillance data" + (f" for {f.site}" if f.site else "") + " yet." + (" Server sync error: " + Mi["error"] if Mi.get("error") else ""))
         return s
     s["notes"].append("Surveillance servers show cameras and recording as of the last sync; CCTV device status reflects the live snapshot, and incidents/downtime follow the report period" + (" (recorded since " + H["since"][:10] + ")" if H.get("since") else "") + ".")
+    if pa:
+        s["notes"].append("CCTV device figures do not include Public Announcers; they are reported in their own section.")
     en, rec = [c for c in cams if c["enabled"]], [c for c in cams if c["rec"]]
     norec = [c for c in en if not c["rec"]]
     zdown = [c for c in cams if c["zbx"] == "down"]
@@ -832,7 +901,7 @@ DEFAULT_KINDS = {
     "servicedesk": {"label": "Ticketing", "desc": "Tickets received, SLA, categories, technician ranking, open tickets", "title": "IT Operation Center - Ticketing Report", "subtitle": "Service desk and ticket SLA performance", "prefix": "Ticketing", "sections": ["servicedesk"]},
     "xdr": {"label": "XDR / Endpoint", "desc": "Endpoint security alerts: severity, detection models, status, backlog", "title": "IT Operation Center - XDR / Endpoint Report", "subtitle": "Endpoint detection and response alerts", "prefix": "XDR", "sections": ["xdr"]},
     "devices": {"label": "Devices", "desc": "Infrastructure device status: category, type, location, devices down", "title": "IT Operation Center - Devices Report", "subtitle": "Infrastructure device status and availability", "prefix": "Devices", "sections": ["devices"]},
-    "cctv": {"label": "Video Surveillance", "desc": "Cameras, recording, and surveillance servers together with CCTV devices per location", "title": "IT Operation Center - Video Surveillance Report", "subtitle": "Cameras, recording status, and CCTV devices", "prefix": "CCTV", "sections": ["cctv"]},
+    "cctv": {"label": "Video Surveillance", "desc": "Cameras, recording, surveillance servers and CCTV devices per location, plus Public Announcers", "title": "IT Operation Center - Video Surveillance Report", "subtitle": "Cameras, recording status, CCTV devices, and Public Announcers", "prefix": "CCTV", "sections": ["cctv"]},
     "wifi": {"label": "Wireless / WiFi", "desc": "Active clients, Access Points, usage per SSID and AP", "title": "IT Operation Center - Wireless / WiFi Report", "subtitle": "Wireless clients and Access Points", "prefix": "WiFi", "sections": ["wifi"]},
     "network": {"label": "Network (ISP, WiFi & Web)", "desc": "ISP links, wireless/WiFi, internet usage, and link / web availability together", "title": "IT Operation Center - Network Report", "subtitle": "ISP links, WiFi, internet usage, and web availability", "prefix": "Network", "sections": ["noc", "wifi", "internet", "kuma"]},
     "cyber": {"label": "Cyber Security", "desc": "NDR / Firewall and XDR / Endpoint together", "title": "IT Operation Center - Cyber Security Report", "subtitle": "NDR / Firewall and XDR / Endpoint overview", "prefix": "Cyber", "sections": ["soc", "xdr"]},
@@ -908,14 +977,17 @@ def build(db, cfg, user, f, kind="full", preset="standar"):
     link_opts = [x for x in link_opts if not f.risp or x[2] == f.risp]
     person = bool(getattr(f, "rgrp", "") or getattr(f, "rtech", "")) and "servicedesk" in spec["allowed"]   # a group or technician is about tickets only: the other sections are not person-scoped
     allowed = ["servicedesk"] if person else spec["allowed"]
-    secs = [_BUILD[k](db, cfg, f, preset) for k in allowed]
+    secs = []
+    for k in allowed:
+        one = _BUILD[k](db, cfg, f, preset)
+        secs += [one, *one.pop("more", [])]                          # a builder may bring a companion section (Video Surveillance -> Public Announcer)
     for s_ in secs:
         s_["charts"] = [c for c in s_["charts"] if c["labels"]]                   # a filter can leave a chart without any data
         _compact(s_, preset)
         s_["tables"] += s_.pop("extra", [])
     single = len(allowed) == 1 and spec.get("sections")
     for s in secs:
-        s["prefix"] = spec["prefix"] if single and spec.get("prefix") else s["title"]
+        s["prefix"] = spec["prefix"] if single and spec.get("prefix") and s["key"] != "announcer" else s["title"]
     overview = {"key": "ringkasan", "title": "Summary", "kpis": [], "charts": [], "tables": [], "notes": []}
     att = []
     for s in secs:

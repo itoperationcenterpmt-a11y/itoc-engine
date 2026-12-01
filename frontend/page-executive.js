@@ -54,15 +54,15 @@ function vExecutive() {
 
   const now = [];
   if (Z && Z.all && Z.all.total) now.push(stile("noc", "ISP links", Z.all.down ? "warn" : "good", fmt(Z.all.online) + " / " + fmt(Z.all.total) + " reachable", Z.all.down ? pl(Z.all.down, "link") + " down" : "all reachable"));
-  if (C && C.configured && C.zbx) now.push(stile("cctv", "Cameras", C.zbx.down ? "warn" : "good", fmt(C.zbx.up + C.zbx.other) + " online", fmt(C.zbx.down) + " offline · " + fmt(C.zbx.none) + " no status"));
+  if (C && C.configured && C.zbx) now.push(stile("cctv", "Cameras", C.zbx.down ? "warn" : "good", fmt(C.zbx.up + C.zbx.other) + " online", fmt(C.zbx.down) + " offline · " + fmt(C.zbx.none) + " no status" + allLocTxt()));
   if (W && W.apTotal) now.push(stile("wifi", "WiFi access points", W.apTotal - W.apOnline ? "warn" : "good", fmt(W.apOnline) + " / " + fmt(W.apTotal) + " online", fmt(W.total) + " clients connected"));
-  if (X && X.configured) now.push(stile("xdr", "XDR alerts", X.backlogCH ? "warn" : "good", fmt(X.backlogCH || 0) + " critical/high open", "all periods"));
+  if (X && X.configured) now.push(stile("xdr", "XDR alerts", X.backlogCH ? "warn" : "good", fmt(X.backlogCH || 0) + " critical/high open", "all periods" + allLocTxt()));
 
   /* where the workload and the risk are */
   const share = rows => rows.length ? hbars(rows.map(x => [x.k, x.n])) : `<div class="empty sm">No tickets in this period.</div>`;      // hbars adds each row's share itself
   const top = dim => ((T && T.dims && T.dims[dim]) || []).slice(0, 6);
   const health = (V.health || []).slice(0, 6);
-  const healthPanel = !health.length ? "" : panel("c4", "Locations to Watch", "lowest health score first", tbl(["Location", "Score", "Devices down", "Past SLA"],
+  const healthPanel = !health.length ? "" : panel("c4", "Locations to Watch", "current health, lowest score first", tbl(["Location", "Score", "Devices down", "Past SLA"],
     health.map(x => [x.site, {h: `<b class="${x.score >= 80 ? "good-t" : "warn-t"}">${x.score >= 80 ? "✓" : "!"} ${fmt(x.score)}</b>`}, x.devTotal ? x.devDown + " / " + x.devTotal : "–", x.overdue]), {r: [3], tools: false}));
   const where = (T ? panel("c4", "Top Ticket Categories", ctxTxt(), share(top("kategori"))) + panel("c4", "Tickets per Location", ctxTxt(), share(top("lokasi"))) : "") + healthPanel;
   const volume = !wk.length || !wk.some(x => x.n) ? "" : panel("c12", "Tickets per Week", "tickets created in each of the last " + wk.length + " weeks", bars(wk.map(x => ({label: dmon(x.from), full: dmon(x.from) + " – " + dmon(x.to)})), [{name: "Tickets", c: "--s1", v: wk.map(x => x.n)}], {label: "Tickets per week", h: 190}));
