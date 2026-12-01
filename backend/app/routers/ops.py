@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, field_validator
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
+from ..calc import sla as SLA
 from .. import mailer, notify, report as REP, report_export as EXP
 from ..calc.zbx_isp import _is_isp, host_locator
 from ..db import get_db, session_scope
@@ -205,8 +206,8 @@ def sla_risk(site: str = "", db: Session = Depends(get_db), user: User = Depends
     for t in db.scalars(q):
         if (t.status or "").lower() in onhold:
             continue
-        sla_h = sla_map.get(str(t.sla_name or "").lower()) or sla_map.get(str(t.priority or "").lower()) or default_h
-        due = t.created_at + timedelta(hours=sla_h)
+        sla_h = SLA.target_of(cfg, t.sla_name, t.priority)[1] or sla_map.get(str(t.priority or "").lower()) or default_h
+        due = SLA.due_at(cfg, t.technician, t.created_at, sla_h, t.onhold_h)
         rem_min = int((due - now).total_seconds() // 60)
         tone = "crit" if rem_min <= 0 else ("warn" if rem_min <= 120 else "good")
         rows.append({

@@ -145,6 +145,8 @@ def _servicedesk(db, cfg, f, preset="standar"):
         return s
     d, n = T["daily"], T["n"]
     tc, tl, bz = T.get("topCat"), T.get("topLoc"), T.get("busiest")
+    s["notes"].append("SLA clock: " + T["slaBasis"] + (f" {fmt_n(T['slaAssumed'])} tickets without an SLA name are rated by their priority." if T["slaAssumed"] else "")
+                      + " Duration figures are calendar hours.")
     s["kpis"] = [
         _kpi("Tickets received", n, "n", fmt_f(T["perDay"], 1) + " per day"),
         _kpi("Completion rate", T["doneRate"], "p1", fmt_n(T["open"]) + " still open"),

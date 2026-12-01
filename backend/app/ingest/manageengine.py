@@ -151,6 +151,36 @@ def sync_api(db: Session, cfg: Config, src: DataSource) -> tuple[int, str]:
     return n, f"Tickets new or changed since the previous sync; {removed} deleted in ServiceDesk Plus removed"
 
 
+def refresh(db: Session, cfg: Config, src: DataSource, since: datetime, say=print) -> tuple[int, int]:
+    """Fetch the detail of every API ticket created since `since` again, e.g. after a field was added to api_fields.
+    Read-only towards ServiceDesk Plus. Returns (updated, failed)."""
+    c = src.config
+    from .. import vault
+    token = vault.cred(db, "me.token", c.get("token_env", "ME_AUTHTOKEN"))
+    if not c.get("base_url") or not token:
+        raise RuntimeError("ManageEngine base_url / token is not set (data_source.config + env)")
+    ids = db.scalars(select(Ticket.id).where(Ticket.source == "api", Ticket.created_at >= since).order_by(Ticket.created_at)).all()
+    headers = {"authtoken": token, "Accept": "application/vnd.manageengine.sdp.v3+json"}
+    done = failed = 0
+    with httpx.Client(base_url=c["base_url"], headers=headers, timeout=c.get("timeout_s", 30), verify=c.get("verify_tls", True)) as cl:
+        for i in range(0, len(ids), 100):
+            rows = []
+            for tid in ids[i:i + 100]:
+                try:
+                    row, _ = _detail_row(cl, tid, None, c["api_fields"], cfg.p("sd.unassigned"), cfg.p("tz_offset_hours", 7), cfg)
+                except (httpx.HTTPError, ValueError, KeyError):
+                    failed += 1
+                    continue
+                if row["created_at"]:
+                    rows.append(row)
+            done += upsert(db, rows, "api")
+            db.commit()                                          # keep what is done if a long run is interrupted
+            say(f"{min(i + 100, len(ids))}/{len(ids)} checked, {failed} failed")
+            if failed > 50 and not done:
+                raise RuntimeError("ServiceDesk Plus does not answer; nothing was updated")
+    return done, failed
+
+
 def _all_ids(cl: httpx.Client, size: int) -> set[str]:
     ids, start = set(), 1
     while True:

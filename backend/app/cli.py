@@ -128,6 +128,17 @@ def main(argv):
         with session_scope() as db:
             r = vault.rotate_all(db)
         print(f"{r['rotated']} nilai dienkripsi ulang" + (f"; TIDAK TERBACA (kunci lama belum diisi di ITOC_SECRET_KEY_OLD?): {', '.join(r['unreadable'])}" if r["unreadable"] else ""))
+    elif cmd == "refresh-tickets":
+        since = next((a.split("=", 1)[1] for a in args if a.startswith("--since=")), "")
+        if not since:
+            print("Use: python -m app.cli refresh-tickets --since=YYYY-MM-DD"); return
+        from datetime import datetime
+        from .ingest import manageengine
+        from .store import bump_data, load_config
+        with session_scope() as db:
+            done, failed = manageengine.refresh(db, load_config(db), db.get(M.DataSource, "manageengine"), datetime.fromisoformat(since))
+        bump_data()
+        print(f"{done} tickets fetched again, {failed} failed")
     elif cmd == "sync":
         from .jobs import run_source
         print(run_source(args[0]))

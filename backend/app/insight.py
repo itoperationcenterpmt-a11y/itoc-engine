@@ -9,6 +9,7 @@ from urllib.parse import quote
 from datetime import date, datetime, timedelta
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.orm import Session
+from .calc import sla as SLA
 from . import models as M
 from .store import Config
 
@@ -132,18 +133,18 @@ def d_ticket_trends(db: Session, cfg: Config) -> list[dict]:
     if prev >= 20 and cur >= 1.4 * prev:
         out.append(_ins("ticket_wow", "tickets", "warn", f"Tickets are up {fmt((cur / prev - 1) * 100)}% on the previous week", f"{cur} tickets in the last 7 days against {prev} in the 7 days before. Look for a common cause such as one location or category.", "servicedesk",
                         {"last_7_days": cur, "previous_7_days": prev}))
-    rows = db.execute(select(M.Ticket.resolved_at, M.Ticket.created_at, M.Ticket.onhold_h, M.Ticket.sla_name).where(M.Ticket.resolved_at.is_not(None), M.Ticket.resolved_at >= since)).all()
+    rows = db.execute(select(M.Ticket.resolved_at, M.Ticket.created_at, M.Ticket.onhold_h, M.Ticket.sla_name, M.Ticket.priority, M.Ticket.technician).where(M.Ticket.resolved_at.is_not(None), M.Ticket.resolved_at >= since)).all()
     med, sla = [], []
     for e in ends:
         a, b = _midnight(e - timedelta(days=6)), _midnight(e + timedelta(days=1))
         hrs, ok, tot = [], 0, 0
-        for res, cre, hold, sn in rows:
+        for res, cre, hold, sn, prio, tech in rows:
             if a <= res < b:
-                h = max(0.0, (res - cre).total_seconds() / 3600 - (hold or 0))
-                hrs.append(h)
-                if sn in cfg.sla:
+                hrs.append(max(0.0, (res - cre).total_seconds() / 3600 - (hold or 0)))
+                tgt = SLA.target_of(cfg, sn, prio)[1]
+                if tgt is not None and res >= cre:
                     tot += 1
-                    ok += 1 if h <= cfg.sla[sn] else 0
+                    ok += 1 if SLA.used_hours(cfg, tech, cre, res, hold) <= tgt + 1e-6 else 0
         med.append(statistics.median(hrs) if len(hrs) >= 5 else None)
         sla.append(ok / tot if tot >= 5 else None)
     m = med[-4:]
@@ -160,12 +161,14 @@ def d_ticket_trends(db: Session, cfg: Config) -> list[dict]:
 def d_sla_risk(db: Session, cfg: Config) -> list[dict]:
     """Open tickets that will pass their SLA target within 2 hours, and the count already past it."""
     now, out, soon, over = cfg.now(), [], [], 0
-    rows = db.execute(select(M.Ticket.id, M.Ticket.site, M.Ticket.sla_name, M.Ticket.created_at, M.Ticket.onhold_h).where(M.Ticket.resolved_at.is_(None), func.lower(func.coalesce(M.Ticket.status, "")).not_in(CLOSED + holding(cfg)))).all()
-    for tid, site, sn, cre, hold in rows:
-        tgt = cfg.sla.get(sn)
+    rows = db.execute(select(M.Ticket.id, M.Ticket.site, M.Ticket.sla_name, M.Ticket.created_at, M.Ticket.onhold_h, M.Ticket.priority, M.Ticket.technician).where(M.Ticket.resolved_at.is_(None), func.lower(func.coalesce(M.Ticket.status, "")).not_in(CLOSED + holding(cfg)))).all()
+    for tid, site, sn, cre, hold, prio, tech in rows:
+        tgt = SLA.target_of(cfg, sn, prio)[1]
         if not tgt:
             continue
-        remain = tgt - ((now - cre).total_seconds() / 3600 - (hold or 0))
+        remain = tgt - SLA.used_hours(cfg, tech, cre, now, hold)
+        if remain >= 0:                                            # time left until the deadline on the wall clock
+            remain = (SLA.due_at(cfg, tech, cre, tgt, hold) - now).total_seconds() / 3600
         if remain < 0:
             over += 1
         elif remain <= 2:
@@ -652,10 +655,10 @@ def site_health(db: Session, cfg: Config) -> list[dict]:
             tot[s] = tot.get(s, 0) + 1
             dn[s] = dn.get(s, 0) + (1 if status == "down" else 0)
     over: dict = {}
-    for site, sn, cre, hold in db.execute(select(M.Ticket.site, M.Ticket.sla_name, M.Ticket.created_at, M.Ticket.onhold_h).where(M.Ticket.resolved_at.is_(None), func.lower(func.coalesce(M.Ticket.status, "")).not_in(CLOSED + holding(cfg)))):
+    for site, sn, cre, hold, prio, tech in db.execute(select(M.Ticket.site, M.Ticket.sla_name, M.Ticket.created_at, M.Ticket.onhold_h, M.Ticket.priority, M.Ticket.technician).where(M.Ticket.resolved_at.is_(None), func.lower(func.coalesce(M.Ticket.status, "")).not_in(CLOSED + holding(cfg)))):
         ns = norm_site(site) or site
-        t = cfg.sla.get(sn)
-        if ns and t and (now - cre).total_seconds() / 3600 - (hold or 0) > t:
+        t = SLA.target_of(cfg, sn, prio)[1]
+        if ns and t and SLA.used_hours(cfg, tech, cre, now, hold) > t:
             over[ns] = over.get(ns, 0) + 1
     clip = lambda v: max(0.0, min(100.0, v))
     out = []
