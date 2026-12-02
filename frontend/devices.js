@@ -2,7 +2,7 @@
 "use strict";
 const durTxt = h => h == null ? "-" : h < 1 ? Math.max(1, Math.round(h * 60)) + " min" : h < 48 ? fx(h, 1) + " h" : fx(h / 24, 1) + " d";
 const stBar = r => { const t = r.total || 1, w = n => (n / t * 100).toFixed(2) + "%"; return `<div class="stbar" title="${esc(`${r.up} up · ${r.down} down · ${r.deg || 0} interface · ${r.maint} maintenance · ${r.off} disabled`)}"><i class="u" style="width:${w(r.up)}"></i><i class="g" style="width:${w(r.deg || 0)}"></i><i class="m" style="width:${w(r.maint)}"></i><i class="d" style="width:${w(r.down)}"></i></div>`; };
-const availTone = a => a == null ? "" : a >= 0.99 ? "good-t" : a >= 0.95 ? "warn-t" : "crit-t";
+const availTone = a => a == null ? "" : a >= 0.99 ? "good-t" : a >= devTarget() ? "warn-t" : "crit-t";
 const DEV_STAT = {up: ["good", "Online"], down: ["crit", "Down"], degraded: ["warn", "Interface"], maintenance: ["idle", "Maintenance"], disabled: ["idle", "Disabled"]};
 const devPill = s => { const x = DEV_STAT[s] || ["idle", s]; return pill(x[0], x[1]); };
 const devLegend = () => `<div class="legend"><span><b style="background:var(--good)"></b>Online</span><span><b style="background:var(--serious)"></b>Interface</span><span><b style="background:var(--warn)"></b>Maintenance</span><span><b style="background:var(--crit)"></b>Down</span></div>`;
@@ -43,7 +43,7 @@ function initDevMaps() {
     osm.once("tileerror", () => mapLand().then(rings => { if (rings) L.polygon(rings, {stroke: true, color: css("--axis"), weight: 1, fillColor: css("--surface"), fillOpacity: 1, interactive: false}).addTo(map).bringToBack(); }));   // offline: local coastline as a fallback
     const bounds = [];
     [...pts].sort((a, b) => b.total - a.total).forEach(p => {
-      const cl = p.avail == null ? "n" : p.avail >= 0.99 ? "g" : p.avail >= 0.95 ? "w" : "c";
+      const cl = p.avail == null ? "n" : p.avail >= 0.99 ? "g" : p.avail >= devTarget() ? "w" : "c";
       const m = L.circleMarker([p.lat, p.lon], {radius: 6 + Math.sqrt(p.total) * 1.2, color: p.down ? colour.c : "#ffffff", weight: p.down ? 3 : 1, fillColor: colour[cl], fillOpacity: 0.85}).addTo(map);
       m.bindTooltip(`<b>${esc(p.k)}</b><br>${p.total} devices · ${p.down} down · ${p.deg || 0} interface<br>availability ${p.avail != null ? pc(p.avail, 1) : "-"}<br><small>position: ${p.src === "zabbix" ? "Zabbix inventory (" + p.geo + " hosts)" : "Locations master"}</small>`);
       bounds.push([p.lat, p.lon]);

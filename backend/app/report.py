@@ -558,7 +558,7 @@ def _devices(db, cfg, f, preset="standar"):
     s["notes"].append("Status is live at report time; incidents and downtime cover the period. Each device's downtime is counted once.")
     s["notes"].append('Interface Issue: no down alarm, but SNMP/agent data cannot be read. Not counted in availability.')
     s["kpis"] = [_kpi("Devices", A["total"], "n", "monitored devices"), _kpi("Online", A["up"], "n", fmt_p(A["avail"], 1) + " of the active ones" if A["avail"] is not None else "", live=True),
-                 _kpi("Down", A["down"], "n", f"{D['chronic']} over {D['chronicDays']} days", head=2, live=True), _kpi("Availability Now", A["avail"], "p2", "online ÷ (online + down)", target=0.95, head=1, live=True),
+                 _kpi("Down", A["down"], "n", f"{D['chronic']} over {D['chronicDays']} days", head=2, live=True), _kpi("Availability Now", A["avail"], "p2", "online ÷ (online + down)", target=float(cfg.p("dev.avail_target", 0.9) or 0.9), head=1, live=True),
                  _kpi("Interface Issue", A["deg"], "n", "no down alarm, data unreadable", live=True), _kpi("Maintenance", A["maint"], "n", "disabled: " + fmt_n(A["off"]))]
     bk, bl, bt = D["byKind"], sorted(D["byLoc"], key=lambda r: -r["down"]), D["byType"]
     s["charts"] = _pick(cfg, "devices", DEV_IDS, preset, [
@@ -657,7 +657,7 @@ def _announcers(db, cfg, f, preset, ms_pa, server_site):
         s["notes"] += _flap_note(H, A["total"], "speakers")
         dk = _downtime_kpis(H, A["total"], "speakers")
         kpis = [_kpi("Speakers", A["total"], "n", "monitored in Zabbix", head=2), _kpi("Online", A["up"], "n", fmt_p(A["avail"], 1) + " of the active ones" if A["avail"] is not None else "", live=True),
-                _kpi("Down", A["down"], "n", f"{D['chronic']} over {D['chronicDays']} days", live=True), _kpi("Availability now", A["avail"], "p2", "online ÷ (online + down)", target=0.95, head=1, live=True),
+                _kpi("Down", A["down"], "n", f"{D['chronic']} over {D['chronicDays']} days", live=True), _kpi("Availability now", A["avail"], "p2", "online ÷ (online + down)", target=float(cfg.p("dev.avail_target", 0.9) or 0.9), head=1, live=True),
                 _kpi("Interface Issue", A["deg"], "n", "no down alarm, data unreadable", live=True), dk[0], dk[1]]
         s["charts"] = [c for c in [
             _chart("Speaker status", ["Online", "Down", "Interface issue", "Maintenance"], [{"name": "Speakers", "values": [A["up"], A["down"], A["deg"], A["maint"]]}], "donut"),
@@ -737,7 +737,7 @@ def _cctv(db, cfg, f, preset="standar"):
     s["kpis"] = [_kpi("Cameras", len(cams), "n", f"{fmt_n(sum(1 for c in cams if c['type'] == 'ptz'))} PTZ, {fmt_n(sum(1 for c in cams if c['type'] == 'fix'))} fixed"),
                  _kpi("Recording", len(rec), "n", fmt_p(len(rec) / len(en), 1) + " of the enabled cameras" if en else "", head=1), _kpi("Enabled, not recording", len(norec), "n", "recording check"),
                  _kpi("Surveillance servers syncing", ok_srv, "n", f"of {fmt_n(len(srvs))}"), _kpi("CCTV devices monitored", A["total"], "n", f"{fmt_n(A['down'])} down now", live=True),
-                 _kpi("Availability now", A["avail"], "p2", "online ÷ (online + down)", target=0.95, head=2, live=True)]
+                 _kpi("Availability now", A["avail"], "p2", "online ÷ (online + down)", target=float(cfg.p("dev.avail_target", 0.9) or 0.9), head=2, live=True)]
     s["kpis"] += _downtime_kpis(H, A["total"], "devices")
     # per location: Milestone cameras by the location of their server, Zabbix devices by their own location
     loc = {}

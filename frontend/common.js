@@ -310,6 +310,7 @@ const spark = (v, c) => {
   return `<svg class="spark" viewBox="0 0 100 22" preserveAspectRatio="none" aria-hidden="true"><polyline points="${pts}" fill="none" stroke="var(${c})" stroke-width="1.6" stroke-linejoin="round" vector-effect="non-scaling-stroke"/></svg>`;
 };
 const stile = (tab, name, tone, head, sub, o = {}) => `<button type="button" class="stile ${tone}" data-go="${tab}"${o.tip ? ` title="${esc(o.tip)}"` : ""}><span class="k">${esc(name)}</span><b>${head}</b><span class="sub">${sub}</span>${o.dl ? `<span class="sub">${o.dl}</span>` : ""}${o.spark || ""}</button>`;
+const devTarget = () => +CFG.params["dev.avail_target"] || 0.9;   /* Admin > Targets & Parameters */
 const allLocTxt = () => S.site ? " · all locations" : "";   /* for figures a location filter cannot split */
 const stileAll = (tab, name, tone, head, sub, o) => stile(tab, name, tone, head, sub + allLocTxt(), o);
 const fold = (title, body) => `<details class="fold"><summary>${title}</summary>${body}</details>`;

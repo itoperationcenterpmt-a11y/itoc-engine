@@ -29,7 +29,7 @@ function vExecutive() {
   if (N) { const wait = prtgWaiting(N);
     cards.push({key: "Network availability", title: "Network availability", value: wait ? null : N.avail, target: N.P.target, dec: 1, fmt: v => pc(v, 2), tab: "noc",
       trend: wait ? `<span class="sub">appears when PRTG data arrives</span>` : exDelta(N.avail, Np && !prtgWaiting(Np) ? Np.avail : null, {dec: 2}), context: wait ? "Source: PRTG" : "Source: PRTG · data coverage " + pc(N.cov, 0)}); }
-  if (D && D.all && D.all.total) cards.push({key: "Device availability", title: "Device availability", value: D.all.avail, target: 0.95, tab: "devices", trend: `<span class="sub">current status, from Zabbix</span>`,
+  if (D && D.all && D.all.total) cards.push({key: "Device availability", title: "Device availability", value: D.all.avail, target: devTarget(), tab: "devices", trend: `<span class="sub">current status, from Zabbix</span>`,
     context: fmt(D.all.up) + " online, " + fmt(D.all.down) + " down (" + fmt(D.chronic || 0) + " over " + fmt(D.chronicDays || 30) + " days)"});
   if (R && !R.ch) cards.push({key: "Threats blocked", title: "Critical + high blocked", value: null, noTarget: "Firewall protection", tab: "cyber", trend: `<span class="sub">no critical or high firewall events in this period</span>`, context: "Source: NDR (Panorama)"});
   if (R && R.ch) { const blocked = (R.ch - R.chAlert) / R.ch, pb = Rp && Rp.ch ? (Rp.ch - Rp.chAlert) / Rp.ch : null, crit = (R.sev || []).find(x => x.k === "critical");
