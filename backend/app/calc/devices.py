@@ -138,14 +138,11 @@ def history(db: Session, cfg: Config, a, b, site: str = "", kind: str = "", dtyp
     hosts = {h.hostid: h for h in db.query(M.ZbxHost)}
     loc_of = lambda c: cmap.get((c or "").lower()) or amap.get((c or "").lower()) or (c or "-")
     base = [h for h in hosts.values() if (not site or loc_of(h.code) == site) and (not kind or h.kind == kind) and (not dtype or (h.dev_code or "-") == dtype) and (not skip_type or h.dev_code != skip_type) and (not grp or grp in (h.groups or []))]
-    ov = lambda s, e, x0, x1: max(0.0, (min(e, x1) - max(s, x0)).total_seconds()) / 3600
     evs = db.query(M.ZbxEvent).filter(M.ZbxEvent.start_at < t1, (M.ZbxEvent.end_at.is_(None)) | (M.ZbxEvent.end_at >= t0)).all()
-    daily = {}
-    d = a
-    while d <= b:
-        daily[d] = [0, 0.0]
-        d += timedelta(days=1)
-    tot_h, n_ev, dur_closed, per = 0.0, 0, [], {"loc": {}, "type": {}, "host": {}, "prob": {}, "kind": {}}
+    # Downtime of a device = the UNION of its problem intervals inside the period. Several problems open on the same device at the same time
+    # (e.g. "ICMP Ping: Unavailable by ICMP ping" and "Generic by SNMP: Unavailable by ICMP ping") must count once, so one device can never exceed the period.
+    ivs, meta, prob = {}, {}, {}
+    n_ev, dur_closed = 0, []
     for e in evs:
         h = hosts.get(e.hostid)
         code = e.code if h is None else h.code
@@ -154,28 +151,60 @@ def history(db: Session, cfg: Config, a, b, site: str = "", kind: str = "", dtyp
         kd = e.kind or (h.kind if h else "")
         if (site and loc != site) or (kind and kd != kind) or (dtype and dc != dtype) or (skip_type and dc == skip_type) or (grp and (h is None or grp not in (h.groups or []))):
             continue
-        end = e.end_at or now
-        hrs = ov(e.start_at, end, t0, t1)
-        if hrs <= 0:
+        end = min(e.end_at or now, t1)
+        st = max(e.start_at, t0)
+        if end <= st:
             continue
         n_ev += 1
-        tot_h += hrs
+        ivs.setdefault(e.hostid, []).append((st, end))
+        m_ = meta.setdefault(e.hostid, {"loc": loc, "type": dc, "kind": kd or "-", "name": e.host_name or e.hostid, "events": 0})
+        m_["events"] += 1
+        pr = prob.setdefault(e.name or "-", [0, 0.0, set()])      # per problem: its own hours (problems of one device can overlap, so these do not add up to the total)
+        pr[0] += 1
+        pr[1] += (end - st).total_seconds() / 3600
+        pr[2].add(e.hostid)
         if e.end_at and t0 <= e.start_at < t1:
             dur_closed.append((e.end_at - e.start_at).total_seconds() / 3600)
-        if a <= e.start_at.date() <= b:
+
+    def union(lst):
+        out = []
+        for s_, e_ in sorted(lst):
+            if out and s_ <= out[-1][1]:
+                if e_ > out[-1][1]:
+                    out[-1][1] = e_
+            else:
+                out.append([s_, e_])
+        return out
+    daily = {}
+    d = a
+    while d <= b:
+        daily[d] = [0, 0.0]
+        d += timedelta(days=1)
+    for e in evs:                                                      # incidents per day = problems that started that day (all devices in scope)
+        if e.hostid in ivs and a <= e.start_at.date() <= b:
             daily[e.start_at.date()][0] += 1
-        x = e.start_at.date()
-        while x <= end.date() and x <= b:
-            if x >= a:
-                daily[x][1] += ov(e.start_at, end, datetime.combine(x, _t.min), datetime.combine(x + timedelta(days=1), _t.min))
-            x += timedelta(days=1)
-        for key, k in (("loc", loc), ("type", dc), ("host", e.host_name or e.hostid), ("prob", e.name or "-"), ("kind", kd or "-")):
+    tot_h, per = 0.0, {"loc": {}, "type": {}, "host": {}, "kind": {}}
+    for hid, lst in ivs.items():
+        mg = union(lst)
+        hrs = sum((e_ - s_).total_seconds() for s_, e_ in mg) / 3600
+        tot_h += hrs
+        for s_, e_ in mg:                                              # per day, clipped to the day
+            x = s_.date()
+            while x <= e_.date() and x <= b:
+                if x >= a:
+                    d0, d1 = datetime.combine(x, _t.min), datetime.combine(x + timedelta(days=1), _t.min)
+                    daily[x][1] += max(0.0, (min(e_, d1) - max(s_, d0)).total_seconds()) / 3600
+                x += timedelta(days=1)
+        mm = meta[hid]
+        for key, k in (("loc", mm["loc"]), ("type", mm["type"]), ("host", mm["name"]), ("kind", mm["kind"])):
             p = per[key].setdefault(k, [0, 0.0, set()])
-            p[0] += 1
+            p[0] += mm["events"]
             p[1] += hrs
-            p[2].add(e.hostid)
+            p[2].add(hid)
+    per["prob"] = prob
     period_h = max((t1 - t0).total_seconds() / 3600, 1)
-    n_dev = len(base)
+    active = [h for h in base if h.status != "disabled"]
+    n_dev = len(active)
     rank = lambda key, n=10, name=lambda k: k: [{"k": name(k), "key": k, "events": v[0], "hours": round(v[1], 1), "hosts": len(v[2])} for k, v in sorted(per[key].items(), key=lambda x: -x[1][1])[:None if every else n]]
     cnt_by = lambda f: {}
     out = {"from": a.isoformat(), "to": b.isoformat(), "events": n_ev, "hours": round(tot_h, 1), "hosts": len({h for v in per["host"].values() for h in v[2]}), "devices": n_dev,
@@ -185,7 +214,7 @@ def history(db: Session, cfg: Config, a, b, site: str = "", kind: str = "", dtyp
            "byHost": [{"k": r["k"], "events": r["events"], "hours": r["hours"]} for r in rank("host", 15)], "byProb": [{"k": r["k"], "events": r["events"], "hours": r["hours"]} for r in rank("prob", 8)]}
     # availability per lokasi = 1 - downtime / (jumlah perangkat lokasi * lama periode)
     cnt = {}
-    for h in base:
+    for h in active:
         cnt[loc_of(h.code)] = cnt.get(loc_of(h.code), 0) + 1
     for r in out["byLoc"]:
         r["avail"] = max(0.0, 1 - r["hours"] / (cnt.get(r["key"], 0) * period_h)) if cnt.get(r["key"]) else None

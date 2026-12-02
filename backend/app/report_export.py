@@ -570,10 +570,11 @@ def _to_pptx_plain(m: dict) -> bytes:
         for t in s["tables"]:
             if t.get("bulk"):
                 continue
-            for start in range(0, len(t["rows"]), 12):
-                rows = t["rows"][start:start + 12]
+            allrows = t["rows"][:t["ppt_max"]] if t.get("ppt_max") else t["rows"]      # long lists belong in Excel/PDF
+            for start in range(0, len(allrows), 12):
+                rows = allrows[start:start + 12]
                 ts = prs.slides.add_slide(blank)
-                header(ts, s["title"], t["title"] + (f" ({start // 12 + 1})" if len(t["rows"]) > 12 else ""))
+                header(ts, s["title"], t["title"] + (f" · top {len(allrows)} of {len(t['rows'])}" if len(allrows) < len(t["rows"]) else "") + (f" ({start // 12 + 1})" if len(allrows) > 12 else ""))
                 nr, nc = len(rows) + 1, len(t["heads"])
                 shape = ts.shapes.add_table(nr, nc, Inches(0.5), Inches(1.2), Inches(12.3), Inches(0.4 * nr))
                 tbl = shape.table

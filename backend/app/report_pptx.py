@@ -201,6 +201,12 @@ def _table(slide, t, rows, y):
             put(r, c, fmt(v, t["kinds"][c]), 13, False, "10171E", ZEBRA if r % 2 == 0 else "FFFFFF", PP_ALIGN.LEFT if t["kinds"][c] == "t" else PP_ALIGN.RIGHT)
 
 
+def _ppt_rows(t):
+    """Rows a table puts on slides: all of them, or the first `ppt_max` when the table sets that limit (long lists belong in Excel/PDF)."""
+    rows, mx = t["rows"], t.get("ppt_max")
+    return (rows[:mx], len(rows)) if mx and len(rows) > mx else (rows, len(rows))
+
+
 def _find_slide(slides, *keys):
     return next((s for s in slides if all(_named(s, k) is not None for k in keys)), None)
 
@@ -240,9 +246,11 @@ def build_from_template(m: dict) -> bytes:
         for t in sec["tables"]:
             if t.get("bulk"):                                           # the full ticket list lives in the Excel and PDF files
                 continue
-            for start in range(0, len(t["rows"]), 14):
-                part = t["rows"][start:start + 14]
-                ts = page(f"{pre} · {t['title']}" + (f" ({start // 14 + 1}/{-(-len(t['rows']) // 14)})" if len(t["rows"]) > 14 else ""))
+            rows, total = _ppt_rows(t)
+            cut = f" · top {len(rows)} of {total}" if len(rows) < total else ""      # the slide shows the top rows; Excel and PDF carry the full list
+            for start in range(0, len(rows), 14):
+                part = rows[start:start + 14]
+                ts = page(f"{pre} · {t['title']}{cut}" + (f" ({start // 14 + 1}/{-(-len(rows) // 14)})" if len(rows) > 14 else ""))
                 _table(ts, t, part, 110)
 
     def chart_pages(sec, pre, skip):

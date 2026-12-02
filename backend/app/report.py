@@ -512,6 +512,7 @@ def _devices(db, cfg, f, preset="standar"):
         s["notes"].append("No infrastructure device data yet." + (" Last sync failed: " + D["error"] if D["error"] else ""))
         return s
     s["notes"].append("Device status is a live snapshot at report time; incidents and downtime follow the report period" + (" (recorded since " + H["since"][:10] + ")" if H.get("since") else "") + ".")
+    s["notes"].append("Downtime counts each device once, even when several problems overlap on it, so a device never exceeds the period. Problem hours in 'Dominant problems' are per problem and can overlap. Slides show the top rows; the Excel and PDF files list every row.")
     s["kpis"] = [_kpi("Devices", A["total"], "n", "monitored devices"), _kpi("Online", A["up"], "n", fmt_p(A["avail"], 1) + " of the active ones" if A["avail"] is not None else ""),
                  _kpi("Down", A["down"], "n", f"{D['chronic']} over {D['chronicDays']} days"), _kpi("Availability Now", A["avail"], "p2", "online ÷ (online + down)"),
                  _kpi("Interface Issue", A["deg"], "n", "ping OK, SNMP/agent unavailable"), _kpi("Maintenance", A["maint"], "n", "disabled: " + fmt_n(A["off"]))]
@@ -527,7 +528,7 @@ def _devices(db, cfg, f, preset="standar"):
         _top("Top 10 locations by downtime in the period (hours)", [(r["k"], r["hours"]) for r in H["byLoc"]], "Hours"),
         _top("Top 10 device types by downtime in the period (hours)", [(r["k"], r["hours"]) for r in H["byType"]], "Hours")])
     s["kpis"] += [_kpi("Down incidents (period)", H["events"], "n", "recorded incidents"), _kpi("Period downtime (hours)", H["hours"], "f0", fmt_n(H["hosts"]) + " devices affected"),
-                  _kpi("Average recovery (hours)", H["mttr"], "f1", "resolved incidents"), _kpi("Period availability", H["avail"], "p2", "1 − downtime ÷ (devices × period)")]
+                  _kpi("Average recovery (hours)", H["mttr"], "f1", "resolved incidents"), _kpi("Period availability", H["avail"], "p2", "1 − downtime ÷ (monitored devices × period)")]
     s["tables"].append(_table("Downtime per location (period)", ["Location", "Incidents", "Downtime (h)", "Devices", "Availability"], ["t", "n", "f1", "n", "p1"], [[r["k"], r["events"], r["hours"], r["hosts"], r["avail"]] for r in H["byLoc"]]))
     s["tables"].append(_table("Downtime per device type (period)", ["Type", "Incidents", "Downtime (h)", "Devices"], ["t", "n", "f1", "n"], [[r["k"], r["events"], r["hours"], r["hosts"]] for r in H["byType"]]))
     s["tables"].append(_table("Most frequently down devices (period)", ["Device", "Incidents", "Downtime (h)"], ["t", "n", "f1"], [[r["k"], r["events"], r["hours"]] for r in H["byHost"]]))
@@ -541,6 +542,8 @@ def _devices(db, cfg, f, preset="standar"):
         s["attention"].append(f"{A['down']} devices down, {D['chronic']} of them over {D['chronicDays']} days")
     if D["unmapped"]:
         s["attention"].append(f"{len(D['unmapped'])} device location codes are not mapped to a location")
+    for t in s["tables"]:                          # slides show the top rows only (a deck must stay short); Excel and PDF keep every row
+        t["ppt_max"] = 28 if t["title"] == "Per location" else 14
     return s
 
 
@@ -689,7 +692,7 @@ def _cctv(db, cfg, f, preset="standar"):
                  _kpi("Surveillance servers syncing", ok_srv, "n", f"of {fmt_n(len(srvs))}"), _kpi("CCTV devices monitored", A["total"], "n", f"{fmt_n(A['down'])} down now"),
                  _kpi("Availability now", A["avail"], "p2", "online ÷ (online + down)")]
     s["kpis"] += [_kpi("Down incidents (period)", H["events"], "n", "CCTV devices"), _kpi("Period downtime (hours)", H["hours"], "f0", fmt_n(H["hosts"]) + " devices affected"),
-                  _kpi("Average recovery (hours)", H["mttr"], "f1", "resolved incidents"), _kpi("Period availability", H["avail"], "p2", "1 − downtime ÷ (devices × period)")]
+                  _kpi("Average recovery (hours)", H["mttr"], "f1", "resolved incidents"), _kpi("Period availability", H["avail"], "p2", "1 − downtime ÷ (monitored devices × period)")]
     # per location: Milestone cameras by the location of their server, Zabbix devices by their own location
     loc = {}
     for c in cams:
