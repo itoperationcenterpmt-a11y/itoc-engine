@@ -11,6 +11,7 @@ from pptx.enum.shapes import MSO_SHAPE
 from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
 from pptx.util import Pt
 from .report import fmt
+from .report_export import STATUS_COLOR, color_of, _limited
 
 TEMPLATE = Path(__file__).resolve().parent.parent / "assets" / "template_pelindo.pptx"
 R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -96,38 +97,104 @@ def _rect(slide, x, y, w, h, color):
     return r
 
 
+def _est_lines(text, width, size, bold=False):
+    """Lines a text needs in a box of this width (Arial averages about half an em per character)."""
+    per = max(1.0, (width - 8) / (size * (0.56 if bold else 0.5)))
+    return max(1, -(-len(str(text)) // int(per)))
+
+
 def _kpi_strip(slide, y, groups, ncols, band=True):
-    """groups = [(judul pita, warna, [kpi...])]; tiap KPI satu kolom. Gaya sama dengan tabel KPI di template. band=False: hanya sel KPI."""
+    """groups = [(title band, colour, [kpi...])]; one column per figure. Label, value (coloured by status), then the lines under it.
+    Everything is sized from the column width and the text, so neighbouring figures never overlap or get cut."""
     cw = W0 / ncols
     col = 0
-    top = y + (70 if band else 0)
+    bh = 40 if band else 0
+    top = y + (bh + 8 if band else 0)
+    tall = 0
+    for _, _, kpis in groups:
+        for k in kpis:
+            n = sum(_est_lines(ln, cw - 8, 10.5) for ln in (k.get("lines") or ([k["sub"]] if k.get("sub") else [])))
+            tall = max(tall, n)
+    tall = max(1, min(tall, 5))
     for title, color, kpis in groups:
         if band:
-            b = _rect(slide, X0 + col * cw, y, cw * len(kpis), 62, color)
+            b = _rect(slide, X0 + col * cw, y, cw * len(kpis), bh, color)
             tf = b.text_frame
             tf.text = title.upper()
             tf.vertical_anchor = MSO_ANCHOR.MIDDLE
             p = tf.paragraphs[0]
             p.alignment = PP_ALIGN.CENTER
-            _style(p, 20, True, "FFFFFF")
+            _style(p, 16 if len(title) * 16 * .6 < cw * len(kpis) - 20 else 12, True, "FFFFFF")
         for k in kpis:
             x = X0 + col * cw
             val = fmt(k["value"], k["kind"])
-            lab = 15 if cw > 200 else 12 if cw > 140 else 10.5                       # label and value shrink with the column so neighbouring figures never overlap
-            vs = max(12, min(26, int(cw / (max(len(val), 1) * 0.64))))
-            _tb(slide, x, top, cw, 40, k["label"].upper(), lab, True, GRAY, anchor=MSO_ANCHOR.BOTTOM)
-            _tb(slide, x, top + 42, cw, 40, val, vs, True, NAVY, anchor=MSO_ANCHOR.MIDDLE)
-            _tb(slide, x + 4, top + 86, cw - 8, 34, k["sub"], 11 if cw < 140 else 12, False, GRAY)
+            lab = 12 if cw > 200 else 11 if cw > 140 else 10
+            vs = max(14, min(28, int(cw / (max(len(val), 1) * 0.62))))
+            sc = STATUS_COLOR.get(k.get("status", ""))
+            _tb(slide, x, top, cw, 32, k["label"].upper(), lab, True, GRAY, anchor=MSO_ANCHOR.BOTTOM)
+            _tb(slide, x, top + 34, cw, 38, val, vs, True, sc or NAVY, anchor=MSO_ANCHOR.MIDDLE)
+            yy = top + 76
+            for ln in (k.get("lines") or ([k["sub"]] if k.get("sub") else [])):
+                stat = bool(k.get("status")) and ln.startswith(k["status"])
+                n = _est_lines(ln, cw - 8, 10.5, stat)
+                _tb(slide, x + 4, yy, cw - 8, 14 * n + 2, ln, 10.5, stat, sc if stat else GRAY)
+                yy += 14 * n
             col += 1
-    h = 124 + (70 if band else 0)
+    h = (bh + 8 if band else 0) + 76 + 14 * tall + 8
     ln = slide.shapes.add_connector(1, Pt(X0), Pt(y + h), Pt(X0 + W0), Pt(y + h))
     ln.line.color.rgb = rgb(LINE)
-    return y + h + 8
+    return y + h + 10
+
+
+CARD_H, CARD_GAP, CARD_COLS = 126, 8, 5
+
+
+def _kpi_cards(slide, y, kpis, cols=CARD_COLS):
+    """The Summary: one card per headline figure, five across. Section name, label, value coloured by status, then target, status and change."""
+    cw = (W0 - CARD_GAP * (cols - 1)) / cols
+    for i, k in enumerate(kpis):
+        x, yy = X0 + (i % cols) * (cw + CARD_GAP), y + (i // cols) * (CARD_H + CARD_GAP)
+        _rect(slide, x, yy, cw, CARD_H, ZEBRA)
+        _rect(slide, x, yy, 4, CARD_H, BAND.get(k.get("sec", ""), NAVY))
+        sc = STATUS_COLOR.get(k.get("status", ""))
+        label = k["label"].split(" · ", 1)[-1]
+        val = fmt(k["value"], k["kind"])
+        _tb(slide, x + 8, yy + 4, cw - 12, 16, str(k.get("sec_title", "")).upper(), 9.5, True, BAND.get(k.get("sec", ""), NAVY), PP_ALIGN.LEFT)
+        _tb(slide, x + 8, yy + 20, cw - 12, 30, label.upper(), 11, True, GRAY, PP_ALIGN.LEFT, MSO_ANCHOR.MIDDLE)
+        _tb(slide, x + 8, yy + 48, cw - 12, 34, val, max(14, min(26, int((cw - 16) / (max(len(val), 1) * 0.62)))), True, sc or NAVY, PP_ALIGN.LEFT, MSO_ANCHOR.MIDDLE)
+        ty = yy + 84
+        for ln in (k.get("lines") or ([k["sub"]] if k.get("sub") else []))[:3]:
+            stat = bool(k.get("status")) and ln.startswith(k["status"])
+            n = _est_lines(ln, cw - 12, 10)
+            if ty + 13 * n > yy + CARD_H - 2:
+                break
+            _tb(slide, x + 8, ty, cw - 12, 13 * n + 2, ln, 10, stat, sc if stat else GRAY, PP_ALIGN.LEFT)
+            ty += 13 * n
+
+
+def _notes(slide, y, notes, max_h=110):
+    """Notes under the title, each as tall as its text needs; what does not fit is left for the Excel and PDF files."""
+    used, shown = 0, 0
+    for n in notes:
+        h = 15 * _est_lines(n, W0, 12) + 5
+        if used + h > max_h:
+            break
+        _tb(slide, X0, y + used, W0, h, n, 12, False, GRAY, PP_ALIGN.LEFT)
+        used += h
+        shown += 1
+    if shown < len(notes):
+        _tb(slide, X0, y + used, W0, 18, f"{len(notes) - shown} more note(s) in the Excel and PDF files.", 11, False, GRAY, PP_ALIGN.LEFT)
+        used += 20
+    return y + used + (6 if used else 0)
 
 
 def _chart(slide, ch, x, y, w, h, fs=11):
     cd = CategoryChartData()
-    cd.categories = ch["labels"]
+    labels = list(ch["labels"])
+    if len(labels) > 12 and ch.get("kind", "bar") not in ("hbar", "donut"):         # a daily graph: name every few categories so the axis labels never run into each other
+        every = -(-len(labels) // 10)
+        labels = [lab if i % every == 0 else " " * (i % every) for i, lab in enumerate(labels)]
+    cd.categories = labels
     for se in ch["series"]:
         cd.add_series(se["name"], [v or 0 for v in se["values"]])
     kind = ch.get("kind", "bar")
@@ -150,10 +217,11 @@ def _chart(slide, ch, x, y, w, h, fs=11):
         for i in range(len(ch["labels"])):
             pt = plot.series[0].points[i]
             pt.format.fill.solid()
-            pt.format.fill.fore_color.rgb = rgb(PAL[i % len(PAL)])
+            pt.format.fill.fore_color.rgb = rgb(color_of(ch["labels"][i], i))
         return c
     c.category_axis.tick_labels.font.size = Pt(fs - 1)
     c.value_axis.tick_labels.font.size = Pt(fs - 1)
+
     c.value_axis.major_gridlines.format.line.color.rgb = rgb(LINE)
     if kind == "hbar":
         c.category_axis.reverse_order = True
@@ -163,7 +231,7 @@ def _chart(slide, ch, x, y, w, h, fs=11):
             se.smooth = False
         else:
             se.format.fill.solid()
-            se.format.fill.fore_color.rgb = rgb(ch["series"][j].get("color") or PAL[j % len(PAL)])
+            se.format.fill.fore_color.rgb = rgb(ch["series"][j].get("color") or (color_of(ch["series"][j]["name"], j) if multi else PAL[0]))
             if kind == "area":                                          # see-through fill so the two directions can overlap, as in PRTG graphs
                 try:
                     from pptx.oxml.ns import qn
@@ -174,31 +242,85 @@ def _chart(slide, ch, x, y, w, h, fs=11):
     return c
 
 
-def _table(slide, t, rows, y):
+TBL_FS, TBL_HFS, TBL_ROW, TBL_TOP = 13, 14, 30, 110
+
+
+def _table_widths(t, rows):
+    """Column widths in points from the content: numbers as wide as they need, text shares the rest and wraps. Short tables stay compact."""
+    cw = lambda s, size, bold=False: len(str(s)) * size * (0.56 if bold else 0.5)
+    nat, low = [], []
+    for c, k in enumerate(t["kinds"]):
+        cells = [fmt(r[c], k) for r in rows if c < len(r)]
+        words = max([cw(w, TBL_FS) for x in cells for w in str(x).split()] + [0])
+        hw = max([cw(w, TBL_HFS, True) for w in str(t["heads"][c]).split()] + [0])
+        body = max([cw(x, TBL_FS) for x in cells] + [0])
+        if k == "t":
+            nat.append(min(max(body, cw(t["heads"][c], TBL_HFS, True)) + 26, W0 * .5))
+            low.append(min(max(words, hw), W0 * .25) + 26)
+        else:
+            nat.append(max(body, hw) + 26)
+            low.append(nat[-1])
+    tot = sum(nat)
+    texts = [i for i, k in enumerate(t["kinds"]) if k == "t"] or list(range(len(nat)))
+    if tot <= W0:
+        goal = min(W0, max(tot * 1.4, 620))
+        return [w * goal / tot for w in nat]
+    room = sum(nat[i] - low[i] for i in texts)
+    if room >= tot - W0:
+        return [w - (tot - W0) * ((w - low[i]) / room if i in texts else 0) for i, w in enumerate(nat)]
+    return [low[i] * W0 / sum(low) for i in range(len(low))]
+
+
+def _row_h(t, row, widths):
+    n = 1
+    for c, k in enumerate(t["kinds"]):
+        if k == "t" and c < len(row):
+            n = max(n, _est_lines(fmt(row[c], k), widths[c] - 4, TBL_FS))
+    return TBL_ROW + 17 * (n - 1)
+
+
+def _table(slide, t, rows, y, widths=None):
     nr, nc = len(rows) + 1, len(t["heads"])
-    shape = slide.shapes.add_table(nr, nc, Pt(X0), Pt(y), Pt(W0), Pt(30 * nr))
+    widths = widths or _table_widths(t, rows)
+    shape = slide.shapes.add_table(nr, nc, Pt(X0), Pt(y), Pt(sum(widths)), Pt(TBL_ROW * nr))
     tbl = shape.table
-    wts = [3.4 if k == "t" else 1.2 for k in t["kinds"]]
-    wts[0] = max(wts[0], 2.4)
     for c in range(nc):
-        tbl.columns[c].width = Pt(W0 * wts[c] / sum(wts))
-    for r in range(nr):
-        tbl.rows[r].height = Pt(30)
+        tbl.columns[c].width = Pt(widths[c])
+    tbl.rows[0].height = Pt(TBL_ROW + (17 if any(_est_lines(h, widths[c] - 4, TBL_HFS, True) > 1 for c, h in enumerate(t["heads"])) else 0))
+    for r, row in enumerate(rows, 1):
+        tbl.rows[r].height = Pt(_row_h(t, row, widths))
 
     def put(r, c, text, size, bold, color, fill, align):
         cell = tbl.cell(r, c)
         cell.fill.solid()
         cell.fill.fore_color.rgb = rgb(fill)
         cell.vertical_anchor = MSO_ANCHOR.MIDDLE
+        cell.margin_left = cell.margin_right = Pt(6)
         cell.text = text
         p = cell.text_frame.paragraphs[0]
         p.alignment = align
         _style(p, size, bold, color)
     for c, h in enumerate(t["heads"]):
-        put(0, c, str(h), 14, True, "FFFFFF", NAVY, PP_ALIGN.LEFT if t["kinds"][c] == "t" else PP_ALIGN.RIGHT)
+        put(0, c, str(h), TBL_HFS, True, "FFFFFF", NAVY, PP_ALIGN.LEFT if t["kinds"][c] == "t" else PP_ALIGN.RIGHT)
     for r, row in enumerate(rows, 1):
         for c, v in enumerate(row):
-            put(r, c, fmt(v, t["kinds"][c]), 13, False, "10171E", ZEBRA if r % 2 == 0 else "FFFFFF", PP_ALIGN.LEFT if t["kinds"][c] == "t" else PP_ALIGN.RIGHT)
+            put(r, c, fmt(v, t["kinds"][c]), TBL_FS, False, "10171E", ZEBRA if r % 2 == 0 else "FFFFFF", PP_ALIGN.LEFT if t["kinds"][c] == "t" else PP_ALIGN.RIGHT)
+    return widths
+
+
+def _chunks(t, rows, widths, room):
+    """Rows of a table per slide, cut by the height they need so a slide never runs past its bottom edge."""
+    out, cur, used = [], [], 0
+    for row in rows:
+        h = _row_h(t, row, widths)
+        if cur and used + h > room:
+            out.append(cur)
+            cur, used = [], 0
+        cur.append(row)
+        used += h
+    if cur:
+        out.append(cur)
+    return out
 
 
 def _ppt_rows(t):
@@ -212,6 +334,7 @@ def _find_slide(slides, *keys):
 
 
 def build_from_template(m: dict) -> bytes:
+    m = _limited(m, "pptx")
     prs = Presentation(str(TEMPLATE))
     sl = list(prs.slides)
     cover = _find_slide(sl, "166", "167")
@@ -248,10 +371,11 @@ def build_from_template(m: dict) -> bytes:
                 continue
             rows, total = _ppt_rows(t)
             cut = f" · top {len(rows)} of {total}" if len(rows) < total else ""      # the slide shows the top rows; Excel and PDF carry the full list
-            for start in range(0, len(rows), 14):
-                part = rows[start:start + 14]
-                ts = page(f"{pre} · {t['title']}{cut}" + (f" ({start // 14 + 1}/{-(-len(rows) // 14)})" if len(rows) > 14 else ""))
-                _table(ts, t, part, 110)
+            widths = _table_widths(t, rows)
+            parts = _chunks(t, rows, widths, Y1 - TBL_TOP - TBL_ROW - 20)
+            for i, part in enumerate(parts):
+                ts = page(f"{pre} · {t['title']}{cut}" + (f" ({i + 1}/{len(parts)})" if len(parts) > 1 else ""))
+                _table(ts, t, part, TBL_TOP, widths)
 
     def chart_pages(sec, pre, skip):
         """Grafik sisa dalam grid 2 x 2 per slide."""
@@ -264,29 +388,18 @@ def build_from_template(m: dict) -> bytes:
 
     is_summary = m.get("kind") == "summary"
     if ov and ov["kpis"] and (is_summary or len(secs) > 1):
-        s = page("Summary · Overview")
-        groups, order = {}, []
-        for k in ov["kpis"]:
-            key = k.get("sec", "")
-            if key not in groups:
-                groups[key] = (k.get("sec_title", key), BAND.get(key, NAVY), [])
-                order.append(key)
-            groups[key][2].append({**k, "label": k["label"].split(" · ", 1)[-1]})
-        gl = [groups[k] for k in order]
-        y = _kpi_strip(s, Y0, gl, max(sum(len(g[2]) for g in gl), 1))
-        charts = ov["charts"][:3]
-        for i, ch in enumerate(charts):
-            w = W0 / len(charts)
-            _chart(s, ch, X0 + i * w, y, w - 8, Y1 - y)
+        per = CARD_COLS * 4
+        for i in range(0, len(ov["kpis"]), per):
+            s = page("Summary · Overview" + (f" ({i // per + 1}/{-(-len(ov['kpis']) // per)})" if len(ov["kpis"]) > per else ""))
+            y = _notes(s, Y0, ov["notes"] if i == 0 else [], 80)
+            _kpi_cards(s, y, ov["kpis"][i:i + per])
+        chart_pages(ov, "Summary", 0)
         if ov["tables"]:
             tables_of(ov, "Summary")
     for sec in secs:
         pre = sec.get("prefix") or sec["title"]
         s = page(f"{pre} · Overview")
-        y = Y0
-        for n in sec["notes"]:
-            _tb(s, X0, y, W0, 30, n, 16, False, GRAY, PP_ALIGN.LEFT)
-            y += 36
+        y = _notes(s, Y0, sec["notes"], 110)
         used = 0
         if sec["kpis"]:
             col = BAND.get(sec["key"], NAVY)
@@ -294,11 +407,11 @@ def build_from_template(m: dict) -> bytes:
             if len(sec["kpis"]) > 6:
                 y = _kpi_strip(s, y, [("", col, sec["kpis"][6:12])], min(len(sec["kpis"]) - 6, 6), band=False)
         if sec["charts"]:
-            first = sec["charts"][:2]
+            first = sec["charts"][:2] if Y1 - y >= 150 else []                      # no room left on this slide: the charts go to the next one
             wts = [0.42, 0.58] if len(first) == 2 else [1]
             x = X0
             for ch, wt in zip(first, wts):
-                _chart(s, ch, x, y, W0 * wt - 8, max(180, Y1 - y))
+                _chart(s, ch, x, y, W0 * wt - 8, max(150, Y1 - y))
                 x += W0 * wt
             used = len(first)
         chart_pages(sec, pre, used)

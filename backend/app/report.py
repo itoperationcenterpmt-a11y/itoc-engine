@@ -51,8 +51,43 @@ def _short(d: str) -> str:
     return d[8:10] + "/" + d[5:7]
 
 
-def _kpi(label, value, kind="t", sub=""):
-    return {"label": label, "value": value, "kind": kind, "sub": sub}
+def _kpi(label, value, kind="t", sub="", target=None, head=0, live=False, delta=None, status=None):
+    """One figure. target: the goal (same unit as value); status is derived from it unless given. head: rank among the headline figures the Summary
+    shows for this section (1 = first). live: a snapshot taken now, not a figure of the period. delta: change against the previous period in points.
+    lines = the text under the value, in the order every output prints it."""
+    st = status
+    if st is None and target is not None and isinstance(value, (int, float)):
+        st = "On target" if value >= target else "Below target"
+    lines = [sub] if sub else []
+    if st or target is not None:
+        lines.append(" · ".join(x for x in (st, "target " + fmt(target, kind if kind[:1] == "p" else "n") if target is not None else "") if x))
+    dtxt = f"{'+' if delta >= 0 else '-'}{fmt_f(abs(delta), 2 if kind == 'p2' else 1)} pts vs previous period" if delta is not None else ""
+    if dtxt:
+        lines.append(dtxt)
+    k = {"label": label, "value": value, "kind": kind, "sub": sub, "note": " · ".join(x for x in (sub, dtxt) if x), "lines": lines}
+    for key, val in (("target", target), ("status", st), ("head", head or None), ("live", live or None), ("delta", delta)):
+        if val is not None:
+            k[key] = val
+    return k
+
+
+def _downtime_kpis(H, total, noun):
+    """Incidents and downtime of a period with what they mean per device: a raw sum over hundreds of devices says little on its own."""
+    per = H["events"] / total if total else 0
+    avg = H["hours"] / H["hosts"] if H["hosts"] else 0
+    return [_kpi("Down incidents (period)", H["events"], "n", f"{fmt_f(per, 1)} per monitored {noun[:-1]}"),
+            _kpi("Period downtime (hours)", H["hours"], "f0", f"{fmt_n(H['hosts'])} of {fmt_n(total)} {noun} affected · average {fmt_f(avg, 0)} h each"),
+            _kpi("Average recovery (hours)", H["mttr"], "f1", "resolved incidents"), _kpi("Period availability", H["avail"], "p2", f"1 − downtime ÷ (monitored {noun} × period)")]
+
+
+def _flap_note(H, total, noun):
+    per = H["events"] / total if total else 0
+    return [f"{fmt_f(per, 1)} incidents per {noun[:-1]}: many go down and up repeatedly."] if per >= 5 else []
+
+
+def _pts(cur, prev):
+    """Change in percentage points between two fractions, None when either is missing."""
+    return None if cur is None or prev is None else (cur - prev) * 100
 
 
 def _table(title, heads, kinds, rows):
@@ -145,12 +180,12 @@ def _servicedesk(db, cfg, f, preset="standar"):
         return s
     d, n = T["daily"], T["n"]
     tc, tl, bz = T.get("topCat"), T.get("topLoc"), T.get("busiest")
-    s["notes"].append("SLA clock: " + T["slaBasis"] + (f" {fmt_n(T['slaAssumed'])} tickets without an SLA name are rated by their priority." if T["slaAssumed"] else "")
-                      + " Duration figures are calendar hours.")
+    Tp = VW._tk(db, cfg, f.prev[0], f.prev[1], f.shift, f.site, getattr(f, "rgrp", ""), getattr(f, "rtech", ""))
+    s["notes"].append("SLA clock: " + T["slaBasis"] + (f" {fmt_n(T['slaAssumed'])} tickets without an SLA name use their priority." if T["slaAssumed"] else ""))
     s["kpis"] = [
-        _kpi("Tickets received", n, "n", fmt_f(T["perDay"], 1) + " per day"),
+        _kpi("Tickets received", n, "n", fmt_f(T["perDay"], 1) + " per day", head=2),
         _kpi("Completion rate", T["doneRate"], "p1", fmt_n(T["open"]) + " still open"),
-        _kpi("Within SLA target", T["slaPct"], "p1", fmt_n(T["slaOut"]) + " melewati target"),
+        _kpi("Within SLA target", T["slaPct"], "p1", fmt_n(T["slaOut"]) + " over target", target=float(cfg.p("sd.sla_warn", 0.9) or 0.9), head=1, delta=_pts(T["slaPct"], Tp.get("slaPct")) if Tp.get("n") else None),
         _kpi("Median duration (minutes)", T["medMin"], "f0", "P90 " + fmt_f(T["p90"], 1) + " h"),
         _kpi("Average duration (hours)", T["avgH"], "f1", ""),
         _kpi("Tickets closed", sum(x["done"] for x in d), "n", "in the period"),
@@ -170,7 +205,7 @@ def _servicedesk(db, cfg, f, preset="standar"):
         _chart("Distribution of resolution time", [x["k"] for x in T["durasi"]], [{"name": "Tickets", "values": [x["n"] for x in T["durasi"]]}]),
         _chart("Tickets received per hour", [f"{h:02d}" for h in range(24)], [{"name": "Tickets", "values": T["hours"]}]),
         _top("Top 10 technicians", [(r["name"], r["n"]) for r in T["ranking"]], "Tickets"),
-        _chart("SLA compliance per level", [r["k"] for r in sla], [{"name": "Within target", "values": [r["in"] for r in sla]}, {"name": "Melewati target", "values": [r["out"] for r in sla]}], "stack"),
+        _chart("SLA compliance per level", [r["k"] for r in sla], [{"name": "Within target", "values": [r["in"] for r in sla]}, {"name": "Over target", "values": [r["out"] for r in sla]}], "stack"),
         _top("Tickets per request mode", dim("mode"), "Tickets"),
         _chart("Average tickets per weekday", [x["k"] for x in T["weekday"]], [{"name": "Average", "values": [round(x["avg"], 1) for x in T["weekday"]]}])])
     heads = ["", "Tickets", "% of total", "Done", "Open", "Within SLA"]
@@ -212,7 +247,7 @@ def _performance(db, cfg, f, preset="standar"):
     if not T["n"]:
         s["notes"].append("No tickets in this period and filter.")
         return s
-    s["notes"].append("Tickets are counted to the assigned technician in the ticketing system; tickets from shared duty accounts count to the team on duty. Changes compare with the previous period of the same length (" + _period(cfg, pa, pb) + ").")
+    s["notes"].append("Shared duty accounts count to the team on duty. Changes compare with the previous period (" + _period(cfg, pa, pb) + ").")
     diff = lambda a, b, k=1: None if a is None or b is None else (a - b) * k
     prev_t, prev_g = {r["name"]: r for r in P["ranking"]}, {r["name"]: r for r in P["groupRanking"]}
     rk = [r for r in T["ranking"] if r["n"]]
@@ -344,17 +379,25 @@ def _noc(db, cfg, f, preset="standar"):
         return s
     P, st = N["P"], cfg.p("net.status_labels")
     w, lt = N.get("worst"), (N.get("lokasiTop") or [None])[0]
+    Np = VW._net(db, cfg, f.prev[0], f.prev[1], f.shift, f.site)
+    thin = N["cov"] is not None and N["cov"] < (P.get("minCov") or 0)                 # the availability figure rests on too little monitored time
+    from sqlalchemy import func, select
+    last = db.scalar(select(func.max(VW.M.PrtgHourly.ts)).where(VW.M.PrtgHourly.seen.is_(True)))
+    s["notes"].append(f"Availability from PRTG, {fmt_p(N['cov'], 0)} of monitored time" + (f"; {N['nodata']} of {N['links']} links lack data to be rated" if N["nodata"] else "") + (f". Latest data: {last:%d/%m/%Y}." if last else "."))
+    if last and (cfg.now() - last) > timedelta(days=2):
+        s["attention"].append(f"No PRTG data since {last:%d/%m/%Y}")
     s["kpis"] = [
         _kpi("Links monitored", N["links"], "n", f"in {N['locations']} locations"),
-        _kpi("Average availability", N["avail"], "p2", "target " + fmt_p(P["target"], 1)),
+        _kpi("Average availability", N["avail"], "p2", f"data coverage {fmt_p(N['cov'], 0)}", target=P["target"], head=1, status="Limited data" if thin else None,
+             delta=_pts(N["avail"], Np.get("avail")) if Np and Np.get("links") and not thin else None),
         _kpi("Links meeting SLA", N["ok"], "n", fmt_p(N["okPct"], 0) + " of rated links"),
         _kpi("Links not meeting SLA", N["bad"], "n", ""),
-        _kpi("Links with insufficient data", N["nodata"], "n", "cakupan di bawah batas"),
+        _kpi("Links with insufficient data", N["nodata"], "n", "coverage below the limit"),
         _kpi("Total downtime (hours)", N["downH"], "f1", f"{N['events']} incidents"),
         _kpi("Links without downtime", N["noDown"], "n", ""),
-        _kpi("Data coverage", N["cov"], "p1", "monitored time"),
+        _kpi("Data coverage", N["cov"], "p1", "of the monitored time · source PRTG", head=2),
         _kpi("Total volume (TB)", N["volTB"], "f1", fmt_f(N["mbps"], 0) + " Mbit/s average"),
-        _kpi("High peak utilization", N["utilHigh"], "n", "link di atas " + fmt_p(P["utilPeak"], 0)),
+        _kpi("High peak utilization", N["utilHigh"], "n", "links above " + fmt_p(P["utilPeak"], 0)),
         _kpi("Link with most downtime", w["link"] if w else None, "t", fmt_f(w["down"] / 3600, 1) + " h" if w else ""),
         _kpi("Location with most downtime", lt["k"] if lt else None, "t", fmt_f(lt["downH"], 1) + " h (all links)" if lt else "")]
     d, isp = N["daily"], N["isp"]
@@ -367,7 +410,7 @@ def _noc(db, cfg, f, preset="standar"):
         _chart("SLA status per ISP", [x["k"] for x in isp], [{"name": st["ok"], "values": [x["ok"] for x in isp]}, {"name": st["bad"], "values": [x["bad"] for x in isp]},
                                                               {"name": st["nodata"], "values": [x["nodata"] for x in isp]}], "stack"),
         _top("Top 10 links by average traffic (Mbit/s)", [(x["link"], round(x["avg"], 1)) for x in N["traffic"]], "Mbit/s"),
-        _top("Top 10 links by peak utilization (%)", [(x["link"], round(x["uP"] * 100, 1)) for x in N["util"]], "% kapasitas"),
+        _top("Top 10 links by peak utilization (%)", [(x["link"], round(x["uP"] * 100, 1)) for x in N["util"]], "% of capacity"),
         _daily("Combined traffic of all links (Mbit/s)", [x["date"] for x in d], [{"name": "Mbit/s", "values": [round(x["mbps"], 1) for x in d]}], "line", mean=True)])
     if isp:
         s["tables"].append(_table("Summary per ISP", ["ISP", "Links", "Availability", "Downtime (h)", "Met", "Not met", "Insufficient data"], ["t", "n", "p2", "f1", "n", "n", "n"],
@@ -409,11 +452,11 @@ def _soc_site(db, cfg, f):
     F = SOCFW.build(db, cfg, f.d_from, f.d_to, f.site)
     s = {"key": "soc", "title": "NDR / Firewall", "kpis": [], "charts": [], "tables": [], "notes": [], "attention": []}
     if not F["nFw"]:
-        s["notes"].append(f"No firewall data for {f.site} in this period. The location needs a firewall matched to it.")
+        s["notes"].append(f"No firewall matched to {f.site} for this period.")
         return s
     T = F["total"]
-    s["kpis"] = [_kpi("Threat events", T["events"], "n", fmt_n(F["nFw"]) + " firewall" + ("s" if F["nFw"] > 1 else "")), _kpi("Critical + High", T["ch"], "n", fmt_n(T["crit"]) + " critical"),
-                 _kpi("Blocked", T["blocked"] / T["events"] if T["events"] else None, "p1", "actions other than alert"), _kpi("Traffic (TB)", T["bytes"] / 1e12, "f2", ""), _kpi("Sessions", T["sessions"], "n", "")]
+    s["kpis"] = [_kpi("Threat events", T["events"], "n", fmt_n(F["nFw"]) + " firewall" + ("s" if F["nFw"] > 1 else ""), head=2), _kpi("Critical + High", T["ch"], "n", fmt_n(T["crit"]) + " critical"),
+                 _kpi("Blocked", T["blocked"] / T["events"] if T["events"] else None, "p1", "actions other than alert", head=1), _kpi("Traffic (TB)", T["bytes"] / 1e12, "f2", ""), _kpi("Sessions", T["sessions"], "n", "")]
     d = F["days"]
     s["kpis"].append(_kpi("Top threat category", F["cat"][0]["k"] if F["cat"] else None, "t", fmt_n(F["cat"][0]["n"]) + " events" if F["cat"] else ""))
     s["charts"] = [_daily("Threat events by severity", [x["date"] for x in d], [{"name": n, "values": [x[k] for x in d]} for n, k in (("Critical", "critical"), ("High", "high"), ("Other", "other"))], "stack"),
@@ -429,7 +472,7 @@ def _soc_site(db, cfg, f):
     s["tables"].append(_table("Firewalls", ["Firewall", "Events", "Critical", "High", "Blocked", "Traffic (GB)", "Sessions"], ["t", "n", "n", "n", "n", "f1", "n"],
                               [[x["fw"], x["events"], x["crit"], x["high"], x["blocked"], x["bytes"] / 1e9, x["sessions"]] for x in F["fw"]]))
     if F["from"] and F["from"] > f.d_from.isoformat():
-        s["notes"].append(f"Per-firewall data starts on {F['from']}; earlier days of the period are not included.")
+        s["notes"].append(f"Per-firewall data starts on {F['from']}.")
     return s
 
 
@@ -449,10 +492,11 @@ def _soc(db, cfg, f, preset="standar"):
     top = lambda tid, li, vi, name: _top(name, [(r[li], r[vi]) for r in tabs.get(tid, [])], "Count")
     SEV = cfg.p("soc.severities")
     d = R["daily"]
+    Rp = VW._soc(db, cfg, f.prev[0], f.prev[1])["R"]
     s["kpis"] = [
-        _kpi("Total threat events", R["total"], "n", fmt_n(R["perDay"]) + " per day"),
+        _kpi("Total threat events", R["total"], "n", fmt_n(R["perDay"]) + " per day", head=2),
         _kpi("Critical + High", R["ch"], "n", fmt_n(R["crit"]) + " critical"),
-        _kpi("Critical + High blocked", R["chBlkPct"], "p1", "actions other than alert"),
+        _kpi("Critical + High blocked", R["chBlkPct"], "p1", "actions other than alert", head=1, delta=_pts(R["chBlkPct"], Rp.get("chBlkPct")) if Rp.get("ch") else None),
         _kpi("Critical + High alert only", R["chAlert"], "n", "logged, not stopped"),
         _kpi("Internal-source events", R["internalPct"], "p1", "of total events"),
         _kpi("Internal hosts detected", K.get("hosts"), "n", fmt_n(K.get("hostsCH")) + " with critical/high" if K.get("hostsCH") is not None else ""),
@@ -511,14 +555,14 @@ def _devices(db, cfg, f, preset="standar"):
     if not D["configured"] or not A["total"]:
         s["notes"].append("No infrastructure device data yet." + (" Last sync failed: " + D["error"] if D["error"] else ""))
         return s
-    s["notes"].append("Device status is a live snapshot at report time; incidents and downtime follow the report period" + (" (recorded since " + H["since"][:10] + ")" if H.get("since") else "") + ".")
-    s["notes"].append("Downtime counts each device once, even when several problems overlap on it, so a device never exceeds the period. Problem hours in 'Dominant problems' are per problem and can overlap. Slides show the top rows; the Excel and PDF files list every row.")
-    s["kpis"] = [_kpi("Devices", A["total"], "n", "monitored devices"), _kpi("Online", A["up"], "n", fmt_p(A["avail"], 1) + " of the active ones" if A["avail"] is not None else ""),
-                 _kpi("Down", A["down"], "n", f"{D['chronic']} over {D['chronicDays']} days"), _kpi("Availability Now", A["avail"], "p2", "online ÷ (online + down)"),
-                 _kpi("Interface Issue", A["deg"], "n", "ping OK, SNMP/agent unavailable"), _kpi("Maintenance", A["maint"], "n", "disabled: " + fmt_n(A["off"]))]
+    s["notes"].append("Status is live at report time; incidents and downtime cover the period. Each device's downtime is counted once.")
+    s["notes"].append('Interface Issue: no down alarm, but SNMP/agent data cannot be read. Not counted in availability.')
+    s["kpis"] = [_kpi("Devices", A["total"], "n", "monitored devices"), _kpi("Online", A["up"], "n", fmt_p(A["avail"], 1) + " of the active ones" if A["avail"] is not None else "", live=True),
+                 _kpi("Down", A["down"], "n", f"{D['chronic']} over {D['chronicDays']} days", head=2, live=True), _kpi("Availability Now", A["avail"], "p2", "online ÷ (online + down)", target=0.95, head=1, live=True),
+                 _kpi("Interface Issue", A["deg"], "n", "no down alarm, data unreadable", live=True), _kpi("Maintenance", A["maint"], "n", "disabled: " + fmt_n(A["off"]))]
     bk, bl, bt = D["byKind"], sorted(D["byLoc"], key=lambda r: -r["down"]), D["byType"]
     s["charts"] = _pick(cfg, "devices", DEV_IDS, preset, [
-        _chart("Device status", ["Online", "Down", "Interface", "Maintenance"], [{"name": "Devices", "values": [A["up"], A["down"], A["deg"], A["maint"]]}], "donut"),
+        _chart("Device status", ["Online", "Down", "Interface issue", "Maintenance"], [{"name": "Devices", "values": [A["up"], A["down"], A["deg"], A["maint"]]}], "donut"),
         _chart("Status per category", [r["k"] for r in bk], [{"name": "Online", "values": [r["up"] for r in bk]}, {"name": "Down", "values": [r["down"] for r in bk]}], "stack"),
         _top("Top 10 locations by devices down", [(r["k"], r["down"]) for r in bl], "Down"),
         _chart("Distribution of device down time", [x["k"] for x in D["ageDist"]], [{"name": "Devices", "values": [x["n"] for x in D["ageDist"]]}]),
@@ -527,15 +571,15 @@ def _devices(db, cfg, f, preset="standar"):
         _daily("Down incidents", [x["date"] for x in H["daily"]], [{"name": "Incidents", "values": [x["events"] for x in H["daily"]]}]),
         _top("Top 10 locations by downtime in the period (hours)", [(r["k"], r["hours"]) for r in H["byLoc"]], "Hours"),
         _top("Top 10 device types by downtime in the period (hours)", [(r["k"], r["hours"]) for r in H["byType"]], "Hours")])
-    s["kpis"] += [_kpi("Down incidents (period)", H["events"], "n", "recorded incidents"), _kpi("Period downtime (hours)", H["hours"], "f0", fmt_n(H["hosts"]) + " devices affected"),
-                  _kpi("Average recovery (hours)", H["mttr"], "f1", "resolved incidents"), _kpi("Period availability", H["avail"], "p2", "1 − downtime ÷ (monitored devices × period)")]
+    s["kpis"] += _downtime_kpis(H, A["total"], "devices")
+    s["notes"] += _flap_note(H, A["total"], "devices")
     s["tables"].append(_table("Downtime per location (period)", ["Location", "Incidents", "Downtime (h)", "Devices", "Availability"], ["t", "n", "f1", "n", "p1"], [[r["k"], r["events"], r["hours"], r["hosts"], r["avail"]] for r in H["byLoc"]]))
     s["tables"].append(_table("Downtime per device type (period)", ["Type", "Incidents", "Downtime (h)", "Devices"], ["t", "n", "f1", "n"], [[r["k"], r["events"], r["hours"], r["hosts"]] for r in H["byType"]]))
     s["tables"].append(_table("Most frequently down devices (period)", ["Device", "Incidents", "Downtime (h)"], ["t", "n", "f1"], [[r["k"], r["events"], r["hours"]] for r in H["byHost"]]))
     s["tables"].append(_table("Dominant problems (period)", ["Problem", "Incidents", "Downtime (h)"], ["t", "n", "f1"], [[r["k"], r["events"], r["hours"]] for r in H["byProb"]]))
-    s["tables"].append(_table("Per category", ["Category", "Devices", "Online", "Down", "Interface", "Availability"], ["t", "n", "n", "n", "n", "p1"], [[r["k"], r["total"], r["up"], r["down"], r["deg"], r["avail"]] for r in bk]))
+    s["tables"].append(_table("Per category", ["Category", "Devices", "Online", "Down", "Interface Issue", "Availability"], ["t", "n", "n", "n", "n", "p1"], [[r["k"], r["total"], r["up"], r["down"], r["deg"], r["avail"]] for r in bk]))
     s["tables"].append(_table("Per device type", ["Type", "Code", "Devices", "Down", "Availability"], ["t", "t", "n", "n", "p1"], [[r["k"], r["code"], r["total"], r["down"], r["avail"]] for r in bt]))
-    s["tables"].append(_table("Per location", ["Location", "Devices", "Down", "Interface", "Availability"], ["t", "n", "n", "n", "p1"], [[r["k"], r["total"], r["down"], r["deg"], r["avail"]] for r in _cap(bl, preset, 40)]))
+    s["tables"].append(_table("Per location", ["Location", "Devices", "Down", "Interface Issue", "Availability"], ["t", "n", "n", "n", "p1"], [[r["k"], r["total"], r["down"], r["deg"], r["avail"]] for r in _cap(bl, preset, 40)]))
     s["tables"].append(_table("Longest-down devices", ["Device", "Type", "Location", "Duration (h)", "Problem"], ["t", "t", "t", "f1", "t"],
                               [[x["name"], x.get("typeLabel"), x["loc"], x["ageH"], x.get("problem")] for x in _cap(D["down"], preset, 30)]))
     if A["down"]:
@@ -558,9 +602,9 @@ def _kuma(db, cfg, f, preset="standar"):
     if not K["configured"] or not K["total"]:
         s["notes"].append("No link and web availability data" + (f" for {f.site}" if f.site else "") + " yet." + (" Last sync failed: " + K["error"] if K["error"] else ""))
         return s
-    s["notes"].append("Status is the latest sample; availability and response time follow the report period" + (" (recorded since " + K["since"][:10] + ")" if K.get("since") else "") + ". Monitors in maintenance are not counted in availability.")
-    s["kpis"] = [_kpi("Monitors", K["total"], "n", f"{fmt_n(K['up'])} up"), _kpi("Down now", K["down"], "n", f"{fmt_n(K['pending'])} pending, {fmt_n(K['maint'])} in maintenance"),
-                 _kpi("Availability", K["avail"], "p2", "all samples in the period"), _kpi("Average response (ms)", K["avgMs"], "f0", "monitors with a response time"),
+    s["notes"].append("Status is the latest sample; availability and response time cover the period. Maintenance is not counted.")
+    s["kpis"] = [_kpi("Monitors", K["total"], "n", f"{fmt_n(K['up'])} up"), _kpi("Down now", K["down"], "n", f"{fmt_n(K['pending'])} pending, {fmt_n(K['maint'])} in maintenance", head=2, live=True),
+                 _kpi("Availability", K["avail"], "p2", "all samples in the period", head=1), _kpi("Average response (ms)", K["avgMs"], "f0", "monitors with a response time"),
                  _kpi("Certificates expiring", K["certSoon"], "n", f"within {K['certWarn']} days")]
     mons, d = K["mons"], K["daily"]
     slow = sorted((m for m in mons if m["avgMs"]), key=lambda m: -m["avgMs"])
@@ -600,8 +644,7 @@ def _announcers(db, cfg, f, preset, ms_pa, server_site):
     kpis = []
     if A["total"]:
         H = DEV.history(db, cfg, f.d_from, f.d_to, f.site, "", PA_CODE, every=every)
-        s["notes"].append("IP speakers monitored in Zabbix, all categories. Status is a live snapshot at report time; incidents and downtime follow the report period"
-                          + (" (recorded since " + H["since"][:10] + ")" if H.get("since") else "") + ".")
+        s["notes"].append("IP speakers in Zabbix, all categories. Status is live; incidents and downtime cover the period.")
         kinds = {}
         for d in D["list"]:
             o = kinds.setdefault(d["kindLabel"] or "-", {"total": 0, "up": 0, "down": 0})
@@ -610,17 +653,19 @@ def _announcers(db, cfg, f, preset, ms_pa, server_site):
                 o[d["status"]] += 1
         kinds = sorted(kinds.items(), key=lambda kv: -kv[1]["total"])
         locs = sorted(D["byLoc"], key=lambda r: (-r["down"], -r["total"], r["k"]))
-        kpis = [_kpi("Speakers", A["total"], "n", "monitored in Zabbix"), _kpi("Online", A["up"], "n", fmt_p(A["avail"], 1) + " of the active ones" if A["avail"] is not None else ""),
-                _kpi("Down", A["down"], "n", f"{D['chronic']} over {D['chronicDays']} days"), _kpi("Availability now", A["avail"], "p2", "online ÷ (online + down)"),
-                _kpi("Interface Issue", A["deg"], "n", "ping OK, SNMP/agent unavailable"), _kpi("Down incidents (period)", H["events"], "n", "speakers"),
-                _kpi("Period downtime (hours)", H["hours"], "f0", fmt_n(H["hosts"]) + " speakers affected")]
+        s["notes"].append('Interface Issue: no down alarm, but SNMP/agent data cannot be read. Not counted in availability.')
+        s["notes"] += _flap_note(H, A["total"], "speakers")
+        dk = _downtime_kpis(H, A["total"], "speakers")
+        kpis = [_kpi("Speakers", A["total"], "n", "monitored in Zabbix", head=2), _kpi("Online", A["up"], "n", fmt_p(A["avail"], 1) + " of the active ones" if A["avail"] is not None else "", live=True),
+                _kpi("Down", A["down"], "n", f"{D['chronic']} over {D['chronicDays']} days", live=True), _kpi("Availability now", A["avail"], "p2", "online ÷ (online + down)", target=0.95, head=1, live=True),
+                _kpi("Interface Issue", A["deg"], "n", "no down alarm, data unreadable", live=True), dk[0], dk[1]]
         s["charts"] = [c for c in [
-            _chart("Speaker status", ["Online", "Down", "Interface", "Maintenance"], [{"name": "Speakers", "values": [A["up"], A["down"], A["deg"], A["maint"]]}], "donut"),
+            _chart("Speaker status", ["Online", "Down", "Interface issue", "Maintenance"], [{"name": "Speakers", "values": [A["up"], A["down"], A["deg"], A["maint"]]}], "donut"),
             _top("Top 10 locations by speakers down", [(r["k"], r["down"]) for r in locs], "Down"),
             _chart("Speakers per category", [k for k, _ in kinds], [{"name": "Online", "values": [o["up"] for _, o in kinds]}, {"name": "Down", "values": [o["down"] for _, o in kinds]}], "stack"),
             _daily("Speaker downtime (hours)", [x["date"] for x in H["daily"]], [{"name": "Hours", "values": [x["hours"] for x in H["daily"]]}])
         ] if c and any(any(v for v in se["values"]) for se in c["series"])]
-        s["tables"].append(_table("Speakers per location", ["Location", "Speakers", "Online", "Down", "Interface", "Availability"], ["t", "n", "n", "n", "n", "p1"],
+        s["tables"].append(_table("Speakers per location", ["Location", "Speakers", "Online", "Down", "Interface Issue", "Availability"], ["t", "n", "n", "n", "n", "p1"],
                                   [[r["k"], r["total"], r["up"], r["down"], r["deg"], r["avail"]] for r in _cap(locs, preset, 40)]))
         if D["down"]:
             s["tables"].append(_table("Speakers down", ["Device", "Category", "Location", "Down for (h)", "Problem"], ["t", "t", "t", "f1", "t"],
@@ -632,16 +677,16 @@ def _announcers(db, cfg, f, preset, ms_pa, server_site):
             s["attention"].append(f"{A['down']} public announcers down, {D['chronic']} of them over {D['chronicDays']} days")
     if ms_pa:
         kpis.append(_kpi("Speakers in surveillance servers", len(ms_pa), "n", "separate source, not added to Zabbix"))
-        s["notes"].append("Speakers registered in the surveillance servers are a separate source and may include units already counted in Zabbix.")
+        s["notes"].append("Speakers in the surveillance servers are a separate source; some may also be counted in Zabbix.")
         srv = {}
         for c in ms_pa:
             o = srv.setdefault(c["server"], [0, 0, 0, 0, 0])
             o[0] += 1
             o[{"up": 1, "down": 2, "degraded": 3}.get(c["zbx"], 4)] += 1
-        s["tables"].append(_table("Speakers in surveillance servers", ["Server", "Location", "Speakers", "Online", "Down", "Interface", "No status"], ["t", "t", "n", "n", "n", "n", "n"],
+        s["tables"].append(_table("Speakers in surveillance servers", ["Server", "Location", "Speakers", "Online", "Down", "Interface Issue", "No status"], ["t", "t", "n", "n", "n", "n", "n"],
                                   [[k, server_site(k), *v] for k, v in sorted(srv.items(), key=lambda kv: -kv[1][0])]))
     if A["total"] and every:
-        kpis += [_kpi("Average recovery (hours)", H["mttr"], "f1", "resolved incidents"), _kpi("Period availability", H["avail"], "p2", "1 − downtime ÷ (speakers × period)")]
+        kpis += dk[2:]
     s["kpis"] = kpis
     return s
 
@@ -680,19 +725,20 @@ def _cctv(db, cfg, f, preset="standar"):
     if not cams and not A["total"]:
         s["notes"].append("No video surveillance data" + (f" for {f.site}" if f.site else "") + " yet." + (" Server sync error: " + Mi["error"] if Mi.get("error") else ""))
         return s
-    s["notes"].append("Surveillance servers show cameras and recording as of the last sync; CCTV device status reflects the live snapshot, and incidents/downtime follow the report period" + (" (recorded since " + H["since"][:10] + ")" if H.get("since") else "") + ".")
+    s["notes"].append("Cameras and recording as of the last sync; device status is live; incidents and downtime cover the period.")
     if pa:
-        s["notes"].append("CCTV device figures do not include Public Announcers; they are reported in their own section.")
+        s["notes"].append("CCTV device figures exclude Public Announcers (own section).")
     en, rec = [c for c in cams if c["enabled"]], [c for c in cams if c["rec"]]
     norec = [c for c in en if not c["rec"]]
     zdown = [c for c in cams if c["zbx"] == "down"]
     ok_srv = sum(1 for x in srvs if x["name"] not in Mi["serverErrors"])
+    s["notes"].append('Interface Issue: no down alarm, but SNMP/agent data cannot be read. Not counted in availability.')
+    s["notes"] += _flap_note(H, A["total"], "devices")
     s["kpis"] = [_kpi("Cameras", len(cams), "n", f"{fmt_n(sum(1 for c in cams if c['type'] == 'ptz'))} PTZ, {fmt_n(sum(1 for c in cams if c['type'] == 'fix'))} fixed"),
-                 _kpi("Recording", len(rec), "n", fmt_p(len(rec) / len(en), 1) + " of the enabled cameras" if en else ""), _kpi("Enabled, not recording", len(norec), "n", "recording check"),
-                 _kpi("Surveillance servers syncing", ok_srv, "n", f"of {fmt_n(len(srvs))}"), _kpi("CCTV devices monitored", A["total"], "n", f"{fmt_n(A['down'])} down now"),
-                 _kpi("Availability now", A["avail"], "p2", "online ÷ (online + down)")]
-    s["kpis"] += [_kpi("Down incidents (period)", H["events"], "n", "CCTV devices"), _kpi("Period downtime (hours)", H["hours"], "f0", fmt_n(H["hosts"]) + " devices affected"),
-                  _kpi("Average recovery (hours)", H["mttr"], "f1", "resolved incidents"), _kpi("Period availability", H["avail"], "p2", "1 − downtime ÷ (monitored devices × period)")]
+                 _kpi("Recording", len(rec), "n", fmt_p(len(rec) / len(en), 1) + " of the enabled cameras" if en else "", head=1), _kpi("Enabled, not recording", len(norec), "n", "recording check"),
+                 _kpi("Surveillance servers syncing", ok_srv, "n", f"of {fmt_n(len(srvs))}"), _kpi("CCTV devices monitored", A["total"], "n", f"{fmt_n(A['down'])} down now", live=True),
+                 _kpi("Availability now", A["avail"], "p2", "online ÷ (online + down)", target=0.95, head=2, live=True)]
+    s["kpis"] += _downtime_kpis(H, A["total"], "devices")
     # per location: Milestone cameras by the location of their server, Zabbix devices by their own location
     loc = {}
     for c in cams:
@@ -704,9 +750,13 @@ def _cctv(db, cfg, f, preset="standar"):
         o = loc.setdefault(r["k"], {"cam": 0, "rec": 0, "norec": 0, "zdev": 0, "zdown": 0})
         o["zdev"], o["zdown"] = r["total"], r["down"]
     rows = sorted(loc.items(), key=lambda kv: (-kv[1]["zdown"], -kv[1]["norec"], kv[0]))
-    by_srv = sorted(((x["name"], x["cameras"] - x["rec"]) for x in srvs), key=lambda r: -r[1])
+    rec_of, norec_of = {}, {}                                       # per server from the camera list itself: a server's own "rec" also counts its speakers
+    for c in cams:
+        rec_of[c["server"]] = rec_of.get(c["server"], 0) + (1 if c["rec"] else 0)
+        norec_of[c["server"]] = norec_of.get(c["server"], 0) + (1 if c["enabled"] and not c["rec"] else 0)
+    by_srv = sorted(((x["name"], norec_of.get(x["name"], 0)) for x in srvs), key=lambda r: -r[1])
     s["charts"] = _pick(cfg, "cctv", CCTV_IDS, preset, [
-        _chart("CCTV device status", ["Online", "Down", "Interface", "Maintenance"], [{"name": "Devices", "values": [A["up"], A["down"], A["deg"], A["maint"]]}], "donut") if A["total"] else None,
+        _chart("CCTV device status", ["Online", "Down", "Interface issue", "Maintenance"], [{"name": "Devices", "values": [A["up"], A["down"], A["deg"], A["maint"]]}], "donut") if A["total"] else None,
         _chart("Camera recording status", ["Recording", "Enabled, not recording", "Disabled"], [{"name": "Cameras", "values": [len(rec), len(norec), len(cams) - len(en)]}], "donut") if cams else None,
         _top("Top 10 locations by CCTV devices down", [(k, o["zdown"]) for k, o in rows], "Down"),
         _top("Top 10 servers by cameras not recording", by_srv, "Cameras"),
@@ -715,7 +765,7 @@ def _cctv(db, cfg, f, preset="standar"):
     s["tables"].append(_table("Per location", ["Location", "Cameras", "Recording", "Not recording", "CCTV devices", "Down now", "Availability"], ["t", "n", "n", "n", "n", "n", "p1"],
                               [[k, o["cam"], o["rec"], o["norec"], o["zdev"], o["zdown"], 1 - o["zdown"] / o["zdev"] if o["zdev"] else None] for k, o in _cap(rows, preset, 25)]))
     s["tables"].append(_table("Surveillance servers", ["Server", "Location", "Cameras", "Recording", "Not recording", "Down", "Licences used", "Sync"], ["t", "t", "n", "n", "n", "n", "t", "t"],
-                              [[x["name"], server_site(x["name"]), x["cameras"], x["rec"], x["cameras"] - x["rec"], x["down"], f"{x['licUsed']}/{x['licTotal']}" if x.get("licTotal") else "–", "failed" if x["name"] in Mi["serverErrors"] else "ok"] for x in srvs]))
+                              [[x["name"], server_site(x["name"]), x["cameras"], rec_of.get(x["name"], 0), norec_of.get(x["name"], 0), x["down"], f"{x['licUsed']}/{x['licTotal']}" if x.get("licTotal") else "–", "failed" if x["name"] in Mi["serverErrors"] else "ok"] for x in srvs]))
     s["tables"].append(_table("CCTV devices down", ["Device", "Location", "Down for (h)", "Problem"], ["t", "t", "f1", "t"], [[x["name"], x["loc"], x["ageH"], x.get("problem")] for x in _cap(D["down"], preset, 30)]))
     s["tables"].append(_table("Cameras offline", ["Camera", "Server", "Hardware", "IP", "Down since", "Problem"], ["t", "t", "t", "t", "t", "t"],
                               [[c["name"], c["server"], c["hw"], c["ip"], datetime.utcfromtimestamp(c["zsince"] / 1000).strftime("%d/%m %H.%M") if c["zsince"] else "–", c["zprob"]] for c in _cap(zdown, preset, 25)]))
@@ -742,9 +792,9 @@ def _wifi(db, cfg, f, preset="standar"):
     if not W["configured"] or not (W["total"] or W["apTotal"]):
         s["notes"].append("No wireless / WiFi data yet." + (" Last sync failed: " + W["error"] if W["error"] else ""))
         return s
-    s["notes"].append("Status figures are a live snapshot at report time; usage, clients, and sessions follow the report period" + (" (recorded since " + Hh["since"][:10] + ")" if Hh.get("since") else "") + ".")
-    s["kpis"] = [_kpi("Active clients", W["total"], "n", "connected now"), _kpi("Logged-in users", W["users"], "n", f"{fmt_n(W['named'])} clients with a username"),
-                 _kpi("Access Points online", W["apOnline"], "n", f"of {fmt_n(W['apTotal'])} APs"), _kpi("Weak signal", W["weak"], "n", f"below {W['weakAt']} dBm"),
+    s["notes"].append("Status is live; usage, clients and sessions cover the period.")
+    s["kpis"] = [_kpi("Active clients", W["total"], "n", "connected now", head=2, live=True), _kpi("Logged-in users", W["users"], "n", f"{fmt_n(W['named'])} clients with a username"),
+                 _kpi("Access Points online", W["apOnline"], "n", f"of {fmt_n(W['apTotal'])} APs", head=1, live=True), _kpi("Weak signal", W["weak"], "n", f"below {W['weakAt']} dBm"),
                  _kpi("Download (GB)", W["tx"] / _GB, "f1", "running sessions"), _kpi("Upload (GB)", W["rx"] / _GB, "f1", "running sessions")]
     tr = W["trend"]
     s["charts"] = _pick(cfg, "wifi", WIFI_IDS, preset, [
@@ -788,13 +838,13 @@ def _xdr(db, cfg, f, preset="standar"):
     X = XDR.build(db, cfg, f.d_from, f.d_to)
     s = {"key": "xdr", "title": "XDR / Endpoint", "kpis": [], "charts": [], "tables": [], "notes": [], "attention": []}
     if f.site:
-        s["notes"].append("XDR alerts are not split by location (alerts report the host, not the branch); the figures below cover all locations.")
+        s["notes"].append("XDR alerts are not split by location; figures cover all locations.")
     if not X["configured"] or not X["total"]:
         s["notes"].append("No XDR alerts in this period." + (" Last sync failed: " + X["error"] if X["error"] else ""))
         return s
     sev = {x["k"]: x["n"] for x in X["bySev"]}
-    s["kpis"] = [_kpi("Alerts", X["total"], "n", "in the period"), _kpi("Still open", X["open"], "n", "not Closed yet"), _kpi("Critical", sev.get("critical", 0), "n", ""), _kpi("High", sev.get("high", 0), "n", ""),
-                 _kpi("Average score", X["avgScore"], "f1", "0 to 100"), _kpi("Backlog critical/high", X["backlogCH"], "n", "open now, all periods")]
+    s["kpis"] = [_kpi("Alerts", X["total"], "n", "in the period", head=2), _kpi("Still open", X["open"], "n", "not Closed yet"), _kpi("Critical", sev.get("critical", 0), "n", ""), _kpi("High", sev.get("high", 0), "n", ""),
+                 _kpi("Average score", X["avgScore"], "f1", "0 to 100"), _kpi("Backlog critical/high", X["backlogCH"], "n", "open now, all periods", head=1, live=True)]
     d = X["daily"]
     s["charts"] = _pick(cfg, "xdr", XDR_IDS, preset, [
         _chart("Alerts per severity", [x["k"].capitalize() for x in X["bySev"]], [{"name": "Alert", "values": [x["n"] for x in X["bySev"]]}], "donut"),
@@ -873,12 +923,12 @@ def _internet(db, cfg, f, preset="standar"):
         if F["nFw"]:
             q = q.where(M.SocFwDay.fw.in_([x["fw"] for x in F["fw"]]))
         since = db.execute(q).scalar()
-        s["notes"].append("No internet traffic data" + (f" for {f.site}" if f.site else "") + " in this period." + (f" Traffic data for this selection starts on {since:%d %b %Y}." if since and since > f.d_to else ""))
+        s["notes"].append("No internet traffic data" + (f" for {f.site}" if f.site else "") + " in this period." + (f" Data starts on {since:%d %b %Y}." if since and since > f.d_to else ""))
         return s
     T, d = F["total"], F["days"]
     busy = max(d, key=lambda x: x["bytes"])
     secs = F["dayN"] * 86400
-    s["kpis"] = [_kpi("Total traffic (TB)", T["bytes"] / 1e12, "f2", fmt_n(F["nFw"]) + " firewall" + ("s" if F["nFw"] > 1 else "")), _kpi("Average bandwidth (Mb/s)", T["bytes"] * 8 / secs / 1e6 if secs else None, "f1", "over the days with data"),
+    s["kpis"] = [_kpi("Total traffic (TB)", T["bytes"] / 1e12, "f2", fmt_n(F["nFw"]) + " firewall" + ("s" if F["nFw"] > 1 else ""), head=1), _kpi("Average bandwidth (Mb/s)", T["bytes"] * 8 / secs / 1e6 if secs else None, "f1", "over the days with data", head=2),
                  _kpi("Busiest day", busy["bytes"] / 1e9, "f1", _short(busy["date"]) + " (GB)"), _kpi("Sessions", T["sessions"], "n", ""), _kpi("Web requests", F["webTotal"] or None, "n", "all URL categories")]
     s["charts"] = [c for c in (_daily("Traffic (GB)", [x["date"] for x in d], [{"name": "GB", "values": [round(x["bytes"] / 1e9, 1) for x in d]}]),
                                None if f.site else _top("Traffic per location (GB)", [(x["site"], round(x["bytes"] / 1e9, 1)) for x in sorted(F["bySite"], key=lambda x: -x["bytes"])], "GB"),
@@ -889,7 +939,7 @@ def _internet(db, cfg, f, preset="standar"):
         s["tables"].append(_table("Traffic per location", ["Location", "Traffic (GB)", "Share", "Firewalls"], ["t", "f1", "p1", "n"], [[x["site"], x["bytes"] / 1e9, x["bytes"] / T["bytes"], x["fw"]] for x in sorted(F["bySite"], key=lambda x: -x["bytes"])]))
     s["tables"].append(_table("Top source networks by traffic", ["Network (/24)", "Traffic (GB)"], ["t", "f1"], [[x["k"], x["n"] / 1e9] for x in F["src"]]))
     if F["detailFrom"] and F["detailFrom"] > f.d_from.isoformat():
-        s["notes"].append(f"Application categories and web data are collected since {F['detailFrom']}; earlier days of the period are not included in them.")
+        s["notes"].append(f"Application and web data start on {F['detailFrom']}.")
     return s
 
 
@@ -988,18 +1038,28 @@ def build(db, cfg, user, f, kind="full", preset="standar"):
         s_["charts"] = [c for c in s_["charts"] if c["labels"]]                   # a filter can leave a chart without any data
         _compact(s_, preset)
         s_["tables"] += s_.pop("extra", [])
+    omitted = []
+    if len(allowed) > 1:                                                        # a report of several areas does not spend a page on an area without data
+        empty = [s_ for s_ in secs if not s_["kpis"] and not s_["charts"] and not s_["tables"]]
+        omitted = [f"{s_['title']} ({(s_['notes'] or ['no data'])[0].rstrip('.')})" for s_ in empty]
+        secs = [s_ for s_ in secs if s_ not in empty]
     single = len(allowed) == 1 and spec.get("sections")
     for s in secs:
         s["prefix"] = spec["prefix"] if single and spec.get("prefix") and s["key"] != "announcer" else s["title"]
     overview = {"key": "ringkasan", "title": "Summary", "kpis": [], "charts": [], "tables": [], "notes": []}
     att = []
     for s in secs:
-        for k in s["kpis"][:2]:
-            overview["kpis"].append({**k, "label": s["title"] + " · " + k["label"], "sec": s["key"], "sec_title": s["title"]})
+        heads = sorted((k for k in s["kpis"] if k.get("head")), key=lambda k: k["head"])[:2] or s["kpis"][:2]           # the figures that matter most per area
+        for k in heads:
+            overview["kpis"].append({**k, "label": s["title"] + " · " + k["label"] + (" (now)" if k.get("live") else ""), "sec": s["key"], "sec_title": s["title"]})
         if s["charts"]:
             overview["charts"].append({**s["charts"][0], "title": s["title"] + " · " + s["charts"][0]["title"]})
         att += [[s["title"], a] for a in s["attention"]]
     overview["charts"] = overview["charts"][:4]
+    if omitted:
+        overview["notes"].append("No data, left out: " + "; ".join(o.split(" (")[0] for o in omitted) + ".")
+    if any(k.get("live") for k in overview["kpis"]):
+        overview["notes"].append("(now) = status at report time; other figures cover the period.")
     if att:
         overview["tables"].append(_table("Needs attention", ["Area", "Finding"], ["t", "t"], att))
     filt = []
@@ -1020,6 +1080,6 @@ def build(db, cfg, user, f, kind="full", preset="standar"):
     body = [overview] if summary else ([overview] if overview["kpis"] and len(secs) > 1 else []) + secs
     return {"title": cfg.p("ui.brand_name", "Dashboard"), "kind": spec["key"], "subtitle": spec["title"], "tagline": spec["subtitle"], "prefix": spec.get("prefix", ""),
             "company": cfg.p("report.company", ""), "contact": cfg.p("report.contact", {}), "period": _period(cfg, f.d_from, f.d_to),
-            "preset": preset, "filters": filt, "generated": cfg.now().strftime("%d/%m/%Y %H.%M") + " WIB", "by": user.full_name, "sections": body,
+            "preset": preset, "omitted": omitted, "filters": filt, "generated": cfg.now().strftime("%d/%m/%Y %H.%M") + " WIB", "by": user.full_name, "sections": body,
             "kinds": [{"key": k, "label": v["label"], "desc": v["desc"], "sections": v["allowed"]} for k, v in ks.items()],
             "avail": [{"key": x, "label": t} for x, t in SECTIONS if can_see(user, PERM.get(x, x))], "isps": isps, "groups": SD.group_names(cfg), "techs": [{"key": p["sys"], "label": p["name"].strip()} for p in sorted(cfg.people, key=lambda p: p["name"].strip()) if p["sys"] and not p["is_shared"] and not p["exclude_rank"]]}

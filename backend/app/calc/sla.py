@@ -127,4 +127,6 @@ def basis_text(cfg: Config) -> str:
     names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
     span = ", ".join(f"{a:%H:%M}-{b:%H:%M}" for a, b in cal.spans)
     units = " and ".join(cal.units) or "No unit"
-    return f"{units}: office hours ({', '.join(names[i] for i in sorted(cal.days))} {span}). Others: 24/7. On-hold time removed."
+    days = sorted(cal.days)
+    rng = f"{names[days[0]]}-{names[days[-1]]}" if days == list(range(days[0], days[-1] + 1)) and len(days) > 2 else ", ".join(names[i] for i in days)
+    return f"{units} office hours ({rng} {span}), others 24/7. On hold removed."

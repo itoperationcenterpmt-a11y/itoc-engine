@@ -12,8 +12,67 @@ MIME = {"xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.she
         "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation"}
 
 
+# ---------------------------------------------------------------- Shared helpers
+STATUS_COLOR = {"On target": "1B7F3B", "Below target": "B42318", "Limited data": "9A6700"}   # always printed as text too, so colour is never the only signal
+SEM = {"online": "0CA30C", "up": "0CA30C", "done": "0CA30C", "closed": "0CA30C", "met": "0CA30C", "within target": "0CA30C", "recording": "0CA30C", "reachable": "0CA30C",
+       "down": "D03B3B", "offline": "D03B3B", "not met": "D03B3B", "over target": "D03B3B", "critical": "D03B3B", "high": "EB8A34", "open": "EB8A34",
+       "interface issue": "F2B84B", "interface": "F2B84B", "medium": "F2B84B", "degraded": "F2B84B",
+       "maintenance": "9AA7B8", "insufficient data": "9AA7B8", "no status": "9AA7B8", "no data": "9AA7B8", "informational": "9AA7B8", "unknown": "9AA7B8", "low": "6B8FB8"}
+
+
+def color_of(name, i):
+    """A status keeps its colour in every chart and every file (green good, red bad, amber attention, grey unknown); other names use the palette."""
+    return SEM.get(str(name).strip().lower()) or PAL[i % len(PAL)]
+
+
+LIMITS = {"pdf": {"rows": 60, "tickets": 250, "links": 12, "cards": 30}, "pptx": {"rows": 28, "tickets": 0, "links": 8, "cards": 0}}
+
+
+def kpi_text(k):
+    """The lines under a figure as one text (PDF and PowerPoint print them on separate lines)."""
+    return " · ".join(k.get("lines") or ([k["sub"]] if k.get("sub") else []))
+
+
+def _limited(m, fmt_key):
+    """Excel carries everything. PDF and PowerPoint of the Full size keep the reading experience: long tables, the ticket list, per-link graphs and
+    per-alert cards are cut to the top rows, and the section says so."""
+    lim = LIMITS.get(fmt_key)
+    if not lim or m.get("preset") != "lengkap":
+        return m
+    out = []
+    for s in m["sections"]:
+        s, cut = dict(s), []
+        tabs = []
+        for t in s["tables"]:
+            cap = lim["tickets"] if t.get("bulk") else lim["rows"]
+            if t.get("bulk") and not cap:
+                cut.append(f"{t['title']} ({len(t['rows'])} rows)")
+                continue
+            if len(t["rows"]) > cap:
+                cut.append(f"{t['title']} (top {cap} of {len(t['rows'])})")
+                t = {**t, "rows": t["rows"][:cap], "title": f"{t['title']} (top {cap} of {len(t['rows'])})"}
+            tabs.append(t)
+        s["tables"] = tabs
+        prtg = [c for c in s["charts"] if c["kind"] == "prtg"]
+        if len(prtg) > lim["links"]:
+            keep = sorted(prtg, key=lambda c: -sum(v or 0 for v in c.get("down", [])))[:lim["links"]]
+            s["charts"] = [c for c in s["charts"] if c["kind"] != "prtg" or c in keep]
+            cut.append(f"per-link graphs (top {lim['links']} of {len(prtg)} links by downtime)")
+        cards = s.get("cards")
+        if cards is not None and len(cards) > lim["cards"]:
+            s["cards"] = cards[:lim["cards"]]
+            cut.append(f"alert details (first {lim['cards']} of {len(cards)})" if lim["cards"] else f"alert details ({len(cards)})")
+        if cut:
+            s["notes"] = list(s["notes"]) + ["Shortened: " + "; ".join(cut) + ". Full lists are in the Excel file."]
+        out.append(s)
+    return {**m, "sections": out}
+
+
 # ---------------------------------------------------------------- Excel
-XL_SPLIT = 200          # a table longer than this goes on a sheet of its own so the section sheet stays readable
+XL_SPLIT = 40           # a table longer than this goes on a sheet of its own so the section sheet stays readable
+XL_ABBR = {"Ticketing": "Tickets", "Video Surveillance": "CCTV", "Public Announcer": "PA", "Wireless / WiFi": "WiFi", "ISP & Network SLA": "ISP", "NDR / Firewall": "NDR", "XDR / Endpoint": "XDR", "Internet Usage": "Internet"}
+XL_TEXT_CAP, XL_NUM_CAP, XL_A_CAP, XL_MIN = 38, 16, 46, 11
+XL_NCOL = 12            # columns of the printed page (A..L)
 
 
 def _sheet_title(title):
@@ -22,7 +81,7 @@ def _sheet_title(title):
 
 
 def _sheet_name(wb, section, title):
-    base = _sheet_title(f"{section} - {title}")
+    base = _sheet_title(f"{XL_ABBR.get(section, section)} - {title}")
     name, i = base, 2
     while name in wb.sheetnames:
         name = base[:28] + f" {i}"
@@ -30,35 +89,126 @@ def _sheet_name(wb, section, title):
     return name
 
 
+def _px(width):
+    return int(width * 7 + 5)
+
+
 def to_xlsx(m: dict) -> bytes:
+    from math import ceil
     from openpyxl import Workbook
     from openpyxl.chart import AreaChart, BarChart, DoughnutChart, LineChart, Reference
+    from openpyxl.chart.label import DataLabelList
+    from openpyxl.chart.series import DataPoint
+    from openpyxl.chart.text import RichText, Text
+    from openpyxl.chart.title import Title
+    from openpyxl.drawing.text import CharacterProperties, Paragraph, ParagraphProperties, RegularTextRun
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
-    from openpyxl.utils import get_column_letter
+    from openpyxl.utils import get_column_letter as CL
+    from openpyxl.worksheet.properties import PageSetupProperties
+    from openpyxl.worksheet.pagebreak import Break
+    from openpyxl.chart.data_source import NumFmt
+    from openpyxl.drawing.spreadsheet_drawing import AnchorMarker, TwoCellAnchor
     head_fill, thin = PatternFill("solid", fgColor=NAVY), Side(style="thin", color=LINE)
     wb = Workbook()
     wb.remove(wb.active)
-    def mk_put(ws, width):
-        def put(r, c, v, kind="t", bold=False, color=None, fill=None, wrap=False):
-            cell = ws.cell(row=r, column=c, value=None if v is None else v)
-            if kind in XL_FMT and isinstance(v, (int, float)):
-                cell.number_format = XL_FMT[kind]
-            cell.font = Font(bold=bold, color=color or "10171E", size=10)
-            if fill:
-                cell.fill = fill
-            cell.alignment = Alignment(vertical="center", wrap_text=wrap, horizontal="right" if kind != "t" and isinstance(v, (int, float)) else "left")
-            cell.border = Border(bottom=thin)
-            width[c] = min(60, max(width.get(c, 8), len(fmt(v, kind)) + 2))
-            return cell
-        return put
+    state = {"data": None, "drow": 1}
+
+    def small(sz):
+        cp = CharacterProperties(sz=sz)
+        return RichText(p=[Paragraph(pPr=ParagraphProperties(defRPr=cp), endParaRPr=cp)])
+
+    def titled(text):
+        cp = CharacterProperties(sz=1100, b=True)
+        return Title(tx=Text(rich=RichText(p=[Paragraph(pPr=ParagraphProperties(defRPr=cp), r=[RegularTextRun(rPr=cp, t=text)])])), overlay=False)
+
+    def data_sheet():
+        if state["data"] is None:
+            state["data"] = wb.create_sheet("Chart data")
+            state["data"].sheet_view.showGridLines = False
+        return state["data"]
+
+    def widths_of(heads, kinds, rows, width):
+        """Column widths from the content: numbers are narrow, text is capped and wraps, headers wrap on their longest word."""
+        for c, (h, k) in enumerate(zip(heads, kinds), 1):
+            cap = XL_NUM_CAP if k != "t" else (XL_A_CAP if c == 1 else XL_TEXT_CAP)
+            head_min = max((len(w) for w in str(h).split()), default=4) + 3
+            body = max((len(fmt(r[c - 1], k)) for r in rows if c - 1 < len(r)), default=0) + 2
+            want = min(cap, max(head_min, body, min(len(str(h)) + 3, 18)))
+            width[c] = max(width.get(c, 0), want)
+
+    def setup_print(ws, last_col, last_row, title_rows="1:4"):
+        ws.page_setup.orientation = "landscape"
+        ws.page_setup.paperSize = ws.PAPERSIZE_A4
+        ws.page_setup.fitToWidth, ws.page_setup.fitToHeight = 1, 0
+        ws.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)
+        ws.print_area = f"A1:{CL(last_col)}{last_row}"
+        ws.print_title_rows = title_rows
+        ws.page_margins.left = ws.page_margins.right = 0.4
+        ws.page_margins.top, ws.page_margins.bottom, ws.page_margins.footer = 0.5, 0.75, 0.3
+        ws.oddFooter.left.text, ws.oddFooter.right.text = f"{m['title']} · {m['period']}", "Page &P of &N"
+        ws.oddFooter.left.size = ws.oddFooter.right.size = 8
+
+    def put(ws, r, c, v, kind="t", bold=False, color=None, fill=None, wrap=False, header=False, size=10):
+        cell = ws.cell(row=r, column=c, value=None if v is None else v)
+        if kind in XL_FMT and isinstance(v, (int, float)):
+            cell.number_format = XL_FMT[kind]
+        cell.font = Font(bold=bold, color=color or "10171E", size=size)
+        if fill:
+            cell.fill = fill
+        numeric = kind != "t"
+        cell.alignment = Alignment(vertical="center", wrap_text=wrap or (kind == "t" and not header), horizontal="right" if numeric else "left")
+        cell.border = Border(bottom=thin)
+        return cell
+
+    def pager_for(page_px):
+        scale = min(1.0, 1046 / page_px)
+        return {"cap": 640 / scale, "y": 82, "n": 1}
+
+    def advance(ws, pg, r, h, keep=True):
+        """About to place something h pixels high at row r: if it does not fit on this printed page, start a new page before it."""
+        cap = pg["cap"] - (0 if pg["n"] == 1 else 82)            # the four title rows repeat on every page
+        if keep and pg["y"] > 82 and pg["y"] + h > cap:
+            ws.row_breaks.append(Break(id=r - 1))
+            pg["n"] += 1
+            pg["y"] = 0
+        pg["y"] += h
+
+    def row_px(row, kinds, width):
+        lines = 1
+        for c, (v, k) in enumerate(zip(row, kinds), 1):
+            if k == "t" and v is not None:
+                lines = max(lines, ceil(len(str(v)) / max(4, width.get(c, 10) * 1.05)))
+        return max(20, 17 * lines + 3)
+
+    def merged_note(ws, r, c1, c2, text, total_px, **kw):
+        ws.merge_cells(start_row=r, start_column=c1, end_row=r, end_column=c2)
+        cell = ws.cell(row=r, column=c1, value=text)
+        cell.font = Font(italic=kw.get("italic", False), color=kw.get("color", "10171E"), size=kw.get("size", 10))
+        cell.alignment = Alignment(wrap_text=True, vertical="center", horizontal="left")
+        cpl = max(20, int(total_px / (kw.get("size", 10) * 0.62)))
+        ws.row_dimensions[r].height = max(15, 13.5 * ceil(len(text) / cpl) + 2)
 
     for s in m["sections"]:
         ws = wb.create_sheet(_sheet_title(s["title"]))
         ws.sheet_view.showGridLines = False
-        width = {}
-
-        put = mk_put(ws, width)
-
+        width = {1: 30, 2: 12, 3: 11, 4: 15}
+        for k in s["kpis"]:
+            width[1] = max(width[1], min(XL_A_CAP, len(k["label"]) + 2))
+            if k["kind"] == "t":
+                width[2] = max(width[2], min(24, len(fmt(k["value"], "t")) + 2))
+        for t in s["tables"]:
+            if len(t["rows"]) <= XL_SPLIT:
+                widths_of(t["heads"], t["kinds"], t["rows"], width)
+        for c in range(1, XL_NCOL + 1):
+            width[c] = max(width.get(c, 0), XL_MIN)
+        page_px = sum(_px(width[c]) for c in range(1, XL_NCOL + 1))
+        # a chart block is as wide as the columns it covers, so charts line up with the tables underneath
+        left_cols, acc = 0, 0
+        while left_cols < XL_NCOL - 1 and acc < page_px / 2 - 20:
+            left_cols += 1
+            acc += _px(width[left_cols])
+        right_cols = XL_NCOL - left_cols
+        cw_left, cw_right = acc, page_px - acc
         ws["A1"] = m["title"]
         ws["A1"].font = Font(bold=True, size=16, color=NAVY)
         ws["A2"] = f"{m['subtitle']} · {s['title']} · {m['period']}"
@@ -67,33 +217,55 @@ def to_xlsx(m: dict) -> bytes:
         ws["A4"] = f"Generated {m['generated']} by {m['by']}"
         for a in ("A3", "A4"):
             ws[a].font = Font(size=9, color=MUTED)
+        pg = pager_for(page_px)
         r = 6
         for n in s["notes"]:
-            ws.cell(row=r, column=1, value=n).font = Font(italic=True, color=MUTED)
+            merged_note(ws, r, 1, XL_NCOL, n, page_px, italic=True, color=MUTED)
+            advance(ws, pg, r, ws.row_dimensions[r].height * 96 / 72, keep=False)
+            r += 1
+        if s["notes"]:
             r += 1
         if s["kpis"]:
-            for c, h in enumerate(["Metric", "Value", "Note"], 1):
-                put(r, c, h, bold=True, color="FFFFFF", fill=head_fill)
+            advance(ws, pg, r, 20 * (len(s["kpis"]) + 1) + 6)
+            for c, h in enumerate(["Metric", "Value", "Target", "Status", "Note"], 1):
+                hc = put(ws, r, c, h, bold=True, color="FFFFFF", fill=head_fill, header=True, kind="t" if c in (1, 4, 5) else "n")
+                if c == 4:
+                    hc.alignment = Alignment(vertical="center", horizontal="left", indent=1)
+            for c in range(6, 11):
+                ws.cell(row=r, column=c).fill = head_fill
+            ws.merge_cells(start_row=r, start_column=5, end_row=r, end_column=10)
             r += 1
+            note_px = sum(_px(width[c]) for c in range(5, 11))
             for k in s["kpis"]:
-                put(r, 1, k["label"])
-                put(r, 2, k["value"], k["kind"], bold=True)
-                put(r, 3, k["sub"])
+                put(ws, r, 1, k["label"])
+                put(ws, r, 2, k["value"], k["kind"], bold=True)
+                put(ws, r, 3, k.get("target"), k["kind"] if k.get("target") is not None and k["kind"][:1] == "p" else "n")
+                put(ws, r, 4, k.get("status"), bold=True, color=STATUS_COLOR.get(k.get("status", ""))).alignment = Alignment(vertical="center", horizontal="left", indent=1)
+                note = k.get("note") or k.get("sub") or ""
+                for c in range(5, 11):
+                    ws.cell(row=r, column=c).border = Border(bottom=thin)
+                merged_note(ws, r, 5, 10, note, note_px, color=MUTED, size=9)
+                ws.cell(row=r, column=5).border = Border(bottom=thin)
                 r += 1
             r += 1
-        # grafik: data sumber di kolom AD ke kanan; grafik tersusun 2 kolom di bawah KPI
-        gcol, grow, cr = 30, 6, r
+        # charts: the data goes on the "Chart data" sheet, the charts stand two per row in blocks as wide as the columns they cover
+        cr = r
         for idx, ch in enumerate(s["charts"]):
-            put(grow, gcol, ch["title"], bold=True)
-            hdr = grow + 1
-            put(hdr, gcol, "Category", bold=True, color="FFFFFF", fill=head_fill)
-            for j, se in enumerate(ch["series"]):
-                put(hdr, gcol + 1 + j, se["name"], bold=True, color="FFFFFF", fill=head_fill)
+            wd = data_sheet()
+            drow = state["drow"]
+            wd.cell(row=drow, column=1, value=f"{s['title']} · {ch['title']}").font = Font(bold=True, color=NAVY)
+            hdr = drow + 1
+            for c, h in enumerate(["Category"] + [se["name"] for se in ch["series"]], 1):
+                cell = wd.cell(row=hdr, column=c, value=h)
+                cell.font, cell.fill = Font(bold=True, color="FFFFFF", size=10), head_fill
             nlab, nser = len(ch["labels"]), len(ch["series"])
             for i, lab in enumerate(ch["labels"]):
-                put(hdr + 1 + i, gcol, lab)
+                wd.cell(row=hdr + 1 + i, column=1, value=lab)
                 for j, se in enumerate(ch["series"]):
-                    put(hdr + 1 + i, gcol + 1 + j, se["values"][i], "f1" if isinstance(se["values"][i], float) else "n")
+                    v = se["values"][i]
+                    cell = wd.cell(row=hdr + 1 + i, column=2 + j, value=v)
+                    cell.number_format = "#,##0.0" if isinstance(v, float) else "#,##0"
+            state["drow"] = hdr + nlab + 3
             kind = ch["kind"]
             if kind == "donut":
                 bc = DoughnutChart()
@@ -109,54 +281,97 @@ def to_xlsx(m: dict) -> bytes:
                     bc.grouping, bc.overlap = "stacked", 100
                 if kind == "hbar":
                     bc.x_axis.scaling.orientation = "maxMin"
-            bc.title, bc.height, bc.width = ch["title"], 7.4, 14.2
-            bc.add_data(Reference(ws, min_col=gcol + 1, max_col=gcol + nser, min_row=hdr, max_row=hdr + nlab), titles_from_data=True)
-            bc.set_categories(Reference(ws, min_col=gcol, min_row=hdr + 1, max_row=hdr + nlab))
-            if kind in ("area", "bar", "stack", "hbar"):
-                for j, se in enumerate(ch["series"]):
-                    if se.get("color") and j < len(bc.series):
-                        bc.series[j].graphicalProperties.solidFill = se["color"]
+            bc.title = titled(ch["title"])
+            bc.add_data(Reference(wd, min_col=2, max_col=1 + nser, min_row=hdr, max_row=hdr + nlab), titles_from_data=True)
+            bc.set_categories(Reference(wd, min_col=1, min_row=hdr + 1, max_row=hdr + nlab))
+            vals = [v for se in ch["series"] for v in se["values"] if isinstance(v, (int, float))]
+            axfmt = "#,##0.0" if any(abs(v - round(v)) > 1e-9 for v in vals) else "#,##0"
+            if kind == "donut":
+                dl = DataLabelList()
+                dl.showPercent, dl.showVal, dl.showCatName, dl.showSerName, dl.showLeaderLines = True, False, False, False, False
+                bc.dataLabels = dl
+                for i in range(nlab):
+                    pt = DataPoint(idx=i)
+                    pt.graphicalProperties.solidFill = color_of(ch["labels"][i], i)
+                    bc.series[0].dPt.append(pt)
+            else:
+                for j in range(min(nser, len(bc.series))):
+                    col = ch["series"][j].get("color") or (color_of(ch["series"][j]["name"], j) if nser > 1 else PAL[0])
+                    bc.series[j].graphicalProperties.solidFill = col
+                    bc.series[j].graphicalProperties.line.solidFill = col
+                bc.x_axis.delete = bc.y_axis.delete = False
+                bc.x_axis.txPr, bc.y_axis.txPr = small(800), small(800)
+                bc.y_axis.numFmt = NumFmt(formatCode=axfmt, sourceLinked=False)
             if nser == 1 and kind != "donut":
                 bc.legend = None
-            ws.add_chart(bc, f"{'A' if idx % 2 == 0 else 'G'}{cr + (idx // 2) * 16}")
-            grow = hdr + nlab + 3
+            elif bc.legend is not None:
+                bc.legend.position = "b"
+                bc.legend.txPr = small(800)
+            left = idx % 2 == 0
+            r0 = cr - 1 + (idx // 2) * 17
+            if left:
+                advance(ws, pg, r0 + 1, 17 * 20)
+            anchor = TwoCellAnchor(editAs="twoCell")
+            if left:
+                anchor._from, anchor.to = AnchorMarker(col=0, colOff=0, row=r0, rowOff=0), AnchorMarker(col=left_cols - 1, colOff=max(0, _px(width[left_cols]) - 8) * 9525, row=r0 + 16, rowOff=0)
+            else:
+                anchor._from, anchor.to = AnchorMarker(col=left_cols, colOff=8 * 9525, row=r0, rowOff=0), AnchorMarker(col=XL_NCOL - 1, colOff=max(0, _px(width[XL_NCOL]) - 2) * 9525, row=r0 + 16, rowOff=0)
+            bc.anchor = anchor
+            ws.add_chart(bc)
         if s["charts"]:
-            r = cr + ((len(s["charts"]) + 1) // 2) * 16 + 1
+            r = cr + ((len(s["charts"]) + 1) // 2) * 17 + 1
+            pg["y"] += 20
         for t in s["tables"]:
             if len(t["rows"]) > XL_SPLIT:
                 name = _sheet_name(wb, s["title"], t["title"])
-                w2, wd = wb.create_sheet(name), {}
+                w2, wd2 = wb.create_sheet(name), {}
                 w2.sheet_view.showGridLines = False
-                p2 = mk_put(w2, wd)
+                widths_of(t["heads"], t["kinds"], t["rows"], wd2)
                 w2["A1"] = t["title"]
                 w2["A1"].font = Font(bold=True, size=14, color=NAVY)
                 w2["A2"] = f"{m['subtitle']} · {s['title']} · {m['period']} · {len(t['rows'])} rows"
                 w2["A2"].font = Font(size=9, color=MUTED)
-                for c, h in enumerate(t["heads"], 1):
-                    p2(4, c, h, bold=True, color="FFFFFF", fill=head_fill, wrap=True)
+                for c, (h, k) in enumerate(zip(t["heads"], t["kinds"]), 1):
+                    put(w2, 4, c, h, kind=k, bold=True, color="FFFFFF", fill=head_fill, wrap=True, header=True)
                 for i, row in enumerate(t["rows"], 5):
                     for c, v in enumerate(row, 1):
-                        p2(i, c, v, t["kinds"][c - 1])
+                        put(w2, i, c, v, t["kinds"][c - 1])
                 w2.freeze_panes = "A5"
-                w2.auto_filter.ref = f"A4:{get_column_letter(len(t['heads']))}{4 + len(t['rows'])}"
-                for c, w in wd.items():
-                    w2.column_dimensions[get_column_letter(c)].width = max(w, 10)
-                ws.cell(row=r, column=1, value=f"{t['title']}: {len(t['rows'])} rows, see the sheet \"{name}\"").font = Font(bold=True, size=11, color=BLUE)
+                w2.auto_filter.ref = f"A4:{CL(len(t['heads']))}{4 + len(t['rows'])}"
+                for c, w in wd2.items():
+                    w2.column_dimensions[CL(c)].width = max(w, 10)
+                setup_print(w2, len(t["heads"]), 4 + len(t["rows"]), "4:4")
+                ws.cell(row=r, column=1, value=f"{t['title']} ({len(t['rows'])} rows): sheet \"{name}\"").font = Font(bold=True, size=11, color=BLUE)
                 r += 2
                 continue
+            hh = 36 if max((len(str(h)) / max(4, width.get(c, 10)) for c, h in enumerate(t["heads"], 1)), default=0) > 1 else 22
+            first = sum(row_px(row, t["kinds"], width) for row in t["rows"][:3])
+            advance(ws, pg, r, 24 + hh + first)
             ws.cell(row=r, column=1, value=t["title"]).font = Font(bold=True, size=12, color=BLUE)
             r += 1
-            for c, h in enumerate(t["heads"], 1):
-                put(r, c, h, bold=True, color="FFFFFF", fill=head_fill, wrap=True)
+            for c, (h, k) in enumerate(zip(t["heads"], t["kinds"]), 1):
+                put(ws, r, c, h, kind=k, bold=True, color="FFFFFF", fill=head_fill, wrap=True, header=True)
             r += 1
-            for row in t["rows"]:
+            for i, row in enumerate(t["rows"]):
+                if i >= 3:
+                    advance(ws, pg, r, row_px(row, t["kinds"], width))
                 for c, v in enumerate(row, 1):
-                    put(r, c, v, t["kinds"][c - 1])
+                    put(ws, r, c, v, t["kinds"][c - 1])
                 r += 1
             r += 1
-        for c, w in width.items():
-            ws.column_dimensions[get_column_letter(c)].width = w if c < 12 else max(w, 10)
-        ws.column_dimensions["A"].width = max(ws.column_dimensions["A"].width or 0, 34)
+            pg["y"] += 20
+        for c in range(1, XL_NCOL + 1):
+            ws.column_dimensions[CL(c)].width = width[c]
+        ws.freeze_panes = "A5"
+        setup_print(ws, XL_NCOL, r)
+    if state["data"] is not None:
+        wd = state["data"]
+        wd.column_dimensions["A"].width = 40
+        for c in range(2, 12):
+            wd.column_dimensions[CL(c)].width = 16
+        wb.move_sheet(wd, offset=len(wb.sheetnames) - 1 - wb.sheetnames.index(wd.title))
+        setup_print(wd, 8, max(state["drow"], 5), "1:1")
+        wd.sheet_properties.tabColor = "9AA7B8"
     out = BytesIO()
     wb.save(out)
     return out.getvalue()
@@ -283,12 +498,12 @@ def _pdf_chart(ch, w, h):
         p.slices.strokeColor = colors.white
         p.slices.strokeWidth = 1
         for i in range(len(data[0])):
-            p.slices[i].fillColor = hx(PAL[i % len(PAL)])
+            p.slices[i].fillColor = hx(color_of(labels[i], i))
         d.add(p)
         tot = sum(data[0]) or 1
         for i, lab in enumerate(labels[:10]):
             y = h - 34 - i * 13
-            d.add(Rect(size + 30, y - 1, 7, 7, fillColor=hx(PAL[i % len(PAL)]), strokeColor=None))
+            d.add(Rect(size + 30, y - 1, 7, 7, fillColor=hx(color_of(labels[i], i)), strokeColor=None))
             d.add(String(size + 42, y, f"{lab}: {fmt(data[0][i], 'n')} ({data[0][i] / tot * 100:.0f}%)", fontName="Helvetica", fontSize=7.5))
         return d
     if kind == "hbar":
@@ -330,15 +545,18 @@ def _pdf_chart(ch, w, h):
             b.categoryAxis.labels.angle = 50
             b.categoryAxis.labels.boxAnchor = "ne"
             b.categoryAxis.labels.dx, b.categoryAxis.labels.dy = -2, -2
+    for ax in (b.categoryAxis, b.valueAxis):
+        ax.labels.fontName = "Helvetica"
+        ax.labels.fillColor = hx("33445C")
     if kind != "line":
         for j in range(len(data)):
-            b.bars[j].fillColor = hx(series[j].get("color") or PAL[j % len(PAL)])
+            b.bars[j].fillColor = hx(series[j].get("color") or (color_of(series[j]["name"], j) if len(series) > 1 else PAL[0]))
             b.bars[j].strokeColor = None
     d.add(b)
     if len(series) > 1:
         lx = 40
         for i, se in enumerate(series):
-            d.add(Rect(lx, 3, 7, 7, fillColor=hx(PAL[i % len(PAL)]), strokeColor=None))
+            d.add(Rect(lx, 3, 7, 7, fillColor=hx(series[i].get("color") or color_of(se["name"], i)), strokeColor=None))
             d.add(String(lx + 9, 3, se["name"], fontName="Helvetica", fontSize=7))
             lx += 20 + len(se["name"]) * 4
     return d
@@ -373,12 +591,43 @@ def _pdf_cards(cards, P, W):
     return out
 
 
+def _pdf_widths(t, W, bulk=False):
+    """Column widths in points from the content: numbers get what they need, text columns share the rest and wrap; nothing is cut or overflows."""
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+    fs, pad = (6.5 if bulk else 7.5), 12
+    nat, low = [], []
+    for c, k in enumerate(t["kinds"]):
+        cells = [str(fmt(r[c], k)) if not (bulk and c == 3) else str(r[c] or "")[:110] for r in t["rows"] if c < len(r)]
+        head = str(t["heads"][c])
+        cw = max([stringWidth(x, "Helvetica", fs) for x in cells] + [0])
+        hw = max([stringWidth(w, "Helvetica-Bold", 7.5) for w in head.split()] + [0])
+        words = max([stringWidth(w, "Helvetica", fs) for x in cells for w in x.split()] + [0])
+        if k == "t":
+            nat.append(min(max(cw, stringWidth(head, "Helvetica-Bold", 7.5)) + pad, W * .5))
+            low.append(min(max(words, hw), W * .25) + pad)
+        else:
+            nat.append(max(cw, hw) + pad)
+            low.append(nat[-1])
+    tot = sum(nat)
+    texts = [i for i, k in enumerate(t["kinds"]) if k == "t"] or list(range(len(nat)))
+    if tot <= W:
+        goal = min(W, max(tot * 1.35, 330))                      # a table of a few short columns stays compact; the extra width is shared by all columns
+        return [w * goal / tot for w in nat]
+    room = sum(nat[i] - low[i] for i in texts)
+    cut = tot - W
+    if room >= cut:
+        return [w - cut * ((w - low[i]) / room if i in texts else 0) for i, w in enumerate(nat)]
+    return [low[i] * W / sum(low) if True else w for i, w in enumerate(nat)]
+
+
 def to_pdf(m: dict) -> bytes:
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4, landscape
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import mm
+    from reportlab.pdfgen import canvas as rl_canvas
     from reportlab.platypus import Image, KeepTogether, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+    m = _limited(m, "pdf")
     W = landscape(A4)[0] - 24 * mm
     hx = lambda c: colors.HexColor("#" + c)
     st = {"h1": ParagraphStyle("h1", fontName="Helvetica-Bold", fontSize=20, leading=24, textColor=hx(NAVY)),
@@ -389,7 +638,11 @@ def to_pdf(m: dict) -> bytes:
           "val": ParagraphStyle("val", fontName="Helvetica-Bold", fontSize=17, leading=20, textColor=hx(NAVY)),
           "c": ParagraphStyle("c", fontName="Helvetica", fontSize=7.5, leading=9),
           "cb": ParagraphStyle("cb", fontName="Helvetica", fontSize=6.5, leading=7.6),
+          "cr": ParagraphStyle("cr", fontName="Helvetica", fontSize=7.5, leading=9, alignment=2),
+          "cbr": ParagraphStyle("cbr", fontName="Helvetica", fontSize=6.5, leading=7.6, alignment=2),
           "ch": ParagraphStyle("ch", fontName="Helvetica-Bold", fontSize=7.5, leading=9, textColor=colors.white),
+          "chr": ParagraphStyle("chr", fontName="Helvetica-Bold", fontSize=7.5, leading=9, textColor=colors.white, alignment=2),
+          "valsm": ParagraphStyle("valsm", fontName="Helvetica-Bold", fontSize=11, leading=14, textColor=hx(NAVY)),
           "ct": ParagraphStyle("ct", fontName="Helvetica-Bold", fontSize=9.5, leading=12, textColor=hx(NAVY)),
           "cs": ParagraphStyle("cs", fontName="Helvetica", fontSize=9, leading=11, textColor=hx(MUTED)),
           "badge": ParagraphStyle("badge", fontName="Helvetica-Bold", fontSize=8.5, leading=11, textColor=colors.white, alignment=1),
@@ -398,7 +651,9 @@ def to_pdf(m: dict) -> bytes:
           "d": ParagraphStyle("d", fontName="Helvetica", fontSize=8, leading=10),
           "h4": ParagraphStyle("h4", fontName="Helvetica-Bold", fontSize=8.5, leading=11, textColor=hx(BLUE), keepWithNext=1),
           "note": ParagraphStyle("note", fontName="Helvetica-Oblique", fontSize=9, leading=12, textColor=hx(MUTED))}
-    P = lambda t, s: Paragraph(escape(str(t)), st[s])
+    GLYPH = {"\u2212": "-", "\u2265": ">=", "\u2264": "<=", "\u2192": "->", "\u2713": "", "\u25b2": "+", "\u25bc": "-"}      # characters the built-in PDF font does not have
+    clean = lambda s: "".join(GLYPH.get(ch, ch) for ch in str(s))
+    P = lambda t, s: Paragraph(escape(clean(t)), st[s])
     head = [P(m["title"], "h1"), Spacer(1, 3), P(f"{m['subtitle']} · {m['period']}", "h2"), P(" · ".join(m["filters"]), "sub"), P(f"Generated {m['generated']} by {m['by']}", "sub")]
     logo = Path(__file__).resolve().parent.parent / "assets" / "logo.png"
     if logo.exists():
@@ -413,9 +668,26 @@ def to_pdf(m: dict) -> bytes:
         flow.append(P(s["title"], "h2"))
         for n in s["notes"]:
             flow.append(P(n, "note"))
+        if s["notes"]:
+            flow.append(Spacer(1, 5))
+
+        def kcell(k):
+            col = STATUS_COLOR.get(k.get("status", ""))
+            text = fmt(k["value"], k["kind"])
+            vs = st["valsm"] if k["kind"] == "t" and len(text) > 14 else st["val"]
+            if col:
+                vs = ParagraphStyle("v" + col, parent=vs, textColor=hx(col))
+            out = [P(k["label"], "lab"), Paragraph(escape(clean(text)), vs)]
+            for ln in k.get("lines") or ([k["sub"]] if k.get("sub") else []):
+                if k.get("status") and ln.startswith(k["status"]):
+                    head, _, tail = ln.partition(" · ")
+                    out.append(Paragraph(f'<font color="#{col}"><b>{escape(head)}</b></font>' + (f" · {escape(tail)}" if tail else ""), st["lab"]))
+                else:
+                    out.append(P(ln, "lab"))
+            return out
         for i in range(0, len(s["kpis"]), 4):
             row = s["kpis"][i:i + 4]
-            cells = [[P(k["label"], "lab"), P(fmt(k["value"], k["kind"]), "val"), P(k["sub"], "lab")] for k in row] + [""] * (4 - len(row))
+            cells = [kcell(k) for k in row] + [""] * (4 - len(row))
             t = Table([cells], colWidths=[W / 4] * 4)
             t.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), .5, hx(LINE)), ("INNERGRID", (0, 0), (-1, -1), .5, hx(LINE)), ("VALIGN", (0, 0), (-1, -1), "TOP"),
                                    ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F6F8FA")), ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]))
@@ -449,11 +721,10 @@ def to_pdf(m: dict) -> bytes:
                 continue
             ttl = P(t["title"], "h3")
             bulk = bool(t.get("bulk"))
-            data = [[P(h, "ch") for h in t["heads"]]] + [[P((fmt(v, t["kinds"][c]) if not bulk or c != 3 or t.get("nocut") else str(v or "")[:110]), "cb" if bulk else "c") for c, v in enumerate(row)] for row in t["rows"]]
-            wts = t.get("widths") or [3.4 if k == "t" else 1.2 for k in t["kinds"]]
-            if not t.get("widths"):
-                wts[0] = max(wts[0], 2.6)
-            tb = Table(data, colWidths=[W * w / sum(wts) for w in wts], repeatRows=1)
+            num = lambda c: t["kinds"][c] != "t"
+            data = [[P(h, "chr" if num(c) else "ch") for c, h in enumerate(t["heads"])]] + [[P((fmt(v, t["kinds"][c]) if not bulk or c != 3 or t.get("nocut") else str(v or "")[:110]), ("cbr" if bulk else "cr") if num(c) else ("cb" if bulk else "c")) for c, v in enumerate(row)] for row in t["rows"]]
+            wts = t.get("widths")
+            tb = Table(data, colWidths=[W * w / sum(wts) for w in wts] if wts else _pdf_widths(t, W, bulk), repeatRows=1, hAlign="LEFT")
             tb.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), hx(NAVY)), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F6F8FA")]),
                                     ("LINEBELOW", (0, 0), (-1, -1), .25, hx(LINE)), ("TOPPADDING", (0, 0), (-1, -1), 1.2 if bulk else 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 1.2 if bulk else 3)]))
             flow.append(KeepTogether([ttl, tb]) if len(t["rows"]) <= 14 else [ttl, tb][0])
@@ -462,15 +733,28 @@ def to_pdf(m: dict) -> bytes:
         if s.get("cards"):
             flow += [PageBreak(), P(s["title"] + ": every alert in detail", "h2")] + _pdf_cards(s["cards"], P, W)
 
-    def deco(canvas, doc):
-        canvas.saveState()
-        canvas.setFont("Helvetica", 7.5)
-        canvas.setFillColor(hx(MUTED))
-        canvas.drawString(12 * mm, 8 * mm, f"{m['title']} · {m['period']}")
-        canvas.drawRightString(landscape(A4)[0] - 12 * mm, 8 * mm, f"Page {doc.page}")
-        canvas.restoreState()
+    class Numbered(rl_canvas.Canvas):
+        """Draws the footer once the page count is known, so every page says "Page x of y"."""
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            self._pages = []
+
+        def showPage(self):
+            self._pages.append(dict(self.__dict__))
+            self._startPage()
+
+        def save(self):
+            total = len(self._pages)
+            for page in self._pages:
+                self.__dict__.update(page)
+                self.setFont("Helvetica", 7.5)
+                self.setFillColor(hx(MUTED))
+                self.drawString(12 * mm, 8 * mm, clean(f"{m['title']} · {m['period']}"))
+                self.drawRightString(landscape(A4)[0] - 12 * mm, 8 * mm, f"Page {self._pageNumber} of {total}")
+                super().showPage()
+            super().save()
     out = BytesIO()
-    SimpleDocTemplate(out, pagesize=landscape(A4), leftMargin=12 * mm, rightMargin=12 * mm, topMargin=12 * mm, bottomMargin=14 * mm, title=m["title"], author=m["by"]).build(flow, onFirstPage=deco, onLaterPages=deco)
+    SimpleDocTemplate(out, pagesize=landscape(A4), leftMargin=12 * mm, rightMargin=12 * mm, topMargin=12 * mm, bottomMargin=14 * mm, title=m["title"], author=m["by"]).build(flow, canvasmaker=Numbered)
     return out.getvalue()
 
 
