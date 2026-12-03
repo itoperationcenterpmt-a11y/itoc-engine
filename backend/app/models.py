@@ -546,6 +546,7 @@ class ZbxEvent(Base):
     name: Mapped[str | None] = mapped_column(String(255))
     start_at: Mapped[datetime] = mapped_column(DateTime, index=True)
     end_at: Mapped[datetime | None] = mapped_column(DateTime)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime)       # last sync at which the event was still open in Zabbix (or its device was still down): where an event that vanished from Zabbix is closed
 
 
 class ZbxStat(Base):
