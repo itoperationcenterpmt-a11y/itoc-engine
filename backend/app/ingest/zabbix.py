@@ -115,23 +115,26 @@ def fetch_events(cl, url, token, gids, pats, since_ts, open_ids):
     return evs, rclock
 
 
-def reconcile_open_events(db: Session, now: datetime, open_ids, evs: list, rclock: dict, rows: list, tz: int = 7) -> dict:
+def reconcile_open_events(db: Session, now: datetime, open_ids, evs: list, rclock: dict, rows: list, tz: int = 7, active_ids=None) -> dict:
     """Close events that are still open in zbx_event although Zabbix no longer reports them open. Nothing is ever deleted.
     1. Zabbix reports the event closed: close it with Zabbix's recovery time, even when its device left the host groups (the upsert skips those).
-    2. The event vanished from Zabbix (trigger or template deleted, host removed): while its device is still down the outage is assumed to go on under another trigger,
-       so the event stays open and counts as seen now; otherwise it is closed at the last time it was seen open, or at its start (no downtime) when that is unknown."""
+    2. The event is no longer an active problem in Zabbix (trigger or template deleted, host removed). event.get still returns such events as "open", so the list of active
+       problems (problem.get, `active_ids`) decides. While the device is still down the outage is assumed to go on under another trigger: the event stays open and counts
+       as seen now; otherwise it is closed at the last time it was seen active, or at its start (no downtime) when that is unknown."""
     open_ids = list(open_ids or [])
     if not open_ids:
         return {"closed": 0, "vanished_closed": 0, "kept": 0, "skipped": False}
     loc = lambda ts: datetime.utcfromtimestamp(int(ts)) + timedelta(hours=tz)
-    op_set, returned = set(open_ids), {e["eventid"] for e in evs}
+    op_set = set(open_ids)
+    returned = set(active_ids) if active_ids is not None else {e["eventid"] for e in evs}     # without the active list (old behaviour) "returned by event.get" counts as alive
     status = {r["hostid"]: r["status"] for r in rows}
     closed = 0
     for e in evs:                                                   # 1) closed in Zabbix
         rc = rclock.get(e.get("r_eventid"))
         if rc and e["eventid"] in op_set:
             closed += db.query(ZbxEvent).filter(ZbxEvent.eventid == e["eventid"], ZbxEvent.end_at.is_(None)).update({"end_at": loc(rc)}, synchronize_session=False)
-    vanished = [i for i in open_ids if i not in returned]
+    closed_now = {e["eventid"] for e in evs if rclock.get(e.get("r_eventid"))}
+    vanished = [i for i in open_ids if i not in returned and i not in closed_now]
     if len(open_ids) > 20 and len(vanished) > len(open_ids) / 2:   # most events missing at once looks like a broken API answer, not a clean-up: leave everything as it is
         return {"closed": closed, "vanished_closed": 0, "kept": 0, "skipped": True}
     vclosed = kept = 0
@@ -146,7 +149,7 @@ def reconcile_open_events(db: Session, now: datetime, open_ids, evs: list, rcloc
     return {"closed": closed, "vanished_closed": vclosed, "kept": kept, "skipped": False}
 
 
-def save_history(db: Session, cfg: Config, src: DataSource, rows: list, evs: list, rclock: dict, open_ids: list | None = None) -> int:
+def save_history(db: Session, cfg: Config, src: DataSource, rows: list, evs: list, rclock: dict, open_ids: list | None = None, active_ids=None) -> int:
     tz, now = cfg.p("tz_offset_hours", 7), cfg.now()
     loc = lambda ts: datetime.utcfromtimestamp(int(ts)) + timedelta(hours=tz)
     info = {r["hostid"]: r for r in rows}
@@ -158,13 +161,14 @@ def save_history(db: Session, cfg: Config, src: DataSource, rows: list, evs: lis
         r = info[hid]
         rc = rclock.get(e.get("r_eventid"))
         out.append({"eventid": e["eventid"], "hostid": hid, "host_name": r["name"], "kind": r["kind"], "code": r["code"], "dev_code": r["dev_code"], "name": e["name"][:255],
-                    "start_at": loc(e["clock"]), "end_at": loc(rc) if rc else None, "last_seen_at": None if rc else now})
+                    "start_at": loc(e["clock"]), "end_at": loc(rc) if rc else None,
+                    "last_seen_at": now if (not rc and (active_ids is None or e["eventid"] in active_ids)) else None})
     for part in _chunks(out, 1000):
         ins = insert(ZbxEvent).values(part)
         db.execute(ins.on_conflict_do_update(index_elements=["eventid"], set_={"end_at": ins.excluded.end_at, "name": ins.excluded.name, "host_name": ins.excluded.host_name,
                                                                               "kind": ins.excluded.kind, "code": ins.excluded.code, "dev_code": ins.excluded.dev_code,
                                                                               "last_seen_at": func.coalesce(ins.excluded.last_seen_at, ZbxEvent.last_seen_at)}))
-    reconcile_open_events(db, now, open_ids, evs, rclock, rows, tz)
+    reconcile_open_events(db, now, open_ids, evs, rclock, rows, tz, active_ids)
     hour, cnt = now.replace(minute=0, second=0, microsecond=0), {}
     for r in rows:
         c = cnt.setdefault(r["kind"] or "-", {"total": 0, "up": 0, "down": 0, "degraded": 0, "maintenance": 0})
@@ -259,5 +263,5 @@ def sync_api(db: Session, cfg: Config, src: DataSource) -> tuple[int, str]:
         have = {e["eventid"] for e in evs}
         evs = evs + [{"eventid": p["eventid"], "clock": p["clock"], "name": p["name"], "r_eventid": None, "hosts": [{"hostid": h} for h in trig_host.get(p["objectid"], ())]}
                      for p in probs if p["eventid"] not in have and str(p.get("suppressed")) == "0" and (not pats or any(x in p["name"].lower() for x in pats))]
-    n_ev = save_history(db, cfg, src, rows, evs, rclock, open_ids) if evs is not None else None
+    n_ev = save_history(db, cfg, src, rows, evs, rclock, open_ids, {p["eventid"] for p in probs}) if evs is not None else None
     return len(rows), f"{len(rows)} devices from {len(gids)} groups, {down} down" + (f", {n_ev} history events" if n_ev is not None else ", history could not be fetched")
