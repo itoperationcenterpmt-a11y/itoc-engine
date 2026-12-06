@@ -30,3 +30,19 @@ def session_scope():
         raise
     finally:
         db.close()
+
+
+@contextmanager
+def advisory_lock(name: str):
+    """A PostgreSQL advisory lock held on its own connection for the whole block (yields False when another process holds it).
+    Unlike pg_try_advisory_xact_lock it is not released by a commit or rollback in the middle of the work."""
+    from sqlalchemy import text
+    with engine.connect() as c:
+        got = c.execute(text("select pg_try_advisory_lock(hashtext(:k))"), {"k": name}).scalar()
+        c.commit()
+        try:
+            yield bool(got)
+        finally:
+            if got:
+                c.execute(text("select pg_advisory_unlock(hashtext(:k))"), {"k": name})
+                c.commit()

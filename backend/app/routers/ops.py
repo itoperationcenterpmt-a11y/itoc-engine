@@ -194,9 +194,8 @@ def sla_risk(site: str = "", db: Session = Depends(get_db), user: User = Depends
     site_lock = effective_site(user, db) or site
     closed = set(cfg.p("sd.closed_statuses") or ["Closed", "Resolved"])
     onhold = {x.lower() for x in (cfg.p("sd.onhold_statuses") or ["Onhold", "On Hold"])}
-    sla_map = {str(k).lower(): float(v) for k, v in (cfg.sla or {}).items() if v}
-    default_h = sla_map.get("normal") or sla_map.get("medium") or 24.0
     now = cfg.now()
+    no_target = 0
 
     q = select(Ticket).where(Ticket.status.notin_(list(closed)), Ticket.resolved_at.is_(None))
     if site_lock:
@@ -206,8 +205,11 @@ def sla_risk(site: str = "", db: Session = Depends(get_db), user: User = Depends
     for t in db.scalars(q):
         if (t.status or "").lower() in onhold:
             continue
-        sla_h = SLA.target_of(cfg, t.sla_name, t.priority)[1] or sla_map.get(str(t.priority or "").lower()) or default_h
-        due = SLA.due_at(cfg, t.technician, t.created_at, sla_h, t.onhold_h)
+        sla_h = SLA.target_of(cfg, t.sla_name, t.priority)[1]  # the same rule as Ticketing: a ticket without a target is not rated, so it never shows as breached
+        if sla_h is None:
+            no_target += 1
+            continue
+        due = SLA.due_at(cfg, t.technician, t.created_at, sla_h, t.onhold_h, now)
         rem_min = int((due - now).total_seconds() // 60)
         tone = "crit" if rem_min <= 0 else ("warn" if rem_min <= 120 else "good")
         rows.append({
@@ -219,7 +221,7 @@ def sla_risk(site: str = "", db: Session = Depends(get_db), user: User = Depends
     rows.sort(key=lambda x: x["rem_min"])
     breached = sum(1 for r in rows if r["rem_min"] <= 0)
     imminent = sum(1 for r in rows if 0 < r["rem_min"] <= 120)
-    return {"total": len(rows), "breached": breached, "imminent": imminent, "rows": rows[:40]}
+    return {"total": len(rows), "breached": breached, "imminent": imminent, "no_target": no_target, "rows": rows[:40]}
 
 
 # ==================== 4. MAJOR INCIDENT WAR ROOM ====================
@@ -368,6 +370,11 @@ def incident_add_update(iid: int, body: UpdateIn, db: Session = Depends(get_db),
 
 
 # ==================== 5. SCHEDULED AUTOMATED REPORTS ====================
+SCHED_FREQ = ("shift", "daily", "weekly", "monthly")
+ATTACH = ("pdf", "xlsx")
+GRACE_H = {"shift": 2, "daily": 6, "weekly": 6, "monthly": 6}   # a run missed by a restart is caught up within this many hours, never days later
+
+
 class SchedIn(BaseModel):
     name: str
     enabled: bool = True
@@ -380,6 +387,8 @@ class SchedIn(BaseModel):
     site: str | None = None
     channel: str = "webhook"
     recipients: str | None = None
+    audience: str = "ops"
+    attach: list[str] = []
 
     @field_validator("run_time")
     @classmethod
@@ -390,76 +399,185 @@ class SchedIn(BaseModel):
         except ValueError:
             raise ValueError("Run time must be HH:MM, for example 08:00")
 
+    @field_validator("frequency")
+    @classmethod
+    def _freq(cls, v: str) -> str:
+        if v not in SCHED_FREQ:
+            raise ValueError("Frequency must be shift, daily, weekly or monthly")
+        return v
 
-def _run_schedule_obj(db: Session, s: ReportSchedule) -> str:
+    @field_validator("audience")
+    @classmethod
+    def _aud(cls, v: str) -> str:
+        return v if v in ("ops", "mgmt") else "ops"
+
+    @field_validator("attach")
+    @classmethod
+    def _att(cls, v: list[str]) -> list[str]:
+        return [x for x in dict.fromkeys(v or []) if x in ATTACH]
+
+
+def _at(d, hhmm: str) -> datetime:
+    h, m = (int(x) for x in (hhmm or "08:00").split(":"))
+    return datetime(d.year, d.month, d.day, h, m)
+
+
+def _month_day(y: int, mo: int, dom: int):
+    from calendar import monthrange
+    from datetime import date as _d
+    return _d(y, mo, max(1, min(dom, monthrange(y, mo)[1])))      # day 31 runs on the last day of a short month
+
+
+def occurrence(cfg, s, now: datetime) -> dict:
+    """The latest scheduled moment at or before now, the period it reports on, and a key so one period is sent once.
+    shift: at each shift change, about the shift that just ended. daily: the last complete duty day. weekly: the 7 duty days before.
+    monthly: the previous calendar month."""
+    from datetime import date as _d
+    clk = cfg.clock
+    if s.frequency == "shift":
+        starts = sorted(datetime(d.year, d.month, d.day, x["start"]) for d in (now.date() - timedelta(days=1), now.date()) for x in clk.shifts)
+        occ = max(t for t in starts if t <= now)
+        t = occ - timedelta(minutes=1)
+        no, day = clk.shift_of(t.hour), clk.duty_date(t)
+        return {"at": occ, "key": f"shift:{day}:{no}", "scope": f"s{no}", "day": day, "d_from": day, "d_to": day, "shift": no}
+    if s.frequency == "weekly":
+        dow = s.day_of_week if s.day_of_week is not None else 0
+        d = now.date() - timedelta(days=(now.weekday() - dow) % 7)
+        occ = _at(d, s.run_time)
+        if occ > now:
+            occ -= timedelta(days=7)
+        last = clk.duty_date(occ) - timedelta(days=1)
+        first = last - timedelta(days=6)
+        return {"at": occ, "key": f"weekly:{occ.date()}", "scope": f"range:{first:%Y%m%d}:{last:%Y%m%d}", "day": None, "d_from": first, "d_to": last, "shift": 0}
+    if s.frequency == "monthly":
+        dom = s.day_of_month or 1
+        occ = _at(_month_day(now.year, now.month, dom), s.run_time)
+        if occ > now:
+            py, pm = (now.year, now.month - 1) if now.month > 1 else (now.year - 1, 12)
+            occ = _at(_month_day(py, pm, dom), s.run_time)
+        ly, lm = (occ.year, occ.month - 1) if occ.month > 1 else (occ.year - 1, 12)
+        first, last = _d(ly, lm, 1), _d(occ.year, occ.month, 1) - timedelta(days=1)
+        return {"at": occ, "key": f"monthly:{first:%Y-%m}", "scope": "month", "day": first, "d_from": first, "d_to": last, "shift": 0}
+    occ = _at(now.date(), s.run_time)
+    if occ > now:
+        occ -= timedelta(days=1)
+    day = clk.duty_date(occ) - timedelta(days=1)
+    return {"at": occ, "key": f"daily:{occ.date()}", "scope": "duty", "day": day, "d_from": day, "d_to": day, "shift": 0}
+
+
+def is_due(cfg, s, now: datetime) -> dict | None:
+    o = occurrence(cfg, s, now)
+    if s.last_period == o["key"] or now - o["at"] > timedelta(hours=GRACE_H.get(s.frequency, 6)):
+        return None
+    return o
+
+
+def _share_links(db: Session, cfg, owner: User, spec: dict, kinds: list[str]) -> list[str]:
+    """Links (72 hours, no sign-in) to the attachments, for chat channels that cannot carry files. Needs ui.public_url."""
+    import secrets
+    from ..models import ShareLink
+    from .share import MAX_HOURS, _hash
+    base = (cfg.p("ui.public_url", "") or "").strip().rstrip("/")
+    if not base or not kinds:
+        return []
+    out = []
+    for k in kinds:
+        token = secrets.token_urlsafe(32)
+        db.add(ShareLink(token_hash=_hash(token), created_by=owner.username, spec={**spec, "fmt": k}, created_at=cfg.now(), expires_at=cfg.now() + timedelta(hours=MAX_HOURS)))
+        out.append(f"{k.upper()}: {base}/api/share/{token}")
+    return out + [f"(berlaku {MAX_HOURS} jam)"]
+
+
+def _run_schedule_obj(db: Session, s: ReportSchedule, occ: dict | None = None) -> str:
+    from .. import shift_report as SR
+    from ..models import ReportRun
     cfg = load_config(db)
     now = cfg.now()
-    today = now.date()
-    d_from = today - timedelta(days=7 if s.frequency == "weekly" else (30 if s.frequency == "monthly" else 1))
-    subject = f"[TERA Scheduled] {s.name} ({today.strftime('%d %b %Y')})"
-    body_text = ""
-    attachments = []
-
-    if s.report_kind == "shift_summary" or s.fmt == "text":
-        kind = "eos" if s.site else {"noc": "noc", "cyber": "soc"}.get(s.report_kind, "full")   # "full" always covers all locations; one location uses the branch view
-        scope = "24h" if s.frequency in ("daily", "shift") else ("7d" if s.frequency == "weekly" else "30d")
-        body_text = shift_summary(db, cfg, scope=scope, kind=kind, site=s.site or "") or "No summary generated."
+    o = occ or occurrence(cfg, s, now)
+    subject = f"[TERA Scheduled] {s.name} ({o['d_from']:%d %b %Y}" + (f" – {o['d_to']:%d %b %Y}" if o["d_to"] != o["d_from"] else "") + ")"
+    owner = db.query(User).join(Role, User.role_key == Role.key).filter(Role.is_admin.is_(True), User.active.is_(True)).first()
+    if not owner:
+        raise RuntimeError("No active Super Admin account found for scheduled report generation")
+    attach = list(s.attach or [])
+    if s.fmt in ATTACH and s.fmt not in attach:                 # older schedules chose one file in fmt
+        attach.append(s.fmt)
+    files, links = [], []
+    if s.report_kind == "shift_summary":
+        area = SR.area_for(db, s.site or "")
+        m = SR.build(db, cfg, o["scope"], o["day"], area, s.site or "", s.audience or "ops", by="TERA (terjadwal)")
+        for k in attach:
+            files.append((SR.file_name(m, k), EXP.to_pdf(m) if k == "pdf" else EXP.to_xlsx(m), EXP.MIME[k]))
+        if s.channel in ("webhook", "both"):
+            links = _share_links(db, cfg, owner, {"type": "shift", "scope": o["scope"], "day": o["day"].isoformat() if o["day"] else None, "area": area, "site": s.site or "",
+                                                  "audience": s.audience or "ops",
+                                                  "kind": "shift", "from": o["d_from"].isoformat(), "to": o["d_to"].isoformat()}, attach)
+        body_mail = SR.to_text(m, 0)
+        body_hook = SR.to_text(m, 3400, links)
     else:
-        admin_u = db.query(User).join(Role, User.role_key == Role.key).filter(Role.is_admin.is_(True), User.active.is_(True)).first()
-        if not admin_u:
-            raise RuntimeError("No active Super Admin account found for scheduled report generation")
-        f = SimpleNamespace(d_from=d_from, d_to=today, shift=0, site=s.site or "", prev=(d_from - (today - d_from) - timedelta(days=1), d_from - timedelta(days=1)), risp="", rgrp="", rtech="")
-        model = REP.build(db, cfg, admin_u, f, kind=s.report_kind, preset="standar")
-        body_text = f"{model['subtitle']}\nPeriod: {model['period']}\nGenerated automatically by TERA Dashboard."
-        if s.fmt == "pdf":
-            attachments.append((f"tera-{s.report_kind}-{today.isoformat()}.pdf", EXP.to_pdf(model), "application/pdf"))
-        elif s.fmt == "xlsx":
-            attachments.append((f"tera-{s.report_kind}-{today.isoformat()}.xlsx", EXP.to_xlsx(model), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+        f = SimpleNamespace(d_from=o["d_from"], d_to=o["d_to"], shift=o["shift"], site=s.site or "", prev=(o["d_from"] - (o["d_to"] - o["d_from"]) - timedelta(days=1), o["d_from"] - timedelta(days=1)),
+                            risp="", rgrp="", rtech="")
+        model = REP.build(db, cfg, owner, f, kind=s.report_kind, preset="standar")
+        for k in attach:
+            files.append((f"tera-{s.report_kind}-{o['d_from'].isoformat()}.{k}", EXP.to_pdf(model) if k == "pdf" else EXP.to_xlsx(model), EXP.MIME[k]))
+        if s.channel in ("webhook", "both"):
+            links = _share_links(db, cfg, owner, {"from": o["d_from"].isoformat(), "to": o["d_to"].isoformat(), "shift": o["shift"], "site": s.site or "", "kind": s.report_kind,
+                                                  "preset": "standar", "rgrp": "", "rtech": "", "risp": ""}, attach)
+        body_mail = f"{model['subtitle']}\nPeriod: {model['period']}\nGenerated automatically by TERA Dashboard."
+        body_hook = body_mail + ("\n\nLampiran:\n" + "\n".join(links) if links else "")
 
     sent = []
     has_hook = any("scheduled_report" in (w.events or []) for w in db.query(Webhook).filter_by(enabled=True))
     if s.channel == "webhook" and not has_hook:                 # never report "sent" when nothing can receive it
         raise RuntimeError("No active webhook is subscribed to 'Scheduled report' (Admin > Notifications > Webhooks)")
     if s.channel in ("webhook", "both") and has_hook:
-        notify.fire("scheduled_report", f"{subject}\n\n{body_text[:3500]}", {"schedule_id": s.id, "name": s.name})
+        notify.fire("scheduled_report", f"{subject}\n\n{body_hook}", {"schedule_id": s.id, "name": s.name, "period": o["key"]})
         sent.append("webhook")
     if s.channel in ("email", "both"):
         rcpts = [x.strip() for x in (s.recipients or "").split(",") if "@" in x]
         if not rcpts:
             raise RuntimeError("No valid email recipients configured")
-        mailer.send(db, rcpts, subject, body_text, attachments or None)
+        mailer.send(db, rcpts, subject, body_mail, files or None)
         sent.append(f"email({len(rcpts)})")
-    s.last_run_at = now
-    s.last_status = "Sent via " + " + ".join(sent)
+    s.last_run_at, s.last_period = now, o["key"]
+    s.last_status = ("Sent via " + " + ".join(sent) + (f" · {', '.join(attach)}" if attach else ""))[:210]
+    db.add(ReportRun(schedule_id=s.id, at=now, period=o["key"], ok=True, channels=" + ".join(sent), message=s.last_status))
     return s.last_status
 
 
 def run_due_schedules() -> None:
-    """Called every minute by worker scheduler; dispatches due schedules cleanly."""
-    with session_scope() as db:
-        cfg = load_config(db)
-        now = cfg.now()
-        hhmm = now.strftime("%H:%M")
-        shift_hours = {f"{int(x['start']):02d}:00" for x in (cfg.shifts or [])} or {"08:00", "15:00", "22:00"}
-        for s in db.scalars(select(ReportSchedule).where(ReportSchedule.enabled.is_(True))):
-            if s.last_run_at and (now - s.last_run_at).total_seconds() < 300:
-                continue
-            due = False
-            if s.frequency == "shift":
-                due = hhmm in shift_hours
-            elif s.frequency == "daily":
-                due = hhmm == (s.run_time or "08:00")
-            elif s.frequency == "weekly":
-                due = hhmm == (s.run_time or "08:00") and now.weekday() == (s.day_of_week if s.day_of_week is not None else 0)
-            elif s.frequency == "monthly":
-                due = hhmm == (s.run_time or "08:00") and now.day == (s.day_of_month if s.day_of_month is not None else 1)
-            if not due:
-                continue
-            try:
-                _run_schedule_obj(db, s)
-            except Exception as e:
-                s.last_run_at = now
-                s.last_status = ("Failed: " + str(e))[:210]
+    """Called every minute by the worker. A schedule runs once per period: a run missed by a restart is caught up (within GRACE_H),
+    and a lock keeps two schedulers (worker + API with ITOC_RUN_SCHEDULER) from sending it twice."""
+    from ..db import advisory_lock
+    from ..models import ReportRun
+    with advisory_lock("report_schedules") as got:
+        if not got:
+            return
+        with session_scope() as db:
+            cfg = load_config(db)
+            now = cfg.now()
+            for s in list(db.scalars(select(ReportSchedule).where(ReportSchedule.enabled.is_(True)))):
+                o = is_due(cfg, s, now)
+                if not o:
+                    continue
+                try:
+                    _run_schedule_obj(db, s, o)
+                    db.commit()
+                except Exception as e:
+                    db.rollback()
+                    s = db.get(ReportSchedule, s.id)
+                    s.last_run_at, s.last_period = now, o["key"]   # a failed period is not retried every minute; "Run now" sends it again
+                    s.last_status = ("Failed: " + str(e))[:210]
+                    db.add(ReportRun(schedule_id=s.id, at=now, period=o["key"], ok=False, channels="", message=str(e)[:500]))
+                    db.commit()
+
+
+def _skip_past(db: Session, s) -> None:
+    """A schedule created or changed after its run time does not send the period that is already past; it starts at the next one ("Run now" sends the current one)."""
+    cfg = load_config(db)
+    now = cfg.now()
+    o = occurrence(cfg, s, now)
+    if now - o["at"] > timedelta(minutes=5) and s.last_period != o["key"]:
+        s.last_period = o["key"]
 
 
 @sched_admin.get("")
@@ -468,8 +586,8 @@ def sched_list(db: Session = Depends(get_db)):
     return {"rows": [{
         "id": s.id, "name": s.name, "enabled": s.enabled, "frequency": s.frequency, "run_time": s.run_time,
         "day_of_week": s.day_of_week, "day_of_month": s.day_of_month, "report_kind": s.report_kind, "fmt": s.fmt,
-        "site": s.site or "", "channel": s.channel, "recipients": s.recipients or "",
-        "last_run_at": int(s.last_run_at.timestamp() * 1000) if s.last_run_at else None, "last_status": s.last_status or "",
+        "site": s.site or "", "channel": s.channel, "recipients": s.recipients or "", "audience": s.audience or "ops", "attach": s.attach or [],
+        "last_period": s.last_period or "", "last_run_at": int(s.last_run_at.timestamp() * 1000) if s.last_run_at else None, "last_status": s.last_status or "",
     } for s in rows]}
 
 
@@ -478,6 +596,7 @@ def sched_create(body: SchedIn, db: Session = Depends(get_db), user: User = Depe
     if not body.name.strip():
         raise HTTPException(422, "Schedule name is required")
     s = ReportSchedule(**body.model_dump())
+    _skip_past(db, s)
     db.add(s)
     audit(db, user.username, f"Created report schedule: {s.name}")
     db.commit()
@@ -491,6 +610,7 @@ def sched_update(sid: int, body: SchedIn, db: Session = Depends(get_db), user: U
         raise HTTPException(404, "Schedule not found")
     for k, v in body.model_dump().items():
         setattr(s, k, v)
+    _skip_past(db, s)
     audit(db, user.username, f"Updated report schedule: {s.name}")
     db.commit()
     return {"ok": True}
@@ -518,6 +638,10 @@ def sched_run_now(sid: int, db: Session = Depends(get_db), user: User = Depends(
         db.commit()
         return {"ok": True, "status": st}
     except Exception as e:
+        from ..models import ReportRun
+        db.rollback()                                        # drops half-made share links; a SQL error leaves the session usable
+        s = db.get(ReportSchedule, sid)
         s.last_status = ("Failed: " + str(e))[:210]
+        db.add(ReportRun(schedule_id=s.id, at=load_config(db).now(), period="manual", ok=False, channels="", message=str(e)[:500]))
         db.commit()
         raise HTTPException(400, str(e))

@@ -45,7 +45,19 @@ def _pv(user: User) -> str:
 
 def make_token(user: User) -> str:
     exp = datetime.now(timezone.utc) + timedelta(minutes=settings().jwt_minutes)
-    return jwt.encode({"sub": user.username, "role": user.role_key, "pv": _pv(user), "exp": exp}, settings().jwt_secret, algorithm="HS256")
+    return jwt.encode({"sub": user.username, "role": user.role_key, "pv": _pv(user), "tv": user.token_version or 0, "exp": exp}, settings().jwt_secret, algorithm="HS256")
+
+
+def token_user(db: Session, token: str):
+    """User of a valid, not revoked login token (signature, expiry, password fingerprint pv, token version tv); None otherwise."""
+    try:
+        data = jwt.decode(token, settings().jwt_secret, algorithms=["HS256"], options={"require": ["exp", "sub"]})
+    except jwt.PyJWTError:
+        return None
+    u = db.query(User).filter_by(username=data["sub"]).one_or_none()
+    if not u or not u.active or not secrets.compare_digest(str(data.get("pv", "")), _pv(u)) or int(data.get("tv", 0) or 0) != (u.token_version or 0):
+        return None                                               # token tanpa tv (sebelum versi ini) dianggap tv 0
+    return u
 
 
 def is_https(request: Request) -> bool:
@@ -62,9 +74,11 @@ _RATE_LOCK = threading.Lock()
 
 
 def rate_limit(name: str, n: int, secs: int):
-    """Dependensi pembatas laju per pengguna (atau alamat bila belum login), per proses. Dipakai untuk aksi sensitif."""
-    def dep(request: Request) -> None:
-        who = request.headers.get("X-API-Key", "")[:12] or request.cookies.get(COOKIE, "")[-16:] or (request.client.host if request.client else "?")
+    """Dependensi pembatas laju per pengguna (atau alamat bila belum login), per proses. Dipakai untuk aksi sensitif.
+    Kunci hanya dari identitas yang sudah terverifikasi (token bertanda tangan sah atau API key yang ada di database); selain itu alamat IP,
+    jadi header/cookie acak tidak bisa dipakai untuk mendapat jatah baru."""
+    def dep(request: Request, db: Session = Depends(get_db)) -> None:
+        who = _rate_who(request, db)
         key, now = f"{name}:{who}", time.time()
         with _RATE_LOCK:
             hits = [t for t in _RATE.get(key, []) if now - t < secs]
@@ -77,6 +91,23 @@ def rate_limit(name: str, n: int, secs: int):
                 for k in [k for k, v in _RATE.items() if not v or now - v[-1] > secs]:
                     _RATE.pop(k, None)
     return dep
+
+
+def _rate_who(request: Request, db: Session) -> str:
+    auth = request.headers.get("Authorization", "")
+    tok = auth[7:] if auth.startswith("Bearer ") else request.cookies.get(COOKIE, "")
+    if tok:
+        try:
+            return "u:" + str(jwt.decode(tok, settings().jwt_secret, algorithms=["HS256"], options={"require": ["exp", "sub"]})["sub"])
+        except jwt.PyJWTError:
+            pass
+    raw = request.headers.get("X-API-Key", "")
+    if raw:
+        from .models import ApiKey
+        k = db.query(ApiKey).filter_by(key_hash=hashlib.sha256(raw.encode()).hexdigest()).one_or_none()
+        if k and not k.revoked_at:
+            return f"k:{k.id}"
+    return "ip:" + (request.client.host if request.client else "?")
 
 
 class ApiUser:
@@ -107,6 +138,10 @@ def _api_key_user(request: Request, db: Session, raw: str):
     return ApiUser(k, role)
 
 
+# Selama must_change_pw aktif hanya endpoint ini yang boleh (layar login memanggil /api/config untuk membaca flag itu).
+PW_CHANGE_PATHS = {"/api/auth/password", "/api/auth/me", "/api/auth/logout", "/api/config"}
+
+
 def current_user(request: Request, db: Session = Depends(get_db)) -> User:
     raw = request.headers.get("X-API-Key", "")
     if raw:
@@ -119,12 +154,14 @@ def current_user(request: Request, db: Session = Depends(get_db)) -> User:
     if via_cookie and request.method not in SAFE_METHODS and request.headers.get("X-Requested-With") != "itoc":
         raise HTTPException(403, "Request rejected (security header missing)")      # perlindungan CSRF untuk sesi berbasis cookie
     try:
-        data = jwt.decode(token, settings().jwt_secret, algorithms=["HS256"], options={"require": ["exp", "sub"]})
+        jwt.decode(token, settings().jwt_secret, algorithms=["HS256"], options={"require": ["exp", "sub"]})
     except jwt.PyJWTError:
         raise HTTPException(401, "Session expired, please sign in again")
-    u = db.query(User).filter_by(username=data["sub"]).one_or_none()
-    if not u or not u.active or not secrets.compare_digest(str(data.get("pv", "")), _pv(u)):
+    u = token_user(db, token)
+    if not u:
         raise HTTPException(401, "Session is not valid, please sign in again")
+    if u.must_change_pw and request.url.path.rstrip("/") not in PW_CHANGE_PATHS:
+        raise HTTPException(403, "Change your password first before using the dashboard.")
     return u
 
 

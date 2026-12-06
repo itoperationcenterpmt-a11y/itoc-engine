@@ -5,6 +5,8 @@ import base64
 import hashlib
 import logging
 import secrets
+import ssl
+import time
 from urllib.parse import urlencode
 import httpx
 import jwt
@@ -40,7 +42,12 @@ DEFAULTS = {
     "username_claim": "preferred_username",
     "name_claim": "name",
     "verify_tls": True,
+    "jwks_url": "",                  # blank = jwks_uri from discovery
+    "email_verified_optional": False,  # True only for IdPs that never send email_verified (e.g. Microsoft Entra ID); missing claim = unverified otherwise
 }
+# id_token must be signed with a public-key algorithm from the provider's JWKS; HS* (shared secret) and "none" are not accepted.
+ID_TOKEN_ALGS = ["RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA"]
+_JWKS: dict = {}
 
 
 def _cfg(db: Session) -> dict:
@@ -49,12 +56,12 @@ def _cfg(db: Session) -> dict:
 
 
 def _discover(c: dict) -> dict:
-    """Resolve authorization/token/userinfo endpoints from issuer_url (.well-known/openid-configuration) or explicit URLs."""
-    auth_u, tok_u, info_u = (c.get("auth_url") or "").strip(), (c.get("token_url") or "").strip(), (c.get("userinfo_url") or "").strip()
-    if auth_u and tok_u:
-        return {"authorization_endpoint": auth_u, "token_endpoint": tok_u, "userinfo_endpoint": info_u}
+    """Resolve authorization/token/userinfo/jwks endpoints and the issuer from issuer_url (.well-known/openid-configuration); explicit URLs win."""
+    auth_u, tok_u, info_u, jwks_u = (c.get("auth_url") or "").strip(), (c.get("token_url") or "").strip(), (c.get("userinfo_url") or "").strip(), (c.get("jwks_url") or "").strip()
     iss = (c.get("issuer_url") or "").strip().rstrip("/")
     if not iss:
+        if auth_u and tok_u:
+            return {"authorization_endpoint": auth_u, "token_endpoint": tok_u, "userinfo_endpoint": info_u, "jwks_uri": jwks_u, "issuer": ""}
         raise HTTPException(400, "SSO Issuer URL or Authorization/Token URLs are not configured.")
     disc_url = iss if iss.endswith("/openid-configuration") else f"{iss}/.well-known/openid-configuration"
     try:
@@ -62,12 +69,40 @@ def _discover(c: dict) -> dict:
         r.raise_for_status()
         d = r.json()
     except Exception as e:
-        raise HTTPException(502, f"OIDC discovery failed: {e}")
+        raise HTTPException(502, f"OIDC discovery failed ({type(e).__name__})")
     return {
         "authorization_endpoint": auth_u or d.get("authorization_endpoint", ""),
         "token_endpoint": tok_u or d.get("token_endpoint", ""),
         "userinfo_endpoint": info_u or d.get("userinfo_endpoint", ""),
+        "jwks_uri": jwks_u or d.get("jwks_uri", ""),
+        "issuer": d.get("issuer") or iss.removesuffix("/.well-known/openid-configuration"),
     }
+
+
+def _verify_id_token(c: dict, ep: dict, id_token: str, nonce: str) -> dict:
+    """Verify the id_token: signature against the provider JWKS, iss, aud = client_id, exp/iat, and the nonce from our own login request."""
+    if not ep.get("jwks_uri") or not ep.get("issuer"):
+        raise ValueError("no jwks_uri/issuer (set the Issuer URL so discovery provides them)")
+    key = (ep["jwks_uri"], bool(c.get("verify_tls", True)))
+    if key not in _JWKS:                                          # one client per process; PyJWKClient re-reads the key set on an unknown kid
+        ctx = None
+        if not key[1]:
+            ctx = ssl.create_default_context()
+            ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+        _JWKS[key] = jwt.PyJWKClient(ep["jwks_uri"], cache_keys=True, lifespan=3600, timeout=8, ssl_context=ctx)
+    sk = _JWKS[key].get_signing_key_from_jwt(id_token)
+    cid = c["client_id"].strip()
+    claims = jwt.decode(id_token, sk.key, algorithms=ID_TOKEN_ALGS, audience=cid, issuer=ep["issuer"], leeway=60,
+                        options={"require": ["exp", "iat", "iss", "aud", "sub", "nonce"]})
+    if not nonce or not secrets.compare_digest(str(claims.get("nonce", "")), nonce):
+        raise ValueError("nonce mismatch")
+    if isinstance(claims.get("aud"), list) and len(claims["aud"]) > 1 and claims.get("azp") not in (None, cid):
+        raise ValueError("azp mismatch")
+    return claims
+
+
+def _allowed_domains(c: dict) -> list[str]:
+    return [d.strip().lower().lstrip("@") for d in str(c.get("allowed_domains") or "").split(",") if d.strip()]
 
 
 def _redirect_uri(request: Request, db: Session) -> str:
@@ -93,7 +128,9 @@ def sso_login(request: Request, db: Session = Depends(get_db)):
     ep = _discover(c)
     if not ep.get("authorization_endpoint"):
         raise HTTPException(502, "OIDC authorization_endpoint missing.")
-    state = secrets.token_urlsafe(24)
+    if not _allowed_domains(c):
+        return RedirectResponse("/?sso_err=no_allowed_domains", status_code=302)   # SSO without allowed domains is refused
+    state, nonce = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
     verifier = secrets.token_urlsafe(48)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     redirect_uri = _redirect_uri(request, db)
@@ -103,10 +140,11 @@ def sso_login(request: Request, db: Session = Depends(get_db)):
         "scope": (c.get("scopes") or "openid email profile").strip(),
         "redirect_uri": redirect_uri,
         "state": state,
+        "nonce": nonce,
         "code_challenge": challenge,
         "code_challenge_method": "S256",
     }
-    signed = jwt.encode({"s": state, "v": verifier, "r": redirect_uri}, settings().jwt_secret, algorithm="HS256")
+    signed = jwt.encode({"s": state, "v": verifier, "n": nonce, "r": redirect_uri, "typ": "sso_state", "exp": int(time.time()) + 600}, settings().jwt_secret, algorithm="HS256")
     resp = RedirectResponse(ep["authorization_endpoint"] + ("&" if "?" in ep["authorization_endpoint"] else "?") + urlencode(params), status_code=302)
     resp.set_cookie(SSO_COOKIE, signed, max_age=600, httponly=True, samesite="lax", secure=is_https(request), path="/")
     return resp
@@ -118,7 +156,9 @@ def sso_callback(request: Request, code: str = "", state: str = "", error: str =
         return RedirectResponse(f"/?sso_err={error[:80]}", status_code=302)
     raw_cookie = request.cookies.get(SSO_COOKIE, "")
     try:
-        st = jwt.decode(raw_cookie, settings().jwt_secret, algorithms=["HS256"])
+        st = jwt.decode(raw_cookie, settings().jwt_secret, algorithms=["HS256"], options={"require": ["exp"]})
+        if st.get("typ") != "sso_state":
+            raise ValueError("not an SSO state")
     except Exception:
         return RedirectResponse("/?sso_err=expired_state", status_code=302)
     if not code or not state or not secrets.compare_digest(state, str(st.get("s", ""))):
@@ -145,19 +185,21 @@ def sso_callback(request: Request, code: str = "", state: str = "", error: str =
         log.warning("SSO token exchange failed: %s", e)
         return RedirectResponse("/?sso_err=token_failed", status_code=302)
 
-    claims = {}
-    if tok.get("id_token"):
-        try:
-            claims = jwt.decode(tok["id_token"], options={"verify_signature": False})
-        except Exception:
-            claims = {}
+    if not tok.get("id_token"):
+        return RedirectResponse("/?sso_err=no_id_token", status_code=302)
+    try:
+        claims = _verify_id_token(c, ep, tok["id_token"], str(st.get("n", "")))
+    except Exception as e:
+        log.warning("SSO id_token rejected: %s", e)
+        return RedirectResponse("/?sso_err=invalid_token", status_code=302)
     if ep.get("userinfo_endpoint") and tok.get("access_token"):
         try:
             ur = httpx.get(ep["userinfo_endpoint"], headers={"Authorization": f"Bearer {tok['access_token']}"}, timeout=8, verify=bool(c.get("verify_tls", True)))
-            if ur.is_success:
-                claims.update(ur.json())
+            info = ur.json() if ur.is_success else {}
+            if isinstance(info, dict) and str(info.get("sub", "")) == str(claims["sub"]):   # userinfo only counts for the same subject; it never replaces iss/aud/nonce
+                claims.update({k: v for k, v in info.items() if k not in ("iss", "aud", "exp", "iat", "nonce", "azp")})
         except Exception as e:
-            log.warning("SSO userinfo fetch failed: %s", e)
+            log.warning("SSO userinfo fetch failed: %s", type(e).__name__)
 
     u_claim = (c.get("username_claim") or "preferred_username").strip()
     n_claim = (c.get("name_claim") or "name").strip()
@@ -167,17 +209,19 @@ def sso_callback(request: Request, code: str = "", state: str = "", error: str =
     if not raw_id:
         return RedirectResponse("/?sso_err=no_identity", status_code=302)
 
-    # Check allowed domains if configured
-    allowed = [d.strip().lower().lstrip("@") for d in str(c.get("allowed_domains") or "").split(",") if d.strip()]
-    if allowed:
-        doms = {v.split("@")[-1] for v in (email, raw_id) if "@" in v}   # every address in the identity must be allowed
-        if not doms or not doms <= set(allowed):
-            return RedirectResponse("/?sso_err=domain_denied", status_code=302)
+    # Allowed domains are required: without them any account of the IdP (guests, other tenants) could sign in
+    allowed = _allowed_domains(c)
+    if not allowed:
+        return RedirectResponse("/?sso_err=no_allowed_domains", status_code=302)
+    doms = {v.split("@")[-1] for v in (email, raw_id) if "@" in v}   # every address in the identity must be allowed
+    if not doms or not doms <= set(allowed):
+        return RedirectResponse("/?sso_err=domain_denied", status_code=302)
 
     # Accounts are found by their email address, never by the part before @ (admin@other-domain is not the local "admin").
     if not email:
         return RedirectResponse("/?sso_err=no_email", status_code=302)
-    if str(claims.get("email_verified", "")).lower() == "false":
+    ev = claims.get("email_verified")
+    if not (ev is True or str(ev).lower() == "true" or (ev is None and c.get("email_verified_optional"))):
         return RedirectResponse("/?sso_err=email_unverified", status_code=302)
     u = db.query(User).filter(func.lower(User.email) == email).first()
     if not u and "@" in raw_id:                                   # older accounts whose username already is the full address
@@ -230,6 +274,8 @@ class SsoIn(BaseModel):
     username_claim: str = "preferred_username"
     name_claim: str = "name"
     verify_tls: bool = True
+    jwks_url: str = ""
+    email_verified_optional: bool = False
 
 
 @admin.get("")
@@ -246,7 +292,14 @@ def sso_set(body: SsoIn, db: Session = Depends(get_db), user: User = Depends(req
     if not db.get(Role, body.default_role):
         raise HTTPException(422, "Unknown default role")
     cur = _cfg(db)
+    if body.enabled and not _allowed_domains(body.model_dump()):
+        raise HTTPException(422, "Allowed domains is required when SSO is enabled (e.g. company.co.id).")
+    if body.enabled and not body.issuer_url.strip():
+        raise HTTPException(422, "Issuer URL is required when SSO is enabled: sign-in verifies the ID token with the provider's keys.")
     data = body.model_dump(exclude={"client_secret", "clear_secret"})
+    for k in ("jwks_url", "email_verified_optional"):              # fields the admin page may not send yet keep their stored value
+        if k not in body.model_fields_set:
+            data[k] = cur.get(k, DEFAULTS[k])
     if body.clear_secret:
         data["client_secret"] = ""
     elif body.client_secret.strip():
@@ -264,4 +317,5 @@ def sso_set(body: SsoIn, db: Session = Depends(get_db), user: User = Depends(req
 def sso_test(db: Session = Depends(get_db), user: User = Depends(require_admin)):
     c = _cfg(db)
     ep = _discover(c)
-    return {"ok": True, "authorization_endpoint": ep.get("authorization_endpoint"), "token_endpoint": ep.get("token_endpoint"), "userinfo_endpoint": ep.get("userinfo_endpoint")}
+    return {"ok": True, "authorization_endpoint": ep.get("authorization_endpoint"), "token_endpoint": ep.get("token_endpoint"), "userinfo_endpoint": ep.get("userinfo_endpoint"),
+            "jwks_uri": ep.get("jwks_uri"), "issuer": ep.get("issuer"), "warning": "" if ep.get("jwks_uri") and ep.get("issuer") else "No jwks_uri/issuer: set the Issuer URL, otherwise sign-in is refused."}

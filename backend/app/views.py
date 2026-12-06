@@ -7,7 +7,7 @@ from .store import Config, cached
 from .timeutil import ms
 from .calc import servicedesk as SD, network as NET, soc as SOC, devices as DEV, wifi as WIFI, xdr as XDR, cctv as CCTV, soc_fw as SOCFW, insight as INSIGHT, viz as VIZ, kuma as KUMA, zbx_isp as ZBXISP
 from .calc.common import iso
-from .security import can_see, locked_pages
+from .security import can_see, effective_site, locked_pages
 
 
 class Filt:
@@ -43,8 +43,8 @@ def _canon_counts(db, counts: dict) -> dict:
 
 def _tk(db, cfg: Config, a: date, b: date, shift: int, site: str, group: str = "", tech: str = "", with_list: bool = False):
     def run():
-        q = select(M.Ticket).where(M.Ticket.created_at >= datetime.combine(a, datetime.min.time()),
-                                   M.Ticket.created_at < datetime.combine(b, datetime.min.time()) + timedelta(days=1))
+        t0, t1 = cfg.clock.bounds(a, b, shift)                  # with a shift: duty days (the night shift runs past midnight)
+        q = select(M.Ticket).where(M.Ticket.created_at >= t0, M.Ticket.created_at < t1)
         if site:
             q = q.where(_tsite(db, site))
         rows = SD.as_rows(db.scalars(q.order_by(M.Ticket.created_at)))
@@ -203,7 +203,9 @@ def bundle(db: Session, cfg: Config, tab: str, f: Filt, user: M.User) -> dict:
     if tab in ("ringkasan", "servicedesk", "noc", "network", "cyber", "devices"):
         V["viz"] = VIZ.build(db, cfg, a, b, _tsite(db, st) if st else None)
     if tab == "insight" or (tab in INSIGHT_TABS and ok("insight")):
-        V["insight"] = INSIGHT.build(db, cfg, full=tab == "insight", site=st if tab in ("network", "noc") else "")
+        lock = effective_site(user, db)                         # EOS / IT Care: only their own location's findings and summary
+        V["insight"] = INSIGHT.build(db, cfg, full=tab == "insight", site=lock or (st if tab in ("network", "noc") else ""), locked=bool(lock),
+                                     no_sec=not (ok("soc") or ok("xdr")))
     if tab == "cctv" or (tab == "ringkasan" and ok("cctv")):
         V["cctv"] = CCTV.build(db, cfg, f.grp, f.dtype, f.dstat, f.kind) if tab == "cctv" else CCTV.build(db, cfg, full=False)
     if tab == "wifi":
@@ -225,8 +227,12 @@ def bundle(db: Session, cfg: Config, tab: str, f: Filt, user: M.User) -> dict:
         V["soc_batch"] = SOC.batch_json(bt) if bt else None
     if tab == "jadwal" and can_see(user, "serahterima"):                # Handover is shown below the ITOC group: the last 14 days and everything still open
         since = cfg.now().date() - timedelta(days=13)
-        V["handover"] = [ho_json(h) for h in db.scalars(select(M.Handover).where(M.Handover.is_open.is_(True) | (M.Handover.shift_date >= since)).order_by(M.Handover.created_at.desc()))]
-        V["open_tickets"] = _open_tickets(db, cfg, "", limit=40)
+        lock = effective_site(user, db)                         # EOS / IT Care see only their own location; ITOC (scope all) sees everything as before
+        qh = select(M.Handover).where(M.Handover.is_open.is_(True) | (M.Handover.shift_date >= since))
+        if lock:
+            qh = qh.where(M.Handover.site == lock)
+        V["handover"] = [ho_json(h) for h in db.scalars(qh.order_by(M.Handover.created_at.desc()))]
+        V["open_tickets"] = _open_tickets(db, cfg, lock, limit=40)
     if tab == "jadwal":
         qs = select(M.Ticket.site, func.count()).where(M.Ticket.resolved_at.is_(None), M.Ticket.status.not_in(cfg.p("sd.closed_statuses")))
         if st:

@@ -38,7 +38,7 @@ Semua dari database (Admin → Master data → Role), tidak ada yang tertanam di
 | Super Admin | semua + Admin | semua lokasi | semuanya |
 | Admin (koordinator ITOC Shift) | semua, Admin hanya baca | semua lokasi | Handover, unggah SOC/tiket/PRTG |
 | ITOC Shift | Ringkasan, Service Desk, NOC, SOC, Personel, Report | semua lokasi | hanya lihat |
-| IT Care | Ringkasan, Service Desk, NOC, Personel, Report (tanpa SOC) | Head Office saja | hanya lihat |
+| IT Care | Ringkasan, Insights (Shift Report Head Office), Service Desk, NOC, Personel, Report (tanpa SOC) | Head Office saja | hanya lihat |
 | EOS Branch | sama dengan IT Care | lokasi di akun (`user.site` wajib diisi) | hanya lihat |
 | Management | Ringkasan, Service Desk, NOC, SOC, Personel, Report (tanpa Handover, Data, Admin) | semua lokasi | hanya lihat; boleh unduh Report |
 
@@ -62,6 +62,21 @@ Menu Personel dibentuk dari parameter `personel` (Admin → Parameter → jadwal
 Akun contoh per role, password `password123`, tanpa wajib ganti password (HANYA untuk uji/demo; ganti atau hapus sebelum produksi): `docker compose exec api python -m app.cli seed-users` (`--reset` untuk menimpa akun yang sudah ada). Username: superadmin, admin, itoc, itcare, eos, management.
 
 Dummy anggota IT Care (aman diulang): `docker compose exec api python -m app.cli seed-demo-itcare`
+## Shift Report (Report → Insights → Shift Report)
+
+Satu laporan per periode (per shift, hari tugas, 24 jam, 7/30 hari, bulan) untuk dua pembaca: **tim shift** (detail: carry-over tiket yang lewat/mendekati SLA, perangkat masih down, temuan belum di-ack, handover terbuka, timeline kejadian, tindakan, tiket lewat target SLA) dan **manajemen** (ringkas: KPI vs target, perbandingan dengan kemarin dan rata-rata 7 hari, sorotan, risiko). Tersedia untuk **ITOC** (semua lokasi, plus keamanan bila role boleh melihat SOC/XDR), **EOS** (satu cabang atau semua cabang), dan **IT Care** (Head Office). Akun yang terkunci ke satu lokasi (EOS, IT Care) selalu mendapat laporan lokasinya sendiri; server yang menegakkan ini.
+
+Hasilnya sama di semua saluran karena dibuat dari satu model (`backend/app/shift_report.py`): teks WhatsApp/Telegram (salin dari halaman atau `GET /api/insights/shift-report?format=text`), PDF, dan Excel. Catatan operator ikut masuk ke ketiganya.
+
+Jadwal laporan (Admin → Notifications → Scheduled Reports): frekuensi per shift (dikirim saat pergantian shift, tentang shift yang baru selesai), harian (hari tugas kemarin), mingguan (7 hari tugas sebelumnya), atau bulanan (bulan sebelumnya; tanggal 31 = hari terakhir bulan). Lokasi kosong = ITOC, Head Office = IT Care, cabang = EOS. Lampiran PDF/Excel ikut di email; untuk webhook (WA/Telegram) dikirim sebagai link unduhan 72 jam (butuh `ui.public_url`). Satu periode hanya dikirim sekali; jadwal yang terlewat karena restart dikirim menyusul paling lambat 2 jam (shift) atau 6 jam (lainnya). Riwayat ada di tabel `report_run`.
+
+## Tes
+
+```bash
+cd backend && pip install -r requirements-dev.txt && python -m pytest -q tests
+```
+Tes murni tanpa database: jendela shift dan hari tugas, kalender jam kantor dan on-hold SLA, periode jadwal laporan, model Shift Report beserta render teks/PDF/Excel, dan pengaman rumus Excel.
+
 ## Struktur
 
 ```

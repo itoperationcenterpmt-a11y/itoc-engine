@@ -97,9 +97,8 @@ def group_of(cfg: Config, ppl: list[dict]):
 
 
 def calc(rows: list[list], cfg: Config, d_from: date, d_to: date, shift: int = 0, people: list[dict] | None = None, now: datetime | None = None, only_group: str = "", only_tech: str = "", with_list: bool = False) -> dict:
-    a = datetime.combine(d_from, datetime.min.time())
-    b = datetime.combine(d_to, datetime.min.time()) + timedelta(days=1)
     clk = cfg.clock
+    a, b = clk.bounds(d_from, d_to, shift)                      # with a shift: duty days, so the night shift after midnight belongs to the day it started
     D = [derive(t, cfg) for t in rows if t[12] is not None and a <= t[12] < b and (not shift or clk.shift_of(t[12].hour) == shift)]
     grp_of = group_of(cfg, people if people is not None else cfg.people)
     if only_group == ALL_EOS:                                   # every EOS engineer, branch and Head Office alike
@@ -119,10 +118,11 @@ def calc(rows: list[list], cfg: Config, d_from: date, d_to: date, shift: int = 0
         idx[k] = i
         daily.append({"date": k, "in": 0, "done": 0, "backlog": 0})
     after = 0
+    dkey = (lambda x: iso(clk.duty_date(x))) if shift else iso     # with a shift the days are duty days, like the window above
     for d in D:
-        daily[idx[iso(d["t"][12])]]["in"] += 1
+        daily[idx[dkey(d["t"][12])]]["in"] += 1
         if d["t"][13] is not None:
-            k = idx.get(iso(d["t"][13]))
+            k = idx.get(dkey(d["t"][13]))
             if k is not None:
                 daily[k]["done"] += 1
             elif d["t"][13] >= b:

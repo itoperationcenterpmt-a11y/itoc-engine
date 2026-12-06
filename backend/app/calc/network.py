@@ -56,16 +56,15 @@ def site_cond(db: Session, site: str):
     return or_(func.lower(PrtgSensor.device).in_(names), code.in_(names))
 
 
-def _bounds(cfg: Config, d_from: date, d_to: date):
+def _bounds(cfg: Config, d_from: date, d_to: date, shift: int = 0):
     start = datetime.fromisoformat(cfg.p("data_start"))
     now_h = cfg.now().replace(minute=0, second=0)
-    a = max(start, datetime.combine(d_from, datetime.min.time()))
-    b = min(now_h, datetime.combine(d_to, datetime.min.time()) + timedelta(days=1))
-    return a, b
+    a, b = cfg.clock.bounds(d_from, d_to, shift)                # with a shift: duty days, so the night shift after midnight is included
+    return max(start, a), min(now_h, b)
 
 
 def build(db: Session, cfg: Config, d_from: date, d_to: date, shift: int = 0, site: str = "") -> dict:
-    a, b = _bounds(cfg, d_from, d_to)
+    a, b = _bounds(cfg, d_from, d_to, shift)
     q = select(PrtgSensor).where(PrtgSensor.active.is_(True))
     if site:
         q = q.where(site_cond(db, site))
@@ -100,7 +99,7 @@ def build(db: Session, cfg: Config, d_from: date, d_to: date, shift: int = 0, si
         rg = rf = 0.0
         dd = {}
         for j, h in enumerate(hours):
-            x = dd.setdefault(iso(h), {"m": 0.0, "h": 0, "t": 0.0})
+            x = dd.setdefault(iso(clk.duty_date(h)) if shift else iso(h), {"m": 0.0, "h": 0, "t": 0.0})
             r = data.get((s.id, h))
             if r is None or not r.seen:
                 continue
@@ -134,8 +133,17 @@ def build(db: Session, cfg: Config, d_from: date, d_to: date, shift: int = 0, si
     if ids:
         for e in db.scalars(select(PrtgEvent).where(PrtgEvent.sensor_id.in_(ids), PrtgEvent.end_at > a, PrtgEvent.start_at < b)):
             st, en = max(e.start_at, a), min(e.end_at, b)
-            if st.replace(minute=0, second=0, microsecond=0) in hset:
+            if not shift:
                 kej.append([e.sensor_id, st, en, round((en - st).total_seconds() / 6) / 10])
+                continue
+            segs = []                                           # with a shift: the part of the outage inside the shift's hours, also when it started in the shift before
+            h = st.replace(minute=0, second=0, microsecond=0)
+            while h < en:
+                if h in hset:
+                    segs.append((max(st, h), min(en, h + timedelta(hours=1))))
+                h += timedelta(hours=1)
+            if segs:
+                kej.append([e.sensor_id, segs[0][0], segs[-1][1], round(sum((y - x).total_seconds() for x, y in segs) / 6) / 10])
     kej.sort(key=lambda k: -k[3])
     N = {"from": a, "to": b, "hours": len(hours), "P": cfg.net_params(), "sensors": out, "harian": harian, "kej": kej, "dayhit": dayhit}
     return {"N": N, "hourly": {"k": [ms(h) for h in hours], "tin": tin, "tout": tout, "ttot": ttot, "tseen": tseen}}
@@ -144,7 +152,7 @@ def build(db: Session, cfg: Config, d_from: date, d_to: date, shift: int = 0, si
 def series(db: Session, cfg: Config, sensor_id: str, d_from: date, d_to: date, shift: int = 0) -> dict | None:
     if not sensor_id or not db.get(PrtgSensor, sensor_id):
         return None
-    a, b = _bounds(cfg, d_from, d_to)
+    a, b = _bounds(cfg, d_from, d_to, shift)
     rows = {r.ts: r for r in db.scalars(select(PrtgHourly).where(PrtgHourly.sensor_id == sensor_id, PrtgHourly.ts >= a, PrtgHourly.ts < b))}
     res = {"t": [], "i": [], "o": [], "a": [], "d": []}
     day_avg = {iso(r.day): r for r in db.scalars(select(PrtgDaily).where(PrtgDaily.sensor_id == sensor_id, PrtgDaily.day >= a.date(), PrtgDaily.day <= b.date()))}

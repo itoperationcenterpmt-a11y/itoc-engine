@@ -4,7 +4,7 @@ services:
     environment:
       POSTGRES_DB: itoc
       POSTGRES_USER: itoc
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-itoc}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set in .env}
     volumes: [pgdata:/var/lib/postgresql/data]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U itoc"]
@@ -15,7 +15,7 @@ services:
     build: .
     env_file: .env
     environment:
-      ITOC_DATABASE_URL: postgresql+psycopg://itoc:${DB_PASSWORD:-itoc}@db:5432/itoc
+      ITOC_DATABASE_URL: postgresql+psycopg://itoc:${DB_PASSWORD:?DB_PASSWORD must be set in .env}@db:5432/itoc
       ITOC_RUN_SCHEDULER: "false"
     volumes:
       - ./backups/manual:/srv/backups        # cadangan pengaman dari Admin → System → Restore (terpisah dari backup terjadwal)
@@ -25,7 +25,7 @@ services:
     networks:
       default: {}
       edge: {aliases: [tera-api]}           # Caddy di compose lain bergabung ke jaringan tera-edge dan memanggil tera-api:9000
-    command: sh -c "python -m app.cli migrate && python -m app.cli seed-config && uvicorn app.main:app --host 0.0.0.0 --port 9000 --workers 2 --no-server-header --proxy-headers --forwarded-allow-ips='*'"
+    command: sh -c "python -m app.cli migrate && python -m app.cli seed-config && uvicorn app.main:app --host 0.0.0.0 --port 9000 --workers 2 --no-server-header --proxy-headers --forwarded-allow-ips='${ITOC_FORWARDED_ALLOW_IPS:-172.16.0.0/12,127.0.0.1}'"   # hanya proxy (Caddy/nginx) di jaringan docker yang dipercaya untuk X-Forwarded-For
   proxy:
     profiles: ["proxy"]                      # opsional, hanya bila server tidak punya Caddy/proxy lain: docker compose --profile proxy up -d
     image: nginx:1.27-alpine
@@ -43,7 +43,7 @@ services:
       db: {condition: service_healthy}
     environment:
       TZ: Asia/Jakarta
-      DB_PASSWORD: ${DB_PASSWORD:-itoc}
+      DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set in .env}
       BACKUP_AGE_RECIPIENT: ${BACKUP_AGE_RECIPIENT:-}
       BACKUP_KEEP: ${BACKUP_KEEP:-14}
       BACKUP_AT: ${BACKUP_AT:-02:00}
@@ -58,7 +58,7 @@ services:
     build: .
     env_file: .env
     environment:
-      ITOC_DATABASE_URL: postgresql+psycopg://itoc:${DB_PASSWORD:-itoc}@db:5432/itoc
+      ITOC_DATABASE_URL: postgresql+psycopg://itoc:${DB_PASSWORD:?DB_PASSWORD must be set in .env}@db:5432/itoc
     depends_on: [api]
     healthcheck: {disable: true}            # image memeriksa port 9000 yang hanya ada di api; worker tidak membuka port
     command: python -m app.worker

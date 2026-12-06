@@ -15,7 +15,13 @@ router = APIRouter(prefix="/api/insights", tags=["insight"])
 def _get(db: Session, user: User, iid: int) -> Insight:
     if not can_see(user, "insight"):
         raise HTTPException(403, "This account has no access to Insights")
+    from ..calc.insight import _at_site, _site_names
     r = db.get(Insight, iid)
+    lock = effective_site(user, db)
+    if r and lock:                                            # a location-locked account only acts on the findings its list shows (same rule as calc.insight.build)
+        no_sec = not (can_see(user, "soc") or can_see(user, "xdr"))
+        if not _at_site(r, _site_names(db, lock)) or (no_sec and r.kind == "security"):
+            r = None
     if not r:
         raise HTTPException(404, "Insight not found")
     return r
@@ -130,7 +136,10 @@ def summary(scope: str = "duty", day: date | None = None, kind: str = "full", si
     from ..commands import kind_allowed
     if not kind_allowed(kind, lambda m: can_see(user, m)):
         raise HTTPException(403, "This account has no access to this summary type")
-    site = effective_site(user, db) or site
+    lock = effective_site(user, db)
+    if lock and kind not in SITE_KINDS:                         # a location-locked account (EOS, IT Care) gets its own location's view, never the all-locations summary
+        kind = "eos"
+    site = lock or site
     if site and site not in cfg.sites:
         raise HTTPException(422, "Unknown branch")
     if getattr(user, "is_api", False):                          # a scheduler or bot pulling a report is recorded; people using the page are not
@@ -140,3 +149,39 @@ def summary(scope: str = "duty", day: date | None = None, kind: str = "full", si
     if format == "text":                                        # for senders that put the whole response in a message (a WhatsApp scheduler)
         return Response(content=text, media_type="text/plain; charset=utf-8")
     return {"text": text}
+
+
+@router.get("/shift-report", dependencies=[Depends(rate_limit("insrep", 30, 60))])
+def shift_report(scope: str = "duty", day: date | None = None, area: str = "", site: str = "", audience: str = "ops", format: str = "json", note: str = "",
+                 max_chars: int | None = None, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    """The enriched shift report for ITOC, EOS or IT Care, for the shift team (ops) or management (mgmt): json (model + WhatsApp text), text, pdf or xlsx.
+    A location-locked account always gets its own location (EOS: its branch, IT Care: the Head Office)."""
+    from .. import shift_report as SR, report_export as EXP
+    if not can_see(user, "insight"):
+        raise HTTPException(403, "This account has no access to Insights")
+    cfg = load_config(db)
+    if scope not in {w["key"] for w in shift_summary_windows(cfg)}:
+        raise HTTPException(422, "Unknown report period")
+    if format not in ("json", "text", "pdf", "xlsx"):
+        raise HTTPException(422, "Unknown format (json, text, pdf, xlsx)")
+    lock = effective_site(user, db)
+    if lock:
+        site, area = lock, SR.area_for(db, lock, user.role.scope or "")
+    else:
+        area = area if area in SR.AREAS else "itoc"
+        if area == "itoc":
+            site = ""
+        elif area == "itcare":
+            site = SR.ho_site(db)
+    if site and site not in cfg.sites:
+        raise HTTPException(422, "Unknown location")
+    m = SR.build(db, cfg, scope, day, area, site, audience, note[:600], security=can_see(user, "soc") or can_see(user, "xdr"), by=user.full_name)
+    if format in ("pdf", "xlsx"):
+        audit(db, user.username, f"Downloaded shift report {area}/{m['audience']} {format.upper()} ({scope} {m['day']})", {"site": site})
+        db.commit()
+        data = EXP.to_pdf(m) if format == "pdf" else EXP.to_xlsx(m)
+        return Response(content=data, media_type=EXP.MIME[format], headers={"Content-Disposition": f'attachment; filename="{SR.file_name(m, format)}"', "Cache-Control": "no-store"})
+    text = SR.to_text(m, max(0, min(max_chars or 0, 60000)))
+    if format == "text":
+        return Response(content=text, media_type="text/plain; charset=utf-8")
+    return {"text": text, "area": area, "site": site, "audience": m["audience"], "locked": bool(lock), "sections": [{"key": s["key"], "title": s["title"]} for s in m["sections"]]}

@@ -26,9 +26,22 @@ def _payload(kind: str, event: str, text: str, data: dict | None) -> dict:
 def post(kind: str, url: str, event: str, text: str, data: dict | None = None) -> str:
     from .netguard import check_url
     check_url(url, "URL webhook")                                  # cek ulang saat kirim (DNS bisa berubah sejak disimpan)
-    r = httpx.post(url, json=_payload(kind, event, text, data), timeout=10, follow_redirects=False)
-    r.raise_for_status()
+    try:
+        r = httpx.post(url, json=_payload(kind, event, text, data), timeout=10, follow_redirects=False)
+    except Exception as e:
+        raise RuntimeError(safe_error(e)) from None
+    if r.status_code >= 400:
+        raise RuntimeError(f"HTTP {r.status_code}")
     return f"HTTP {r.status_code}"
+
+
+def safe_error(e: Exception) -> str:
+    """Teks galat tanpa URL: pesan httpx memuat URL webhook (yang bisa berisi token), jadi hanya kode status atau nama kelas galat yang disimpan."""
+    if isinstance(e, httpx.HTTPStatusError):
+        return f"HTTP {e.response.status_code}"
+    if isinstance(e, (RuntimeError, ValueError)) and "://" not in str(e):
+        return str(e)                                             # pesan buatan sendiri (netguard, kode status)
+    return type(e).__name__
 
 
 def _run(event: str, text: str, data: dict | None):
@@ -40,8 +53,8 @@ def _run(event: str, text: str, data: dict | None):
                 url = vault.dec(w.url_enc)
                 w.last_status = post(w.kind, url, event, text, data) if url else "URL unreadable (did the encryption key change?)"
             except Exception as e:
-                log.warning("webhook %s: %s", w.name, e)
-                w.last_status = ("Failed: " + str(e))[:190]
+                log.warning("webhook %s: %s", w.name, safe_error(e))
+                w.last_status = ("Failed: " + safe_error(e))[:190]
             w.last_at = datetime.utcnow()
 
 

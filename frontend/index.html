@@ -212,6 +212,12 @@ a.lnk,.tabs a,.sheet-g a,.subtabs a{text-decoration:none}.tabs a,.sheet-g a,.sub
 
 .empty{display:flex;flex-direction:column;gap:4px;align-items:center;text-align:center;padding:28px 12px;color:var(--muted);font-size:calc(13px*var(--fs))}
 .empty b{color:var(--ink2);font-family:var(--f-display);font-size:calc(15px*var(--fs))}
+.empty.failed .ficon{width:28px;height:28px;margin-bottom:2px;fill:none;stroke:var(--crit-text);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.empty.failed b{color:var(--crit-text)}
+.empty.failed .fmsg{font-size:calc(12px*var(--fs));max-width:560px;overflow-wrap:anywhere}
+.empty.failed .btn{align-self:center;margin-top:8px}
+.pstamp{font-size:max(var(--minfs),calc(11px*var(--fs)));color:var(--muted);font-variant-numeric:tabular-nums}
+.pstamp.stale{color:var(--warn-text);font-weight:600}
 .empty.sm{padding:12px 0;align-items:flex-start;text-align:left}
 .legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:calc(12px*var(--fs));color:var(--ink2)}
 .legend span{display:inline-flex;align-items:center;gap:6px}
@@ -1105,7 +1111,7 @@ details.how{padding:12px 16px}details.how summary{cursor:pointer;font-weight:600
       <span class="wprog"><i id="wallProg"></i></span>
     </div>
     <div class="pagehead">
-      <div class="ph-left"><span class="ph-crumb" id="pcrumb">TERA › OVERVIEW</span><h2 id="ptitle"></h2><span class="sub" id="psub"></span></div>
+      <div class="ph-left"><span class="ph-crumb" id="pcrumb">TERA › OVERVIEW</span><h2 id="ptitle"></h2><span class="sub" id="psub"></span><span class="pstamp" id="pstamp" hidden></span></div>
       <div class="ph-right">
         <span id="dutyH" class="dutychip"></span>
         <button class="ph-icon" id="searchBtn" type="button" aria-label="Quick search" title="Quick search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg></button>

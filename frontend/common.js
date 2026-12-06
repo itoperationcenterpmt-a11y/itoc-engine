@@ -4,6 +4,8 @@
 function nice(v) { if (v <= 0) return 1; const p = Math.pow(10, Math.floor(Math.log10(v))), f = v / p; return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p; }
 function xl(labels, x, y) { const n = labels.length, sparse = labels.some(t => t === ""), k = sparse ? 1 : Math.ceil(n / 12); return labels.map((t, i) => (i % k === 0) ? `<text x="${x(i)}" y="${y}" text-anchor="middle">${esc(t)}</text>` : "").join(""); }
 const empty = (t) => `<div class="empty"><b>No data yet</b><span>${t || "No data for this filter. Try changing the period, shift, or location."}</span></div>`;
+/* a load that failed, kept apart from "no data": msg is raw text (escaped here); retry "page" fetches again, "view" redraws from the data in hand */
+const failed = (msg, retry) => `<div class="empty failed" role="alert"><svg class="ficon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg><b>Couldn't load this data</b><span class="fmsg">${esc(msg || "Something went wrong.")}</span>${retry ? `<button type="button" class="btn ghost sm" data-retry="${esc(retry)}">Try again</button>` : ""}</div>`;
 function axisFmt(v, unit) { return unit === "mbps" ? fx(v, v < 10 && v ? 1 : 0) : fmt(v); }
 function barsRaw(B, series, o = {}) {
   const W = o.w || 720, Hh = o.h || 220, L = 52, R = 16, T = 10, Bm = 26, pw = W - L - R, ph = Hh - T - Bm, n = B.length, k = series.length, dec = o.dec || 0, ff = v => dec ? fx(v, dec) : fmt(v);

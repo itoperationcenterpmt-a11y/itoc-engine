@@ -301,7 +301,12 @@ def sync_api(db: Session, cfg: Config, src: DataSource) -> tuple[int, str]:
     if dcodes:
         db.execute(insert(DevCode).values([{"code": c} for c in dcodes]).on_conflict_do_nothing(index_elements=["code"]))
     ids = [r["hostid"] for r in rows]
-    db.query(ZbxHost).filter(~ZbxHost.hostid.in_(ids)).delete(synchronize_session=False) if ids else db.query(ZbxHost).delete()
+    have = db.query(ZbxHost).count()
+    gone = db.query(ZbxHost).filter(~ZbxHost.hostid.in_(ids)).count() if ids else have
+    if have > 20 and gone > have / 2:                          # most hosts missing at once looks like a broken answer (token rights changed), not a clean-up: keep the inventory
+        raise RuntimeError(f"Zabbix returned {len(ids)} hosts while {have} are stored ({gone} would be removed); the inventory was kept. Check the API token's host group rights.")
+    if gone:
+        db.query(ZbxHost).filter(~ZbxHost.hostid.in_(ids)).delete(synchronize_session=False) if ids else db.query(ZbxHost).delete()
     down = sum(1 for r in rows if r["status"] == "down")
     if evs is not None:                        # problem yang sudah berjalan lebih lama dari jendela riwayat tetap dicatat sebagai kejadian terbuka
         have = {e["eventid"] for e in evs}

@@ -75,6 +75,21 @@ XL_TEXT_CAP, XL_NUM_CAP, XL_A_CAP, XL_MIN = 38, 16, 46, 11
 XL_NCOL = 12            # columns of the printed page (A..L)
 
 
+FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+
+
+def defuse_formulas(wb) -> None:
+    """Text from the sources (ticket subjects, host names, SSIDs, threat names) must never become a formula in Excel: the exporter writes no
+    formulas, so every text cell that starts like one is stored as plain text (string type with Excel's hidden quote prefix)."""
+    for ws in wb.worksheets:
+        for row in ws.iter_rows():
+            for cell in row:
+                v = cell.value
+                if isinstance(v, str) and v.startswith(FORMULA_START) and not (v[:1] == "-" and v[1:2].isdigit()):
+                    cell.data_type = "s"
+                    cell.quotePrefix = True
+
+
 def _sheet_title(title):
     """Excel sheet names cannot contain [ ] : * ? / \\ and are at most 31 characters."""
     return "".join(" - " if ch == "/" else "" if ch in '[]:*?\\' else ch for ch in title).replace("  ", " ")[:31]
@@ -372,6 +387,7 @@ def to_xlsx(m: dict) -> bytes:
         wb.move_sheet(wd, offset=len(wb.sheetnames) - 1 - wb.sheetnames.index(wd.title))
         setup_print(wd, 8, max(state["drow"], 5), "1:1")
         wd.sheet_properties.tabColor = "9AA7B8"
+    defuse_formulas(wb)
     out = BytesIO()
     wb.save(out)
     return out.getvalue()

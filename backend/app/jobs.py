@@ -5,7 +5,7 @@ import re
 import time
 from apscheduler.schedulers.background import BackgroundScheduler
 from sqlalchemy import text
-from .db import session_scope
+from .db import advisory_lock, session_scope
 from .models import DataSource, SyncLog
 from .store import load_config, bump_data, bump_config
 from .ingest import manageengine, prtg, zabbix, ruckus, panorama_sync, trendmicro, milestone, uptimekuma
@@ -28,18 +28,42 @@ def _retry_later(key: str, scheduled) -> None:
 
 
 def run_source(key: str) -> dict:
+    with advisory_lock("sync:" + key) as got:                  # held for the whole sync, also across the commits some syncers make per batch
+        if not got:
+            return {"ok": False, "msg": "A sync is already running"}
+        return _run_source(key)
+
+
+_fail_note: dict[str, float] = {}                               # source -> when its failure was last sent to the webhooks
+
+
+def _notify_sync(src, ok: bool, err: str, was_failing: bool, cfg) -> None:
+    """Webhook on a change of state only: the first failure, a reminder while it stays down (notify.sync_failed_repeat_h, default 6 hours), and the recovery."""
+    from . import notify
+    now = time.time()
+    if not ok:
+        rep = float(cfg.p("notify.sync_failed_repeat_h", 6) or 0) * 3600
+        last = _fail_note.get(src.key)
+        if not was_failing or last is None or (rep and now - last >= rep):
+            _fail_note[src.key] = now
+            notify.fire("sync_failed", f"Sync of {src.label} failed: {err[:200]}" + (" (still failing)" if was_failing else ""))
+    elif was_failing and _fail_note.pop(src.key, None) is not None:
+        notify.fire("sync_failed", f"Sync of {src.label} works again.")
+
+
+def _run_source(key: str) -> dict:
     t0 = time.time()
     with session_scope() as db:
-        if not db.execute(text("select pg_try_advisory_xact_lock(hashtext(:k))"), {"k": "sync:" + key}).scalar():
-            return {"ok": False, "msg": "A sync is already running"}
         cfg = load_config(db)
         src = db.get(DataSource, key)
         fn = SYNCERS.get(key)
         if not src or not fn:
             return {"ok": False, "msg": "Unknown source"}
+        was_failing = bool(src.last_error)
         try:
             n, msg = fn(db, cfg, src)
             src.last_ok_at, src.last_error = cfg.now(), None
+            _notify_sync(src, True, "", was_failing, cfg)
             db.add(SyncLog(source=src.label, at=cfg.now(), ok=True, rows=n, ms=int((time.time() - t0) * 1000), message=msg))
             ok = True
         except Exception as e:  # dicatat, tidak menghentikan penjadwal
@@ -49,8 +73,7 @@ def run_source(key: str) -> dict:
             src.last_error = str(e)[:500]
             db.add(SyncLog(source=src.label, at=cfg.now(), ok=False, rows=0, ms=int((time.time() - t0) * 1000), message=str(e)[:300]))
             ok, msg, n = False, str(e), 0
-            from . import notify
-            notify.fire("sync_failed", f"Sync of {src.label} failed: {str(e)[:200]}")
+            _notify_sync(src, False, str(e), was_failing, cfg)
             _retry_later(key, (src.config or {}).get("schedule"))
     if ok:
         _tries.pop(key, None)
@@ -64,10 +87,18 @@ def run_insights() -> dict:
     from sqlalchemy import select
     from . import insight, notify
     from .models import Insight
+    with advisory_lock("insights") as got:                      # held across the rollback insight.run makes when one detector fails
+        if not got:
+            return {"ok": False, "msg": "Analysis is already running"}
+        return _run_insights()
+
+
+def _run_insights() -> dict:
+    from sqlalchemy import select
+    from . import insight, notify
+    from .models import Insight
     t0 = time.time()
     with session_scope() as db:
-        if not db.execute(text("select pg_try_advisory_xact_lock(hashtext('insights'))")).scalar():
-            return {"ok": False, "msg": "Analysis is already running"}
         cfg = load_config(db)
         try:
             r = insight.run(db, cfg)

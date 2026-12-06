@@ -1,6 +1,7 @@
 """Alert XDR (Trend Micro Vision One) dari tabel xdr_alert: ringkasan menurut periode dan severity, termasuk host/akun terdampak, teknik MITRE, insiden, dan umur backlog."""
 from datetime import datetime, time as dtime, timedelta
 from sqlalchemy import func
+from sqlalchemy.orm import defer
 from ..models import DataSource, XdrAlert
 from ..store import Config
 from ..timeutil import ms
@@ -37,8 +38,8 @@ def build(db, cfg: Config, a, b, severity: str = "") -> dict:
     last = db.query(func.max(XdrAlert.fetched_at)).scalar()
     every = (src.interval_min if src else 15) or 15
     now = cfg.now()
-    backlog = db.query(XdrAlert).filter(XdrAlert.status.isnot(None)).all()
-    bl = [r for r in backlog if _open(r) and r.severity in ("critical", "high")]
+    backlog = db.query(XdrAlert).options(defer(XdrAlert.raw)).filter(XdrAlert.status.isnot(None), XdrAlert.severity.in_(("critical", "high"))).all()   # only open critical/high are used; the raw payload is never needed here
+    bl = [r for r in backlog if _open(r)]
     pool = {r.id: r for r in rows[:300]}
     pool.update({r.id: r for r in bl})
     tref = xdr_tickets.refs(db, list(pool.values()))                      # tickets that mention the alert's hosts
@@ -95,6 +96,6 @@ def build(db, cfg: Config, a, b, severity: str = "") -> dict:
             "list": [{"id": r.id, "model": r.model, "description": r.description, "severity": r.severity, "score": r.score, "status": r.investigation_status or r.status, "result": r.investigation_result,
                       "provider": r.provider, "incident": r.incident_id, "created": ms(r.created_at), "updated": ms(r.updated_at), "link": r.link, "tickets": tref.get(r.id, []), "open": _open(r), "impact": r.impact or {},
                       "entities": [{"t": e.get("type"), "n": e.get("name")} for e in (r.entities or [])[:4]], "techniques": (r.techniques or [])[:4], "rules": (r.rules or [])[:2]} for r in rows[:300]],
-            "listN": len(rows), "updated": ms(last + (now - datetime.utcnow())) if last else None,
-            "stale": bool(last) and (datetime.utcnow() - last).total_seconds() > every * 60 * 3,
+            "listN": len(rows), "updated": ms(src.last_ok_at) if src and src.last_ok_at else (ms(last + (now - datetime.utcnow())) if last else None),
+            "stale": (now - src.last_ok_at).total_seconds() > every * 60 * 3 if src and src.last_ok_at else bool(last) and (datetime.utcnow() - last).total_seconds() > every * 60 * 3,   # last good sync, not the newest alert: a quiet period is not stale
             "configured": bool(src and (src.config or {}).get("base_url")), "enabled": bool(src and src.enabled), "error": src.last_error if src else None}

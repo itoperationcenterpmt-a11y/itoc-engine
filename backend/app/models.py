@@ -69,6 +69,7 @@ class User(Base):
     last_login: Mapped[datetime | None] = mapped_column(DateTime)
     site: Mapped[str | None] = mapped_column(String(120))  # untuk role EOS: batasi ke branch sendiri
     profile: Mapped[str] = mapped_column(String(40), default="default", server_default="default")   # chosen dashboard profile
+    token_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")   # JWT claim "tv"; bumped on logout/password change so old tokens stop working
     role: Mapped[Role] = relationship(lazy="joined")
 
 
@@ -719,3 +720,18 @@ class ReportSchedule(Base):
     recipients: Mapped[str | None] = mapped_column(Text)                       # comma-separated emails
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime)
     last_status: Mapped[str | None] = mapped_column(String(220))
+    audience: Mapped[str] = mapped_column(String(10), default="ops", server_default="ops")   # shift report reader: ops (shift team) | mgmt (management)
+    attach: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]")          # generated files sent with it: pdf, xlsx
+    last_period: Mapped[str | None] = mapped_column(String(60))                             # the period last sent (shift:2026-12-05:3, daily:2026-12-06, ...): one period is sent once
+
+
+class ReportRun(Base):
+    """One run of a report schedule: when, which period, sent or failed, and through which channels."""
+    __tablename__ = "report_run"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    schedule_id: Mapped[int] = mapped_column(Integer, ForeignKey("report_schedule.id", ondelete="CASCADE"), index=True)
+    at: Mapped[datetime] = mapped_column(DateTime, index=True)
+    period: Mapped[str] = mapped_column(String(60))
+    ok: Mapped[bool] = mapped_column(Boolean)
+    channels: Mapped[str] = mapped_column(String(60), default="")
+    message: Mapped[str | None] = mapped_column(Text)

@@ -54,12 +54,52 @@ async function insSum() {
   const sc = S.sumScope || "duty", q = "scope=" + sc + (S.sumDay && !["24h", "7d", "30d"].includes(sc) ? "&day=" + S.sumDay : "") + "&kind=" + (S.sumKind || "full") + (SUM_SITE.includes(S.sumKind || "full") ? "&site=" + encodeURIComponent(CFG.me.site || S.sumSite || "") : "");
   try { const x = await api("/api/insights/summary?" + q); set({sumText: x.text}); } catch (er) { alert(er.message); }
 }
+/* Shift Report: one report for the shift team or management, for ITOC (all locations), EOS (a branch) or IT Care (Head Office). An account locked to a location always gets its own. */
+const REP_AREA = [["itoc", "ITOC (all locations)"], ["eos", "EOS (branch)"], ["itcare", "IT Care (Head Office)"]], REP_AUD = [["ops", "Shift team (detail)"], ["mgmt", "Management (summary)"]];
+const REP_NODAY = ["24h", "7d", "30d", "thismonth", "lastmonth"];
+const repScope = () => S.repScope || "s" + (nowShift().shift || 1);
+const repQ = () => { const sc = repScope(), p = {scope: sc, area: S.repArea || "itoc", audience: S.repAud || "ops", note: S.repNote || ""};
+  if (!REP_NODAY.includes(sc)) p.day = S.repDay || nowShift().date;
+  if ((S.repArea || "itoc") === "eos" && S.repSite) p.site = S.repSite;
+  return new URLSearchParams(p); };
+async function insRep(quiet) {
+  try {
+    const x = await api("/api/insights/shift-report?" + repQ()), pre = $("repTxt");
+    if (quiet && pre) { S.repText = x.text; S.repInfo = x; pre.textContent = x.text; return; }   /* while typing notes: update the text only, so the textarea keeps focus */
+    set({repText: x.text, repInfo: x, repErr: ""});
+  } catch (er) { set({repText: "", repErr: er.message}); }
+}
+async function insRepFile(fmt, btn) {
+  const old = btn.innerHTML; btn.disabled = true; btn.textContent = "Preparing…";
+  try {
+    const q = repQ(); q.set("format", fmt);
+    const r = await fetch("/api/insights/shift-report?" + q, {credentials: "same-origin"});
+    if (!r.ok) { let msg = "Server error (HTTP " + r.status + ")"; try { const j = await r.json(); if (typeof j.detail === "string") msg = j.detail; } catch (_) {} throw new Error(msg); }
+    const blob = await r.blob(), a = document.createElement("a"), nm = ((r.headers.get("content-disposition") || "").match(/filename="([^"]+)"/) || [])[1];
+    a.href = URL.createObjectURL(blob); a.download = nm || "shift-report." + fmt; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  } finally { btn.innerHTML = old; btn.disabled = false; }
+}
+function insRepBody(I) {
+  const wins = I.windows || [], sc = repScope(), lock = I.locked || CFG.me.site || "", area = S.repArea || "itoc", info = S.repInfo || {};
+  if (S.repText === undefined && !S.repBusy) { S.repBusy = true; setTimeout(() => insRep().finally(() => { S.repBusy = false; }), 0); }
+  const where = lock ? `<span class="sub">Location: <b>${esc(lock)}</b>${info.area ? " · " + (info.area === "itcare" ? "IT Care" : "EOS") : ""}</span>`
+    : `<label class="sub">Area <select id="repArea" aria-label="Report area">${REP_AREA.map(([k, l]) => `<option value="${k}" ${k === area ? "selected" : ""}>${l}</option>`).join("")}</select></label>` +
+      (area === "eos" ? `<label class="sub">Branch <select id="repSite" aria-label="Branch"><option value="">All branches</option>${CFG.sites.map(x => `<option ${x === (S.repSite || "") ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></label>` : "");
+  return `<div class="insbar">${where}
+      <label class="sub">For <select id="repAud" aria-label="Report reader">${REP_AUD.map(([k, l]) => `<option value="${k}" ${k === (S.repAud || "ops") ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+      <label class="sub">Period <select id="repScope" aria-label="Report period">${wins.map(w => `<option value="${esc(w.key)}" ${w.key === sc ? "selected" : ""}>${esc(w.label)}</option>`).join("")}</select></label>
+      ${REP_NODAY.includes(sc) ? "" : `<label class="sub">Date <input type="date" id="repDay" value="${esc(S.repDay || nowShift().date)}" max="${esc(nowShift().today)}" min="${esc(CFG.params.data_start)}"></label>`}</div>
+    <div class="fld wide"><label for="repNote">Operator notes <span class="sub">included in the text, PDF and Excel</span></label><textarea id="repNote" rows="2" maxlength="600" placeholder="For example: the generator was tested at 03:00">${esc(S.repNote || "")}</textarea></div>
+    ${S.repErr ? failed(S.repErr, "rep") : `<pre class="sumtxt" id="repTxt">${esc(S.repText === undefined ? "Preparing the report…" : S.repText)}</pre>`}
+    <div class="acts"><button type="button" class="btn" data-rep-copy>Copy text</button><button type="button" class="btn ghost" data-rep-file="pdf">Download PDF</button><button type="button" class="btn ghost" data-rep-file="xlsx">Download Excel</button><button type="button" class="btn ghost" data-rep-go>Regenerate</button></div>`;
+}
 const insBar = v => `<span class="hbar"><i style="width:${Math.max(2, v)}%;background:var(${v >= 80 ? "--good" : v >= 60 ? "--warn" : "--crit"})"></i></span>`;
 function vInsight() {
   const I = V.insight, grid = h => `<div class="grid">${h}</div>`;
   if (!I) return grid(`<section class="panel c12">${empty()}</section>`);
   if (S.sumPending && (S.insTab || "") === "summary") { S.sumPending = false; setTimeout(insSum, 0); }
-  const c = I.counts, tab = S.insTab || "findings", tabs = [["findings", "Findings (" + I.open.filter(insShown).length + ")"], ["rankings", "Rankings"], ["health", "Location Health"], ["summary", "Shift Summary"], ["history", "History"]];
+  const lock = I.locked || "", tabs = [["findings", "Findings (" + I.open.filter(insShown).length + ")"], ...(lock ? [] : [["rankings", "Rankings"], ["health", "Location Health"]]), ["report", "Shift Report"], ["summary", "Shift Summary"], ["history", "History"]];
+  const c = I.counts, tab = tabs.some(t => t[0] === S.insTab) ? S.insTab : "findings";      /* Rankings and Location Health compare every location: not for an account locked to one */
   const kp = `<div class="kpis k6">${kpi("Critical", fmt(c.crit), "", {cls: c.crit ? "warnv" : ""})}${kpi("Warning", fmt(c.warn), "", {cls: c.warn ? "warnv" : ""})}${kpi("Info", fmt(c.info), "")}${kpi("New", fmt(I.new), "")}${kpi("Dismissed", fmt((I.dismissed || []).length), "")}${kpi("Last analysis", I.updated ? hm(I.updated) : "-", (I.updated ? dtime(I.updated).replace(/, \d\d:\d\d$/, "") + " · " : "") + "runs every 30 min")}</div>`;
   const nav = `<div class="seg insnav">${tabs.map(([k, l]) => `<button type="button" data-ins-tab="${k}" aria-pressed="${k === tab}">${esc(l)}</button>`).join("")}</div>`;
   let body = "";
@@ -77,10 +117,13 @@ function vInsight() {
     const H = I.rank.health;
     body = `` +
       tbl(["Location", "Health", "Score", "Link availability", "Devices down", "Tickets past SLA"], H.map(x => [x.site, {h: insBar(x.score)}, x.score, x.link == null ? "–" : pc(x.link, 2), x.devTotal ? x.devDown + " / " + x.devTotal : "–", x.overdue]), {r: [2, 3, 4, 5], tall: true, empty: "No location data yet."});
+  } else if (tab === "report") {
+    body = insRepBody(I);
   } else if (tab === "summary") {
+    if (lock && !SUM_SITE.includes(S.sumKind || "full")) S.sumKind = "eos";                /* a location-locked account gets its own location's view */
     const sc = S.sumScope || "duty", wins = I.windows || [], eos = SUM_SITE.includes(S.sumKind || "full"), br = CFG.me.site || S.sumSite || "";
     body = `
-      <div class="insbar"><label class="sub">Type <select id="sumKind" aria-label="Summary type">${[["full", "Full"], ["noc", "NOC"], ["soc", "SOC (NDR and XDR)"], ["eos", "EOS (tickets, network, devices)"], ["isp", "ISP (Zabbix ISP-* & PRTG)"], ["cctv", "CCTV (Milestone and Zabbix)"], ["wifi", "WiFi (Access Points and clients)"], ["device", "Devices (Zabbix)"], ["link", "Links and web availability"]].map(([k, l]) => `<option value="${k}" ${k === (S.sumKind || "full") ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+      <div class="insbar"><label class="sub">Type <select id="sumKind" aria-label="Summary type">${[["full", "Full"], ["noc", "NOC"], ["soc", "SOC (NDR and XDR)"], ["eos", "EOS (tickets, network, devices)"], ["isp", "ISP (Zabbix ISP-* & PRTG)"], ["cctv", "CCTV (Milestone and Zabbix)"], ["wifi", "WiFi (Access Points and clients)"], ["device", "Devices (Zabbix)"], ["link", "Links and web availability"]].filter(([k]) => !lock || SUM_SITE.includes(k)).map(([k, l]) => `<option value="${k}" ${k === (S.sumKind || "full") ? "selected" : ""}>${l}</option>`).join("")}</select></label>
       ${eos ? `<label class="sub">Branch <select id="sumSite" aria-label="Branch" ${CFG.me.site ? "disabled" : ""}><option value="">All branches</option>${CFG.sites.map(s => `<option ${s === br ? "selected" : ""}>${esc(s)}</option>`).join("")}</select></label>` : ""}
       <label class="sub">Period <select id="sumScope" aria-label="Summary period">${wins.map(w => `<option value="${esc(w.key)}" ${w.key === sc ? "selected" : ""}>${esc(w.label)}</option>`).join("")}</select></label>
       ${["24h", "7d", "30d"].includes(sc) ? "" : `<label class="sub">Date <input type="date" id="sumDay" value="${esc(S.sumDay || nowShift().date)}" max="${esc(nowShift().today)}" min="${esc(CFG.params.data_start)}"></label>`}</div>
@@ -110,10 +153,18 @@ document.addEventListener("click", async e => {
     else if ($h) { $h.disabled = true; await send("/api/insights/" + $h.dataset.insHo + "/handover", {}); refresh({msg: "Handover created. The next shift will see it."}, true); }
     else if ($run) { $run.disabled = true; $run.textContent = "Analyzing…"; const x = await send("/api/insights/run", {}); refresh({msg: x.msg || "Analysis finished."}, true); }
     else if ($rf) insSum();
+    else if (q("[data-rep-go]") || q('[data-retry="rep"]')) { set({repErr: "", repText: "Preparing the report…"}); insRep(); }
+    else if (q("[data-rep-file]")) await insRepFile(q("[data-rep-file]").dataset.repFile, q("[data-rep-file]"));
+    else if (q("[data-rep-copy]")) { const b = q("[data-rep-copy]"); try { await navigator.clipboard.writeText(($("repTxt") || {}).textContent || ""); b.textContent = "Copied"; } catch (er) { const r = document.createRange(); r.selectNode($("repTxt")); getSelection().removeAllRanges(); getSelection().addRange(r); b.textContent = "Selected, press Ctrl+C"; } }
     else if ($c) { const t = $("sumTxt").textContent; try { await navigator.clipboard.writeText(t); $c.textContent = "Copied"; } catch (er) { const r = document.createRange(); r.selectNode($("sumTxt")); getSelection().removeAllRanges(); getSelection().addRange(r); $c.textContent = "Selected, press Ctrl+C"; } }
   } catch (er) { if (er) alert(er.message); }
 });
-document.addEventListener("input", e => { if (e.target.id === "sumNote") { S.sumNote = e.target.value; const pre = $("sumTxt"); if (pre) pre.textContent = sumFull(S.sumText || V.insight.summary); } });
+let repNoteT = 0;
+document.addEventListener("input", e => { if (e.target.id === "repNote") { S.repNote = e.target.value; clearTimeout(repNoteT); repNoteT = setTimeout(() => insRep(true), 800); return; } if (e.target.id === "sumNote") { S.sumNote = e.target.value; const pre = $("sumTxt"); if (pre) pre.textContent = sumFull(S.sumText || V.insight.summary); } });
 document.addEventListener("change", e => {
+  if (["repArea", "repSite", "repAud", "repScope", "repDay"].includes(e.target.id)) {
+    const v = id => $(id) ? $(id).value : "";
+    S.repArea = v("repArea") || S.repArea; S.repSite = v("repSite"); S.repAud = v("repAud"); S.repScope = v("repScope"); S.repDay = v("repDay"); set({repErr: "", repText: undefined}); return;
+  }
   if (["sumScope", "sumDay", "sumKind", "sumSite"].includes(e.target.id)) { S.sumScope = $("sumScope").value; S.sumDay = $("sumDay") ? $("sumDay").value : ""; S.sumKind = $("sumKind").value; S.sumSite = $("sumSite") ? $("sumSite").value : ""; insSum(); }
 });

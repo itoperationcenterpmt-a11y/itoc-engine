@@ -218,19 +218,19 @@ document.addEventListener("submit", async e => {
   catch (er) { $("rMsg").textContent = er.message; }
 }, true);
 
-/* Admin → System → Backup & Restore: download a .sql backup and restore from one (Super Admin only). */
+/* Admin → System → Backup & Restore: download a .dump backup (pg_dump custom format) and restore from one (Super Admin only). */
 const BK = {msg: null, busy: false};
 function vBackup() {
   if (!CFG.me.is_admin) return admTitle("Backup & Restore", "Database backup and restore (Super Admin only).") + `<div class="empty"><b>Super Admin only</b><span>Database backup and restore are only for the Super Admin.</span></div>`;
   const m = BK.msg ? `<div class="msg ${BK.msg.ok ? "ok" : "err"}">${esc(BK.msg.t)}</div>` : "";
-  return admTitle("Backup & Restore", "Download a plain-text PostgreSQL .sql backup or restore the database from a previous backup.") + m +
+  return admTitle("Backup & Restore", "Download a PostgreSQL backup (.dump, custom format) or restore the database from a previous backup.") + m +
     `<div class="grid" style="margin-top:4px">
-      <form class="panel c6 intform"><header><h2>Download Backup (.sql)</h2></header>
-        <p class="sub" style="margin:0">Generates a full pg_dump .sql file containing configuration, operational data, personnel, and password hashes. Keep it in a secure location.</p>
-        <div class="acts" style="margin-top:auto"><button class="btn" type="button" data-bk="backup" ${BK.busy ? "disabled" : ""}>Download backup .sql</button></div></form>
+      <form class="panel c6 intform"><header><h2>Download Backup (.dump)</h2></header>
+        <p class="sub" style="margin:0">Generates a full pg_dump file (custom format, .dump) containing configuration, operational data, personnel, and password hashes. Keep it in a secure location.</p>
+        <div class="acts" style="margin-top:auto"><button class="btn" type="button" data-bk="backup" ${BK.busy ? "disabled" : ""}>Download backup .dump</button></div></form>
       <form class="panel c6 intform" data-bk-form="restore"><header><h2>Restore Database</h2></header>
-        <p class="sub" style="margin:0">Replaces the <b>entire</b> database with the uploaded .sql file. A safety backup is created automatically on the server first. Restart api and worker after restore.</p>
-        <div class="fld"><label for="bkFile">Backup file (.sql)</label><input id="bkFile" type="file" accept=".sql" required></div>
+        <p class="sub" style="margin:0">Replaces the <b>entire</b> database with the uploaded .dump file. Older plain .sql backups are no longer accepted here; restore those with psql on the server. A safety backup is created automatically on the server first. Restart api and worker after restore.</p>
+        <div class="fld"><label for="bkFile">Backup file (.dump)</label><input id="bkFile" type="file" accept=".dump,.backup" required></div>
         <div class="fld"><label for="bkConfirm">Type RESTORE to confirm</label><input id="bkConfirm" type="text" autocomplete="off" placeholder="RESTORE" required></div>
         <div class="acts"><button class="btn" type="submit" ${BK.busy ? "disabled" : ""}>Restore database</button></div></form>
     </div>`;
@@ -241,7 +241,7 @@ document.addEventListener("click", async e => {
   try {
     const r = await fetch("/api/admin/system/backup", {credentials: "same-origin", headers: {"X-Requested-With": "itoc"}});
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || "HTTP " + r.status);
-    const name = (r.headers.get("content-disposition") || "").match(/filename="([^"]+)"/)?.[1] || "itoc-backup.sql";
+    const name = (r.headers.get("content-disposition") || "").match(/filename="([^"]+)"/)?.[1] || "itoc-backup.dump";
     const url = URL.createObjectURL(await r.blob()), a = document.createElement("a");
     a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 10000);
@@ -252,7 +252,7 @@ document.addEventListener("click", async e => {
 document.addEventListener("submit", async e => {
   const f = e.target.closest("[data-bk-form]"); if (!f) return; e.preventDefault();
   const file = document.getElementById("bkFile").files[0], conf = document.getElementById("bkConfirm").value;
-  if (!file) { BK.msg = {ok: false, t: "Choose a .sql file first."}; render(false); return; }
+  if (!file) { BK.msg = {ok: false, t: "Choose a .dump file first."}; render(false); return; }
   if (conf.trim() !== "RESTORE") { BK.msg = {ok: false, t: "Type RESTORE to confirm."}; render(false); return; }
   if (!window.confirm("The restore will REPLACE the entire database with the content of " + file.name + ". Continue?")) return;
   const fd = new FormData(); fd.append("file", file); fd.append("confirm", conf);

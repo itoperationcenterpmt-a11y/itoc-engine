@@ -1,5 +1,6 @@
 """ManageEngine ServiceDesk Plus: sinkron API v3 (inkremental) + impor Excel ekspor/1_Dashboard_Service_Desk.
 URL, token (nama env), pemetaan field, dan ukuran halaman dari data_source.config."""
+import logging
 import json
 import os
 import re
@@ -15,6 +16,8 @@ from .excel import Workbook, pdt, s, num
 
 COLS = ["id", "mode", "requester", "site", "category", "subcategory", "subject", "technician", "sla_name", "impact", "priority", "urgency",
         "created_at", "resolved_at", "onhold_h", "status", "desc_empty"]
+
+log = logging.getLogger("itoc.manageengine")
 
 
 def upsert(db: Session, rows: list[dict], source: str) -> int:
@@ -201,6 +204,9 @@ def _remove_missing(db: Session, live: set[str]) -> int:
         return 0
     local = db.scalars(select(Ticket.id).where(Ticket.source == "api")).all()
     gone = [i for i in local if i not in live]
+    if len(local) > 50 and len(gone) > max(50, len(local) * 0.05):   # many tickets missing at once looks like a filtered list (view or technician rights), not deletions: keep them
+        log.warning("ManageEngine: %d of %d tickets missing from the ID list; nothing removed", len(gone), len(local))
+        return 0
     for i in range(0, len(gone), 1000):
         db.execute(delete(Ticket).where(Ticket.source == "api", Ticket.id.in_(gone[i:i + 1000])))
     return len(gone)

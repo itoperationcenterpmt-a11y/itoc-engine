@@ -261,22 +261,47 @@ function toggleSec(i, force) {
 }
 const RELOAD = ["tab", "preset", "from", "to", "sf", "site", "cmp", "sensor", "rpreset", "rkind", "rsecs", "kind", "dstat", "grp", "dtype", "rgrp", "rtech", "risp"];
 let seq = 0;
-async function render(reload) {
-  writeHash(); renderShell(!!reload);
+/* Background refresh of the page in view: every ui.auto_refresh_sec seconds (0 = off), silent (no dimming), kept old content on failure.
+   The "Updated HH:MM" stamp in the page header shows the last good load and turns amber when it failed or is older than 3 intervals. */
+const AUTO = {left: 90, ok: 0, at: "", fail: false, err: ""}, AUTO_SKIP = ["admin", "report", "insight", "jadwal"];
+const autoSec = () => { const v = CFG && CFG.params["ui.auto_refresh_sec"]; return v == null || v === "" || isNaN(+v) ? 90 : +v > 0 ? Math.max(30, +v) : 0; };
+function stampUpd() {
+  const el = $("pstamp"); if (!el) return;
+  const iv = autoSec(), skip = AUTO_SKIP.includes(S.tab), old = !skip && AUTO.ok && Date.now() - AUTO.ok > 3e3 * (iv || 90), bad = !!AUTO.ok && (AUTO.fail || old);
+  const txt = !AUTO.ok || S.tab === "admin" ? "" : "Updated " + AUTO.at + (AUTO.fail ? " · refresh failed" : old ? " · may be out of date" : iv && !skip ? " · auto " + iv + "s" : "");
+  const tip = !txt ? "" : AUTO.fail ? "The last automatic refresh failed (" + AUTO.err + "). The figures shown are from " + AUTO.at + "." : old ? "These figures have not been refreshed for a while." : "Time of the last successful load." + (iv && !skip ? " Refreshes every " + iv + " s while this tab is open." : "");
+  if (el.textContent !== txt) el.textContent = txt;
+  if (el.title !== tip) el.title = tip;
+  if (el.hidden !== !txt) el.hidden = !txt;
+  if (el.classList.contains("stale") !== bad) el.classList.toggle("stale", bad);
+}
+function autoTick() {
+  const iv = autoSec(); if (!iv || --AUTO.left > 0) return;
+  const a = document.activeElement, v = $("view");
+  const busy = AUTO_SKIP.includes(S.tab) || S.layEdit || S.hoForm || S.closing || v.classList.contains("loading") || document.querySelector("dialog[open]") || !$("sheet").hidden || document.querySelector(".ph-pop:not([hidden])")
+    || (a && (a.isContentEditable || ["INPUT", "SELECT", "TEXTAREA"].includes(a.tagName))) || String(window.getSelection() || "");
+  if (busy) { AUTO.left = 5; return; }                       // try again shortly, once the user is done
+  AUTO.left = iv; render(true, true);
+}
+async function render(reload, silent) {
+  writeHash(); if (!silent) renderShell(!!reload);
   const tab = S.tab;
   if (reload) {
     const q = new URLSearchParams({from: S.from, to: S.to, shift: S.sf, site: S.site, cmp: S.cmp, sensor: S.sensor, preset: S.rpreset, rkind: S.rkind === "custom" ? ((S.rsecs || []).length ? "custom:" + S.rsecs.join(",") : "summary") : (S.rkind || "summary"), kind: S.kind, dstat: S.dstat, grp: S.grp, dtype: S.dtype, ...ticketQ()}), my = ++seq;
-    $("view").classList.add("loading"); $("view").setAttribute("aria-busy", "true");
-    try { const v = await api(`/api/view/${S.tab}?${q}`); if (my !== seq) return; V = v; }
-    catch (e) { if (my === seq) { $("view").innerHTML = `<div class="grid"><section class="panel c12">${empty(esc(e.message))}</section></div>`; } return; }
-    finally { if (my === seq) { $("view").classList.remove("loading"); $("view").removeAttribute("aria-busy"); } }
-    renderShell();
+    if (!silent) { $("view").classList.add("loading"); $("view").setAttribute("aria-busy", "true"); }
+    try { const v = await api(`/api/view/${S.tab}?${q}`); if (my !== seq) return; V = v; Object.assign(AUTO, {ok: Date.now(), at: hm(nowMs()), fail: false, err: "", left: autoSec() || 90}); }
+    catch (e) {
+      if (my === seq) { AUTO.fail = true; AUTO.err = e.message; if (!silent) { AUTO.ok = 0; $("view").innerHTML = `<div class="grid"><section class="panel c12">${failed(e.message, "page")}</section></div>`; } stampUpd(); }
+      return;
+    }
+    finally { if (my === seq && !silent) { $("view").classList.remove("loading"); $("view").removeAttribute("aria-busy"); } }
+    renderShell(); stampUpd();
   }
   try {
     await ensurePage(tab);
     if (S.tab !== tab) return;                                   // the user moved to another page while the script loaded
     $("view").innerHTML = VIEWS[S.tab](); $("view").dataset.tab = S.tab; if (S.tab === "admin" && !CFG.me.is_admin) lockAdmin(); applyLayout(); markAllLoc(); kpiCols(); groupSections(); devMaps(); showWantedPanel(); if (S.tab === "jadwal") { const td = $("view").querySelector(".sched .h.today"); if (td && td.scrollIntoView) td.scrollIntoView({inline: "center", block: "nearest"}); } if (WALL.on) requestAnimationFrame(() => buildWallSlides(WALL._keepIdx)); WALL._keepIdx = false;
-  } catch (e) { console.error(e); $("view").innerHTML = `<div class="grid"><section class="panel c12">${empty("Could not display the page: " + esc(e.message))}</section></div>`; }
+  } catch (e) { console.error(e); $("view").innerHTML = `<div class="grid"><section class="panel c12">${failed("Could not display the page: " + e.message, "page")}</section></div>`; }
 }
 /* On the summary pages a location filter cannot split every source (NDR, XDR, surveillance inventory, the Wi-Fi 24-hour trend): those panels say so. */
 const ALL_LOC_PANELS = /\b(NDR|XDR|CCTV)\b|cameras?\b|surveillance|threat|firewall|client trend|clients · 24/i;
@@ -301,7 +326,7 @@ async function downloadReport(kind, btn) {
   btn.disabled = true; btn.textContent = "Preparing…";
   try {
     const r = await fetch(`/api/report/${kind}?${q}`, {credentials: "same-origin"});
-    if (!r.ok) { let msg = r.statusText; try { const j = await r.json(); if (typeof j.detail === "string") msg = j.detail; } catch (_) {} throw new Error(msg); }
+    if (!r.ok) { let msg = r.statusText || "Server error (HTTP " + r.status + ")"; try { const j = await r.json(); if (typeof j.detail === "string") msg = j.detail; } catch (_) {} throw new Error(msg); }
     const blob = await r.blob(), a = document.createElement("a"), cd = r.headers.get("content-disposition") || "", nm = (cd.match(/filename="([^"]+)"/) || [])[1];
     a.href = URL.createObjectURL(blob); a.download = nm || "laporan." + kind; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   } finally { btn.innerHTML = old; btn.disabled = false; }
@@ -355,10 +380,17 @@ function applyLayout() {
     return {key, blk, h2, i, s: byKey[key] ? byKey[key].sort : 1e6 + i};
   }).sort((a, b) => a.s - b.s || a.i - b.i);
   Object.keys(byKey).filter(k => k.startsWith("w-")).forEach((k, j) => {         // catalog widgets installed in this layout
-    try {                                                  // a catalog widget that fails to render is skipped and does not break the page
-      const w = widgetFind(k.slice(2)); if (!w || !widgetOk(w)) return;
+    let w;
+    try {                                                  // a catalog widget that fails to render shows an error card and does not break the page
+      w = widgetFind(k.slice(2)); if (!w || !widgetOk(w)) return;
       const {el, h2} = widgetBlock(w); blocks.push({key: k, blk: el, h2, i: 1e5 + j, s: byKey[k].sort});
-    } catch (e) { console.error("widget " + k, e); }
+    } catch (e) {
+      console.error("widget " + k, e);
+      const el = document.createElement("section"), sz = (w && w.size) || "c4", t = (w && w.title) || decodeURIComponent(k.slice(2));
+      el.className = "panel wblock " + sz; el.dataset.wkey = k; el.dataset.added = "1"; el.dataset.dsize = sz; el.dataset.dtitle = t;
+      el.innerHTML = `<header><h2>${esc(t)}</h2></header>${failed(e.message, "page")}`;
+      blocks.push({key: k, blk: el, h2: el.querySelector("h2"), i: 1e5 + j, s: byKey[k].sort});
+    }
   });
   blocks.sort((a, b) => a.s - b.s || a.i - b.i);
   blocks.forEach(({key, blk, h2}) => {
@@ -619,6 +651,7 @@ document.addEventListener("click", async e => {
     else if (b.id === "wallPlay") { WALL.paused = !WALL.paused; updateWallBar(); return; }
     else if (b.id === "wallRotBtn") { WALL.rotate = !WALL.rotate; updateWallBar(); return; }
     else if (d.wdot !== undefined) { showWallSlide(+d.wdot); return; }
+    else if (d.retry) { render(d.retry === "page"); return; }
     else if (b.id === "layBtn" || d.layopen !== undefined) { closePops(); set({layEdit: !S.layEdit, layRole: "", layProfile: curProfile()}); }
     else if (d.tvopen !== undefined) { closePops(); set({tab: "admin"}); admGoWhenReady("tvview"); }
     else if (b.id === "profNew") await profileNew();
@@ -813,14 +846,15 @@ setInterval(() => {
       if (WALL.slideLeft <= 0) wallStep(1);
     }
     updateWallBar();
-  }
+  } else autoTick();                                             // TV View has its own refresh countdown above
+  stampUpd();
 }, 1000);
 
 /* ---------- login & boot ---------- */
 function showLogin(msg, change) {
   $("app").hidden = true; $("login").hidden = false;
   const ssoErr = new URLSearchParams(location.search).get("sso_err");
-  const ssoErrMap = {not_registered: "Your SSO account is not registered yet. Contact an administrator.", domain_denied: "Your email domain is not permitted for SSO sign-in.", inactive: "Your account is currently disabled.", no_email: "Your SSO account did not send an email address. Contact an administrator.", email_unverified: "Your SSO email address is not verified.", expired_state: "SSO session expired. Please try again.", invalid_state: "Invalid SSO state. Please try again.", token_failed: "SSO authentication failed with identity provider."};
+  const ssoErrMap = {no_allowed_domains: "SSO is not set up completely (no allowed email domains). Contact an administrator.", no_id_token: "The identity provider did not return an ID token.", invalid_token: "The SSO sign-in could not be verified. Try again or contact an administrator.", not_registered: "Your SSO account is not registered yet. Contact an administrator.", domain_denied: "Your email domain is not permitted for SSO sign-in.", inactive: "Your account is currently disabled.", no_email: "Your SSO account did not send an email address. Contact an administrator.", email_unverified: "Your SSO email address is not verified.", expired_state: "SSO session expired. Please try again.", invalid_state: "Invalid SSO state. Please try again.", token_failed: "SSO authentication failed with identity provider."};
   const errTxt = msg || (ssoErr ? (ssoErrMap[ssoErr] || ("SSO sign-in error: " + ssoErr)) : "");
   const ssoBlock = LOGIN.sso_enabled ? `<div class="sso-sep"><span>or</span></div><a class="sso-btn" href="/api/auth/sso/login"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>Sign in with ${esc(LOGIN.sso_label || "Corporate SSO")}</a>` : "";
   const form = change
@@ -891,7 +925,7 @@ async function checkBuild() {
   } catch (e) { /* offline or logged out: try again later */ }
 }
 checkBuild(); setInterval(checkBuild, 120000);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) checkBuild(); });
+document.addEventListener("visibilitychange", () => { if (document.hidden) return; checkBuild(); const iv = autoSec(); if (iv && AUTO.ok && Date.now() - AUTO.ok > iv * 1000) AUTO.left = Math.min(AUTO.left, 2); });   // back on the tab: catch up soon
 
 /* Dashboard profiles: create (copy of the selected one), rename, delete. Only Super Admin sees these in Customize. */
 const profName = k => ((CFG.profiles || []).find(p => p.key === k) || {}).name || k;

@@ -23,11 +23,20 @@ const hm = ms => { const d = new Date(ms); return pad(d.getUTCHours()) + ":" + p
 /* Session = HttpOnly cookie from the server (not readable by JavaScript). The X-Requested-With header is required for data changes (CSRF protection). */
 async function api(path, o = {}) {
   const h = Object.assign({"X-Requested-With": "itoc"}, o.body && !(o.body instanceof FormData) ? {"Content-Type": "application/json"} : {});
-  const r = await fetch(path, Object.assign({credentials: "same-origin"}, o, {headers: h}));
-  const j = (r.headers.get("content-type") || "").includes("json") ? await r.json() : null;
+  let r, j = null;
+  try { r = await fetch(path, Object.assign({credentials: "same-origin"}, o, {headers: h})); }
+  catch (_) { throw new Error("Can't reach the server. Check your connection."); }
+  if ((r.headers.get("content-type") || "").includes("json")) { try { j = await r.json(); } catch (_) { if (r.ok) throw new Error("The server sent a response that could not be read."); } }
   if (r.status === 401 && !path.startsWith("/api/auth/login")) { logout(j && j.detail); throw new Error("Sesi berakhir"); }
-  if (!r.ok) throw new Error(j ? (typeof j.detail === "string" ? j.detail : (j.detail || []).map(x => x.msg || x).join("; ")) : r.statusText);
+  if (!r.ok) throw new Error(apiErr(r, j));
   return j;
+}
+/* readable error text: a plain detail, FastAPI 422 details as "field: message", otherwise the HTTP status */
+function apiErr(r, j) {
+  const d = j && j.detail;
+  if (typeof d === "string" && d.trim()) return d;
+  if (Array.isArray(d) && d.length) return d.map(x => { if (!x || typeof x !== "object") return String(x); const f = (x.loc || []).filter(p => !["body", "query", "path"].includes(p)).join("."); return (f ? f + ": " : "") + (x.msg || "invalid value"); }).join("; ");
+  return r.statusText || "Server error (HTTP " + r.status + ")";
 }
 const send = (path, body, method = "POST") => api(path, {method, body: body instanceof FormData ? body : JSON.stringify(body)});
 

@@ -1,6 +1,7 @@
 """Admin: CRUD generik untuk semua tabel master, parameter, pengguna, audit. Setiap perubahan tercatat di audit_log
 dan langsung membatalkan cache konfigurasi sehingga semua halaman dihitung ulang."""
 from datetime import date, datetime
+import re
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import func, inspect, select, String, Integer, SmallInteger, Float, Boolean, BigInteger, Text, Date, DateTime
@@ -101,8 +102,35 @@ def master_list(key: str, db: Session = Depends(get_db)):
             "rows": [{c.key: _ser(getattr(r, c.key)) for c in cols} for r in rows]}
 
 
+_PROTECTED_ENV = re.compile(r"^(ITOC_|DB_|BACKUP_|POSTGRES|PG|TURNSTILE|AWS_|AZURE_|GOOGLE_)")
+
+
+def _check_source_config(cfg) -> None:
+    """data_source.config lewat CRUD generik: URL wajib lolos netguard (sama seperti Admin → Integrasi) dan nama variabel kredensial (*_env)
+    tidak boleh menunjuk rahasia aplikasi (mis. ITOC_JWT_SECRET), supaya konektor tidak bisa dipakai mengirim rahasia ke server lain."""
+    from ..netguard import check_url
+    if cfg is None:
+        return
+    if not isinstance(cfg, dict):
+        raise HTTPException(422, "config must be a JSON object")
+    for k, v in cfg.items():
+        if k.endswith("_env"):
+            if not isinstance(v, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", v) or _PROTECTED_ENV.match(v):
+                raise HTTPException(422, f"config.{k}: not an allowed environment variable name")
+        urls = [v] if (k == "url" or k.endswith("_url")) and isinstance(v, str) and v.strip() else []
+        if k == "servers" and isinstance(v, list):
+            urls = [(x.split("|") + [""])[1].strip() if "|" in x else x.strip() for x in v if isinstance(x, str) and x.strip()]
+        for x in urls:
+            try:
+                check_url(x, f"config.{k}")
+            except ValueError as e:
+                raise HTTPException(422, str(e))
+
+
 def _save(key, data: dict, db: Session, user: User, obj=None):
     model, label, cols = _meta(key)
+    if key == "data_source" and "config" in data:
+        _check_source_config(data["config"])
     new = obj is None
     obj = obj or model()
     old_name = getattr(obj, "name", None) if key == "site" and not new else None
@@ -308,11 +336,10 @@ def param_set(key: str, body: ParamIn, db: Session = Depends(get_db), user: User
                 raise HTTPException(422, "Invalid image format (allowed: PNG, JPEG, WebP, ICO, SVG)")
             if m.group(1) == "svg+xml":
                 try:
-                    raw_svg = base64.b64decode(m.group(2)).decode("utf-8", errors="ignore").lower()
+                    raw_svg = base64.b64decode(m.group(2), validate=False)
                 except Exception:
                     raise HTTPException(422, "Invalid SVG payload")
-                if re.search(r"<script|javascript:|on[a-z]+\s*=", raw_svg):
-                    raise HTTPException(422, "SVG contains disallowed script or event attributes")
+                _check_svg(raw_svg)
     old = p.value
     p.value, p.updated_by = v, user.username
     _aud = lambda x: "(custom image)" if isinstance(x, str) and x.startswith("data:image/") else x
@@ -320,6 +347,42 @@ def param_set(key: str, body: ParamIn, db: Session = Depends(get_db), user: User
     db.commit()
     bump_config()
     return {"ok": True}
+
+
+_SVG_BAD = {"script", "foreignobject", "iframe", "object", "embed", "audio", "video", "handler", "listener", "set", "animate"}
+
+
+def _check_svg(raw: bytes) -> None:
+    """SVG branding diperiksa dengan parser XML (bukan regex): tolak DOCTYPE/entity, script, foreignObject, atribut on*, dan href ke luar
+    (hanya '#...' atau 'data:image/...' yang boleh). Bila tidak bisa di-parse, ditolak."""
+    import xml.etree.ElementTree as ET
+    try:
+        raw.decode("utf-8")                                       # UTF-8 only, so the DOCTYPE check below cannot be dodged with another encoding
+    except UnicodeDecodeError:
+        raise HTTPException(422, "The SVG must be UTF-8 text")
+    low = raw.lower()
+    if b"<!doctype" in low or b"<!entity" in low or b"<?xml-stylesheet" in low:
+        raise HTTPException(422, "SVG with DOCTYPE, entities or stylesheets is not allowed")
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError:
+        raise HTTPException(422, "The SVG could not be read (invalid XML)")
+    name = lambda t: t.rsplit("}", 1)[-1].lower() if isinstance(t, str) else ""
+    if name(root.tag) != "svg":
+        raise HTTPException(422, "The file is not an SVG image")
+    for el in root.iter():
+        if name(el.tag) in _SVG_BAD:
+            raise HTTPException(422, f"SVG element <{name(el.tag)}> is not allowed")
+        if name(el.tag) == "style" and re.search(r"@import|url\s*\(\s*['\"]?(?!#|data:image/)", el.text or "", re.I):
+            raise HTTPException(422, "SVG style with external references is not allowed")
+        for a, v in el.attrib.items():
+            an, val = name(a), (v or "").strip()
+            if an.startswith("on"):
+                raise HTTPException(422, "SVG event attributes (on...) are not allowed")
+            if an in ("href", "src") and not (val.startswith("#") or val.lower().startswith("data:image/")):
+                raise HTTPException(422, "SVG links to outside resources are not allowed")
+            if re.search(r"javascript:|url\s*\(\s*['\"]?(?!#|data:image/)", val, re.I):
+                raise HTTPException(422, "SVG attribute with script or external reference is not allowed")
 
 
 @router.get("/security-check")
