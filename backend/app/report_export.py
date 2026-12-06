@@ -17,7 +17,7 @@ STATUS_COLOR = {"On target": "1B7F3B", "Below target": "B42318", "Limited data":
 SEM = {"online": "0CA30C", "up": "0CA30C", "done": "0CA30C", "closed": "0CA30C", "met": "0CA30C", "within target": "0CA30C", "recording": "0CA30C", "reachable": "0CA30C",
        "down": "D03B3B", "offline": "D03B3B", "not met": "D03B3B", "over target": "D03B3B", "critical": "D03B3B", "high": "EB8A34", "open": "EB8A34",
        "interface issue": "F2B84B", "interface": "F2B84B", "medium": "F2B84B", "degraded": "F2B84B",
-       "maintenance": "9AA7B8", "insufficient data": "9AA7B8", "no status": "9AA7B8", "no data": "9AA7B8", "informational": "9AA7B8", "unknown": "9AA7B8", "low": "6B8FB8"}
+       "maintenance": "9AA7B8", "disabled": "9AA7B8", "enabled, not recording": "EB8A34", "insufficient data": "9AA7B8", "no status": "9AA7B8", "no data": "9AA7B8", "informational": "9AA7B8", "unknown": "9AA7B8", "low": "6B8FB8"}
 
 
 def color_of(name, i):
@@ -313,9 +313,9 @@ def to_xlsx(m: dict) -> bytes:
                 advance(ws, pg, r0 + 1, 17 * 20)
             anchor = TwoCellAnchor(editAs="twoCell")
             if left:
-                anchor._from, anchor.to = AnchorMarker(col=0, colOff=0, row=r0, rowOff=0), AnchorMarker(col=left_cols - 1, colOff=max(0, _px(width[left_cols]) - 8) * 9525, row=r0 + 16, rowOff=0)
+                anchor._from, anchor.to = AnchorMarker(col=0, colOff=0, row=r0, rowOff=5 * 9525), AnchorMarker(col=left_cols - 1, colOff=max(0, _px(width[left_cols]) - 8) * 9525, row=r0 + 16, rowOff=0)
             else:
-                anchor._from, anchor.to = AnchorMarker(col=left_cols, colOff=8 * 9525, row=r0, rowOff=0), AnchorMarker(col=XL_NCOL - 1, colOff=max(0, _px(width[XL_NCOL]) - 2) * 9525, row=r0 + 16, rowOff=0)
+                anchor._from, anchor.to = AnchorMarker(col=left_cols, colOff=8 * 9525, row=r0, rowOff=5 * 9525), AnchorMarker(col=XL_NCOL - 1, colOff=max(0, _px(width[XL_NCOL]) - 2) * 9525, row=r0 + 16, rowOff=0)
             bc.anchor = anchor
             ws.add_chart(bc)
         if s["charts"]:
@@ -378,6 +378,19 @@ def to_xlsx(m: dict) -> bytes:
 
 
 # ---------------------------------------------------------------- PDF
+def _chart_title(d, text, w, h, color, size=8.5):
+    """The title of a graph, shrunk (then cut) so it never runs past the graph's own width."""
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+    from reportlab.graphics.shapes import String
+    text = str(text)
+    room = w - 8
+    while size > 6.3 and stringWidth(text, "Helvetica-Bold", size) > room:
+        size -= .3
+    while len(text) > 8 and stringWidth(text, "Helvetica-Bold", size) > room:
+        text = text[:-2].rstrip() + "…"
+    d.add(String(4, h - 10, text, fontName="Helvetica-Bold", fontSize=size, fillColor=color))
+
+
 def _pdf_area(ch, w, h):
     """Traffic graph in the PRTG style: filled areas under the lines, light grid, few date labels, legend underneath."""
     import math
@@ -385,7 +398,7 @@ def _pdf_area(ch, w, h):
     from reportlab.lib import colors
     col = lambda c, a=1.0: (lambda x: colors.Color(x.red, x.green, x.blue, alpha=a))(colors.HexColor("#" + c))
     d = Drawing(w, h)
-    d.add(String(4, h - 10, ch["title"], fontName="Helvetica-Bold", fontSize=8.5, fillColor=col(NAVY)))
+    _chart_title(d, ch["title"], w, h, col(NAVY))
     labels, series, n = ch["labels"], ch["series"], len(ch["labels"])
     x0, y0, pw, ph = 40, 34, w - 52, h - 58
     vmax = max([v or 0 for s in series for v in s["values"]] + [0.0001])
@@ -482,7 +495,7 @@ def _pdf_chart(ch, w, h):
     from reportlab.lib import colors
     hx = lambda c: colors.HexColor("#" + c)
     d = Drawing(w, h)
-    d.add(String(4, h - 10, ch["title"], fontName="Helvetica-Bold", fontSize=8.5, fillColor=hx(NAVY)))
+    _chart_title(d, ch["title"], w, h, hx(NAVY))
     kind, series = ch["kind"], ch["series"]
     if kind == "prtg":
         return _pdf_prtg(ch, w, h)
@@ -490,10 +503,16 @@ def _pdf_chart(ch, w, h):
         return _pdf_area(ch, w, h)
     labels = [(l if len(l) <= 34 else l[:33] + "…") for l in ch["labels"]]
     data = [[v or 0 for v in se["values"]] for se in series]
+    if kind in ("bar", "stack", "line") and len(labels) > 12:                     # a daily graph: name every few categories so none run into each other
+        every = -(-len(labels) // (7 if w < 260 else 12))
+        labels = [lab if i % every == 0 else "" for i, lab in enumerate(labels)]
+    slot = (w - 50) / max(1, len(labels))
+    rotate = (len([x for x in labels if x]) > 8 and len(labels) <= 12) or max([len(x) for x in labels] + [0]) * 3.2 > slot
+    narrow = w < 260
     if kind == "donut":
-        size = h - 40
+        size = min(h - 34, 84) if narrow else h - 40
         p = Pie()
-        p.x, p.y, p.width, p.height = 14, 14, size, size
+        p.x, p.y, p.width, p.height = (6 if narrow else 14), 10, size, size
         p.data = data[0]
         p.slices.strokeColor = colors.white
         p.slices.strokeWidth = 1
@@ -502,17 +521,19 @@ def _pdf_chart(ch, w, h):
         d.add(p)
         tot = sum(data[0]) or 1
         for i, lab in enumerate(labels[:10]):
-            y = h - 34 - i * 13
-            d.add(Rect(size + 30, y - 1, 7, 7, fillColor=hx(color_of(labels[i], i)), strokeColor=None))
-            d.add(String(size + 42, y, f"{lab}: {fmt(data[0][i], 'n')} ({data[0][i] / tot * 100:.0f}%)", fontName="Helvetica", fontSize=7.5))
+            y = h - 34 - i * (10 if narrow else 13)
+            lx = size + (14 if narrow else 30)
+            d.add(Rect(lx, y - 1, 6 if narrow else 7, 6 if narrow else 7, fillColor=hx(color_of(labels[i], i)), strokeColor=None))
+            d.add(String(lx + (9 if narrow else 12), y, f"{lab[:22] if narrow else lab}: {fmt(data[0][i], 'n')} ({data[0][i] / tot * 100:.0f}%)", fontName="Helvetica", fontSize=6.5 if narrow else 7.5))
         return d
     if kind == "hbar":
         b = HorizontalBarChart()
-        b.x, b.y, b.width, b.height = 150, 12, w - 165, h - 36
+        lab_w = min(150, w * .45)
+        b.x, b.y, b.width, b.height = lab_w, 12, w - lab_w - 14, h - 36
         b.data = [list(reversed(row)) for row in data]
-        b.categoryAxis.categoryNames = list(reversed(labels))
+        b.categoryAxis.categoryNames = [(x if len(x) <= int(lab_w / 3.1) else x[:int(lab_w / 3.1) - 1] + "…") for x in reversed(labels)]
         b.categoryAxis.labels.boxAnchor, b.categoryAxis.labels.dx = "e", -3
-        b.categoryAxis.labels.fontSize = 6.5
+        b.categoryAxis.labels.fontSize = 6 if narrow else 6.5
         b.valueAxis.labels.fontSize = 6.5
         b.valueAxis.valueMin = 0
         b.barSpacing = 1
@@ -526,7 +547,7 @@ def _pdf_chart(ch, w, h):
         for i in range(len(data)):
             b.lines[i].strokeColor = hx(PAL[i % len(PAL)])
             b.lines[i].strokeWidth = 1.5
-        if len(labels) > 8:
+        if rotate:
             b.categoryAxis.labels.angle = 50
             b.categoryAxis.labels.boxAnchor = "ne"
             b.categoryAxis.labels.dx, b.categoryAxis.labels.dy = -2, -2
@@ -541,10 +562,12 @@ def _pdf_chart(ch, w, h):
         b.groupSpacing = 3
         if kind == "stack":
             b.categoryAxis.style = "stacked"
-        if len(labels) > 8:
+        if rotate:
             b.categoryAxis.labels.angle = 50
             b.categoryAxis.labels.boxAnchor = "ne"
             b.categoryAxis.labels.dx, b.categoryAxis.labels.dy = -2, -2
+    short = lambda v: (f"{v / 1e6:g}M" if abs(v) >= 1e6 else f"{v / 1e3:g}k" if abs(v) >= 1e4 else f"{v:g}")
+    b.valueAxis.labelTextFormat = short
     for ax in (b.categoryAxis, b.valueAxis):
         ax.labels.fontName = "Helvetica"
         ax.labels.fillColor = hx("33445C")
@@ -554,11 +577,14 @@ def _pdf_chart(ch, w, h):
             b.bars[j].strokeColor = None
     d.add(b)
     if len(series) > 1:
-        lx = 40
+        lx, ly = (6 if narrow else 40), 3
         for i, se in enumerate(series):
-            d.add(Rect(lx, 3, 7, 7, fillColor=hx(series[i].get("color") or color_of(se["name"], i)), strokeColor=None))
-            d.add(String(lx + 9, 3, se["name"], fontName="Helvetica", fontSize=7))
-            lx += 20 + len(se["name"]) * 4
+            step = (14 + len(se["name"]) * 3.2) if narrow else (20 + len(se["name"]) * 4)
+            if lx + step > w and lx > 40:
+                lx, ly = (6 if narrow else 40), ly + 8
+            d.add(Rect(lx, ly, 6 if narrow else 7, 6 if narrow else 7, fillColor=hx(series[i].get("color") or color_of(se["name"], i)), strokeColor=None))
+            d.add(String(lx + 8, ly, se["name"], fontName="Helvetica", fontSize=6 if narrow else 7))
+            lx += step
     return d
 
 
@@ -591,7 +617,7 @@ def _pdf_cards(cards, P, W):
     return out
 
 
-def _pdf_widths(t, W, bulk=False):
+def _pdf_widths(t, W, bulk=False, natural=False, minimum=False):
     """Column widths in points from the content: numbers get what they need, text columns share the rest and wrap; nothing is cut or overflows."""
     from reportlab.pdfbase.pdfmetrics import stringWidth
     fs, pad = (6.5 if bulk else 7.5), 12
@@ -608,6 +634,10 @@ def _pdf_widths(t, W, bulk=False):
         else:
             nat.append(max(cw, hw) + pad)
             low.append(nat[-1])
+    if natural:
+        return nat
+    if minimum:
+        return low                                              # numbers keep their width, only text columns can narrow (and wrap)
     tot = sum(nat)
     texts = [i for i, k in enumerate(t["kinds"]) if k == "t"] or list(range(len(nat)))
     if tot <= W:
@@ -642,6 +672,8 @@ def to_pdf(m: dict) -> bytes:
           "cbr": ParagraphStyle("cbr", fontName="Helvetica", fontSize=6.5, leading=7.6, alignment=2),
           "ch": ParagraphStyle("ch", fontName="Helvetica-Bold", fontSize=7.5, leading=9, textColor=colors.white),
           "chr": ParagraphStyle("chr", fontName="Helvetica-Bold", fontSize=7.5, leading=9, textColor=colors.white, alignment=2),
+          "h1c": ParagraphStyle("h1c", fontName="Helvetica-Bold", fontSize=15, leading=18, textColor=hx(NAVY)),
+          "h2c": ParagraphStyle("h2c", fontName="Helvetica-Bold", fontSize=10.5, leading=13, textColor=hx(NAVY)),
           "valsm": ParagraphStyle("valsm", fontName="Helvetica-Bold", fontSize=11, leading=14, textColor=hx(NAVY)),
           "ct": ParagraphStyle("ct", fontName="Helvetica-Bold", fontSize=9.5, leading=12, textColor=hx(NAVY)),
           "cs": ParagraphStyle("cs", fontName="Helvetica", fontSize=9, leading=11, textColor=hx(MUTED)),
@@ -654,22 +686,23 @@ def to_pdf(m: dict) -> bytes:
     GLYPH = {"\u2212": "-", "\u2265": ">=", "\u2264": "<=", "\u2192": "->", "\u2713": "", "\u25b2": "+", "\u25bc": "-"}      # characters the built-in PDF font does not have
     clean = lambda s: "".join(GLYPH.get(ch, ch) for ch in str(s))
     P = lambda t, s: Paragraph(escape(clean(t)), st[s])
-    head = [P(m["title"], "h1"), Spacer(1, 3), P(f"{m['subtitle']} · {m['period']}", "h2"), P(" · ".join(m["filters"]), "sub"), P(f"Generated {m['generated']} by {m['by']}", "sub")]
+    head = [P(m["title"], "h1c"), P(f"{m['subtitle']} · {m['period']}", "h2c"), P(" · ".join(m["filters"]) + f" · Generated {m['generated']} by {m['by']}", "sub")]
     logo = Path(__file__).resolve().parent.parent / "assets" / "logo.png"
     if logo.exists():
-        ht = Table([[Image(str(logo), 17 * mm, 17 * mm), head]], colWidths=[22 * mm, W - 22 * mm])
+        ht = Table([[Image(str(logo), 13 * mm, 13 * mm), head]], colWidths=[17 * mm, W - 17 * mm])
         ht.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("LEFTPADDING", (0, 0), (-1, -1), 0)]))
-        flow = [ht, Spacer(1, 8)]
+        flow = [ht, Spacer(1, 4)]
     else:
-        flow = head + [Spacer(1, 8)]
+        flow = head + [Spacer(1, 4)]
     for si, s in enumerate(m["sections"]):
         if si:
             flow.append(PageBreak())
-        flow.append(P(s["title"], "h2"))
+        if len(m["sections"]) > 1:
+            flow.append(P(s["title"], "h2"))
         for n in s["notes"]:
             flow.append(P(n, "note"))
         if s["notes"]:
-            flow.append(Spacer(1, 5))
+            flow.append(Spacer(1, 3))
 
         def kcell(k):
             col = STATUS_COLOR.get(k.get("status", ""))
@@ -690,8 +723,8 @@ def to_pdf(m: dict) -> bytes:
             cells = [kcell(k) for k in row] + [""] * (4 - len(row))
             t = Table([cells], colWidths=[W / 4] * 4)
             t.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), .5, hx(LINE)), ("INNERGRID", (0, 0), (-1, -1), .5, hx(LINE)), ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                                   ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F6F8FA")), ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]))
-            flow += [t, Spacer(1, 4)]
+                                   ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F6F8FA")), ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4)]))
+            flow += [t, Spacer(1, 3)]
         cw = (W - 6) / 2
         grp_n = {}
         for c in s["charts"]:
@@ -710,23 +743,57 @@ def to_pdf(m: dict) -> bytes:
             lt.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]))
             flow.append(lt)
         s = {**s, "charts": [c for c in s["charts"] if c["kind"] != "prtg"]}
-        for i in range(0, len(s["charts"]), 2):
-            row = [_pdf_chart(c, cw, 165) for c in s["charts"][i:i + 2]]
-            row += [""] * (2 - len(row))
-            gt = Table([row], colWidths=[cw + 3, cw + 3])
-            gt.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0), ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 2)]))
+        nch = len(s["charts"])
+        per = 2 if nch <= 2 else 4 if nch % 4 == 0 or nch >= 7 else 3             # more across, so a whole area fits one page
+        ch_h = 150 if per == 2 else 125 if per == 3 else 120
+        for i in range(0, nch, per):
+            row = [_pdf_chart(c, W / per - 4, ch_h) for c in s["charts"][i:i + per]]
+            row += [""] * (per - len(row))
+            gt = Table([row], colWidths=[W / per] * per)
+            gt.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0), ("TOPPADDING", (0, 0), (-1, -1), 1), ("BOTTOMPADDING", (0, 0), (-1, -1), 1)]))
             flow.append(gt)
-        for t in s["tables"]:
-            if t.get("pdf") is False:
-                continue
-            ttl = P(t["title"], "h3")
+        def build_table(t, width):
             bulk = bool(t.get("bulk"))
+            small = width < W * .6
             num = lambda c: t["kinds"][c] != "t"
             data = [[P(h, "chr" if num(c) else "ch") for c, h in enumerate(t["heads"])]] + [[P((fmt(v, t["kinds"][c]) if not bulk or c != 3 or t.get("nocut") else str(v or "")[:110]), ("cbr" if bulk else "cr") if num(c) else ("cb" if bulk else "c")) for c, v in enumerate(row)] for row in t["rows"]]
             wts = t.get("widths")
-            tb = Table(data, colWidths=[W * w / sum(wts) for w in wts] if wts else _pdf_widths(t, W, bulk), repeatRows=1, hAlign="LEFT")
+            tb = Table(data, colWidths=[width * w / sum(wts) for w in wts] if wts else _pdf_widths(t, width, bulk), repeatRows=1, hAlign="LEFT")
+            pad = 1.2 if bulk else 1.6 if small else 3
             tb.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), hx(NAVY)), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F6F8FA")]),
-                                    ("LINEBELOW", (0, 0), (-1, -1), .25, hx(LINE)), ("TOPPADDING", (0, 0), (-1, -1), 1.2 if bulk else 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 1.2 if bulk else 3)]))
+                                    ("LINEBELOW", (0, 0), (-1, -1), .25, hx(LINE)), ("TOPPADDING", (0, 0), (-1, -1), pad), ("BOTTOMPADDING", (0, 0), (-1, -1), pad)]))
+            return tb
+
+        is_small = lambda t: not t.get("bulk") and not t.get("widths") and len(t["heads"]) <= 8 and len(t["rows"]) <= 14
+        todo = [t for t in s["tables"] if t.get("pdf") is not False]
+        while todo:
+            t = todo.pop(0)
+            group, nats, lows, avail = [t], [], [], 0
+            if is_small(t):
+                for k in (3, 2):                                 # as many small tables as fit in one row, text columns narrowing before numbers do
+                    cand = [t] + todo[:k - 1]
+                    if len(cand) == k and all(is_small(x) for x in cand):
+                        nats = [sum(_pdf_widths(x, W, False, True)) for x in cand]
+                        lows = [sum(_pdf_widths(x, W, False, False, True)) for x in cand]
+                        avail = W - 14 * (k - 1)
+                        if sum(lows) <= avail:
+                            group = cand
+                            break
+            if len(group) > 1:
+                del todo[:len(group) - 1]
+                slack = [n - l for n, l in zip(nats, lows)]
+                if sum(nats) <= avail:
+                    shares = [n * min(1.4, avail / sum(nats)) for n in nats]
+                else:
+                    extra = avail - sum(lows)
+                    shares = [l + (extra * s / sum(slack) if sum(slack) else 0) for l, s in zip(lows, slack)]
+                cells = [[P(x["title"], "h3"), build_table(x, w)] for x, w in zip(group, shares)]
+                pt = Table([cells], colWidths=[w + 14 for w in shares[:-1]] + [shares[-1]])
+                pt.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0), ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0)]))
+                flow.append(KeepTogether([pt]))
+                continue
+            ttl = P(t["title"], "h3")
+            tb = build_table(t, W)
             flow.append(KeepTogether([ttl, tb]) if len(t["rows"]) <= 14 else [ttl, tb][0])
             if len(t["rows"]) > 14:
                 flow.append(tb)

@@ -1043,6 +1043,9 @@ def build(db, cfg, user, f, kind="full", preset="standar"):
         empty = [s_ for s_ in secs if not s_["kpis"] and not s_["charts"] and not s_["tables"]]
         omitted = [f"{s_['title']} ({(s_['notes'] or ['no data'])[0].rstrip('.')})" for s_ in empty]
         secs = [s_ for s_ in secs if s_ not in empty]
+    seen = set()                                                                # the same note in several areas (Interface Issue) is said once
+    for s_ in secs:
+        s_["notes"] = [n for n in s_["notes"] if n not in seen and not seen.add(n)]
     single = len(allowed) == 1 and spec.get("sections")
     for s in secs:
         s["prefix"] = spec["prefix"] if single and spec.get("prefix") and s["key"] != "announcer" else s["title"]
