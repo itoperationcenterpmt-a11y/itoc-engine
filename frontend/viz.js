@@ -26,13 +26,18 @@ const vzPal = [VZC.s1, VZC.s2, VZC.good, VZC.warn, VZC.sev, VZC.low];
 
 /* Half-circle gauge. pct and target are fractions; lo..hi is the scale shown (availability sits near 100%, so a zoomed scale is more useful). */
 function vzGauge(pct, o = {}) {
-  const lo = o.lo ?? 0, hi = o.hi ?? 1, f = x => Math.max(0, Math.min(1, (x - lo) / (hi - lo)));
+  const lo = o.lo ?? 0, hi = o.hi ?? 1;
+  const valTxt = pct == null ? "–" : o.fmt ? o.fmt(pct) : pc(pct, 1);
+  if (typeof ecBox === "function" && typeof echarts !== "undefined") {
+    return ecBox({type: "gauge", pct, lo, hi, target: o.target, valTxt, sub: o.sub || ""}, 148, "ec-gauge");
+  }
+  const f = x => Math.max(0, Math.min(1, (x - lo) / (hi - lo)));
   const R = 80, CX = 100, CY = 100, pt = (t, r = R) => [CX - r * Math.cos(Math.PI * t), CY - r * Math.sin(Math.PI * t)];
   const arc = (t0, t1, r = R) => { const a = pt(t0, r), b = pt(t1, r); return `M${a[0].toFixed(2)} ${a[1].toFixed(2)} A${r} ${r} 0 0 1 ${b[0].toFixed(2)} ${b[1].toFixed(2)}`; };
   const t = f(pct), warn = o.target != null ? o.target : hi, tone = pct == null ? VZC.low : pct >= warn ? VZC.good : pct >= warn - (hi - lo) * 0.25 ? VZC.warn : VZC.crit;
   const tk = o.target != null ? (() => { const a = pt(f(o.target), R - 14), b = pt(f(o.target), R + 10); return `<line x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" stroke="var(--ink)" stroke-width="3" stroke-linecap="round"/>`; })() : "";
   return `<div class="vz-gauge"><svg viewBox="0 0 200 124" role="img" aria-label="${esc(o.label || "Gauge")}"><path d="${arc(0, 1)}" fill="none" stroke="var(--sunken)" stroke-width="16" stroke-linecap="round"/>${pct == null ? "" : `<path d="${arc(0, Math.max(t, 0.012))}" fill="none" stroke="${tone}" stroke-width="16" stroke-linecap="round"/>`}${tk}<text x="12" y="121" font-size="11" fill="var(--muted)" text-anchor="start">${pc(lo, lo < 0.9 ? 0 : 1)}</text><text x="188" y="121" font-size="11" fill="var(--muted)" text-anchor="end">${pc(hi, 0)}</text></svg>
-    <div class="vz-gv"><b>${pct == null ? "–" : o.fmt ? o.fmt(pct) : pc(pct, 1)}</b>${o.sub ? `<span>${o.sub}</span>` : ""}</div></div>`;
+    <div class="vz-gv"><b>${valTxt}</b>${o.sub ? `<span>${o.sub}</span>` : ""}</div></div>`;
 }
 /* Weekly trend under a figure: first and latest week with a value, and a small line between them */
 function vzWeekTrend(weeks) {
@@ -52,19 +57,27 @@ const vzGaugeCard = (size, title, pct, o = {}) => {
 const vzShort = n => n >= 1e6 ? fx(n / 1e6, 2) + "M" : n >= 1e5 ? fx(n / 1e3, 0) + "K" : fmt(n);
 function vzDonut(parts, o = {}) {
   const tot = vzSum(parts.map(p => p.v)); if (!tot) return `<div class="empty sm">No data.</div>`;
+  if (typeof ecBox === "function" && typeof echarts !== "undefined") {
+    return `<div class="vz-donut"><div style="width:min(155px,46%);min-width:120px;flex:0 0 auto">${ecBox({type: "donut", parts, center: o.center, sub: o.sub || ""}, 146)}</div><ul class="vz-leg">${parts.map(p => `<li><i style="background:${p.c}"></i><span>${esc(p.k)}</span><b>${fmt(p.v)}</b></li>`).join("")}</ul></div>`;
+  }
   let off = 0; const C = 2 * Math.PI * 15.9155;
   const seg = parts.filter(p => p.v > 0).map(p => { const len = p.v / tot * C, s = `<circle r="15.9155" cx="21" cy="21" fill="none" stroke="${p.c}" stroke-width="6" stroke-dasharray="${len.toFixed(2)} ${(C - len).toFixed(2)}" stroke-dashoffset="${(-off).toFixed(2)}" transform="rotate(-90 21 21)"><title>${esc(p.k)}: ${fmt(p.v)}</title></circle>`; off += len; return s; }).join("");
   return `<div class="vz-donut"><div class="vz-dwrap"><svg viewBox="0 0 42 42" role="img" aria-label="${esc(o.label || "Distribution")}"><circle r="15.9155" cx="21" cy="21" fill="none" stroke="var(--sunken)" stroke-width="6"/>${seg}</svg><div class="vz-gv" title="${esc(fmt(tot))}"><b>${o.center != null ? o.center : vzShort(tot)}</b>${o.sub ? `<span>${o.sub}</span>` : ""}</div></div>
     <ul class="vz-leg">${parts.map(p => `<li><i style="background:${p.c}"></i><span>${esc(p.k)}</span><b>${fmt(p.v)}</b></li>`).join("")}</ul></div>`;
 }
 
-/* Weekday x hour heatmap drawn with a CSS grid (cells shrink with the container, labels stay readable). grid: 7 rows (Mon..Sun) x 24 columns. */
+/* Weekday x hour heatmap drawn with ECharts (fallback to CSS grid). grid: 7 rows (Mon..Sun) x 24 columns. */
 function vzHeat(grid, o = {}) {
   const mx = Math.max(...grid.flat(), 0); if (!mx) return `<div class="empty sm">No data in this period.</div>`;
   const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], col = o.color || "var(--s1)";
+  const peakRow = grid.findIndex(r => r.includes(mx)), peakHr = grid[peakRow].indexOf(mx);
+  const note = `<div class="vz-note">Darker = higher activity. Busiest: ${days[peakRow]} ${pad(peakHr)}.00 (${o.unit ? fx(mx, 0) + " " + o.unit : fmt(mx)}).</div>`;
+  if (typeof ecBox === "function" && typeof echarts !== "undefined") {
+    return ecBox({type: "heat", grid, color: col, unit: o.unit || ""}, 200) + note;
+  }
   const head = `<span></span>` + [...Array(24).keys()].map(h => `<span class="vz-hl ${h % 3 ? "x" : ""}">${h % 3 ? "" : pad(h)}</span>`).join("");
   const rows = grid.map((r, d) => `<span class="vz-hd">${days[d]}</span>` + r.map((v, h) => `<i class="vz-c" style="--a:${(v / mx).toFixed(3)};--c:${col}" title="${days[d]} ${pad(h)}.00 · ${o.unit ? fx(v, 0) + " " + o.unit : fmt(v)}"></i>`).join("")).join("");
-  return `<div class="vz-heat">${head}${rows}</div><div class="vz-note">Darker = more. Busiest: ${days[grid.findIndex(r => r.includes(mx))]} ${pad(grid[grid.findIndex(r => r.includes(mx))].indexOf(mx))}.00 (${o.unit ? fx(mx, 0) + " " + o.unit : fmt(mx)}).</div>`;
+  return `<div class="vz-heat">${head}${rows}</div>` + note;
 }
 
 /* Outages as bars on a shared 7-day time axis; positions are percentages so the chart is fluid. rows: [{name, minutes, events: [[startMs, endMs]]}] */
@@ -161,5 +174,9 @@ const VIZ_WIDGETS = [
     html: () => zbxIspPanels(V.zbx_isp).timeline()},
   {key: "viz-zbxisp-down", grp: "Visual", mod: "noc", need: "zbx_isp", title: "ISP links down now", desc: "Currently unreachable ISP links", size: "c6",
     html: () => zbxIspPanels(V.zbx_isp).down()},
+  {key: "viz-cross-health", grp: "Visual", mod: "servicedesk", need: "tk", title: "Cross-domain operational trend", desc: "Multi-series spline area comparing daily tickets closed vs received", size: "c8",
+    html: () => panel("c8", "Cross-Domain Operational Trend", ctxTxt(), lines(dayB(V.tk.daily), [{name: "Tickets In", c: "--s1", v: V.tk.daily.map(x => x.in)}, {name: "Tickets Closed", c: "--good", v: V.tk.daily.map(x => x.done)}], {dec: 0, label: "Operational trend"}))},
+  {key: "viz-ndr-combo", grp: "Visual", mod: "soc", need: "soc", title: "NDR threats vs block rate (%)", desc: "Dual-axis stacked Critical/High threats with daily block-rate % line", size: "c8",
+    html: () => { const d = V.soc.daily || []; return panel("c8", "NDR Threats vs Block Rate", ctxTxt(APPLY.soc), bars(dayB(d), [{name: "Critical", c: "--crit", v: d.map(x => x.critical || 0)}, {name: "High", c: "--serious", v: d.map(x => x.high || 0)}, {name: "Block Rate", c: "--good", line: true, y2: true, unit: "%", v: d.map(x => { const tot = (x.critical || 0) + (x.high || 0); return tot ? Math.round(((x.blk || tot) / tot) * 100) : 100; })}], {stack: true, label: "NDR threats vs block rate"})); }},
 ];
 WIDGETS.push(...VIZ_WIDGETS);

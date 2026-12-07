@@ -82,6 +82,47 @@ def _soc(db, cfg, a, b):
     return cached(("soc", a, b), run)
 
 
+def _dev(db, cfg, st, dkind, dstat, full, grp="", dtype=""):
+    return cached(("dev", st, dkind, dstat, bool(full), grp, dtype), lambda: DEV.build(db, cfg, st, dkind, dstat, full=full, grp=grp, dtype=dtype))
+
+
+def _dev_hist(db, cfg, a, b, st, dkind, dtype="", grp=""):
+    return cached(("devh", a, b, st, dkind, dtype, grp), lambda: DEV.history(db, cfg, a, b, st, dkind, dtype, grp=grp))
+
+
+def _xdr(db, cfg, a, b, sev=""):
+    return cached(("xdr", a, b, sev), lambda: XDR.build(db, cfg, a, b, sev))
+
+
+def _cctv(db, cfg, grp="", dtype="", dstat="", kind="", full=False):
+    return cached(("cctv", grp, dtype, dstat, kind, bool(full)), lambda: CCTV.build(db, cfg, grp, dtype, dstat, kind) if full else CCTV.build(db, cfg, full=False))
+
+
+def _wifi(db, cfg, user, zone="", ssid="", band="", site="", a=None, b=None, light=False):
+    rk = "" if light else user.role_key
+    return cached(("wifi", rk, zone, ssid, band, site, a, b, bool(light)), lambda: WIFI.build(db, cfg, user, site=site, light=True) if light else WIFI.build(db, cfg, user, zone=zone, ssid=ssid, band=band, site=site, a=a, b=b))
+
+
+def _kuma(db, cfg, a, b, st):
+    return cached(("kuma", a, b, st), lambda: KUMA.build(db, cfg, a, b, st))
+
+
+def _zbx_isp(db, cfg, a, b, st, full=False):
+    return cached(("zbx_isp", a, b, st, bool(full)), lambda: ZBXISP.build(db, cfg, a, b, st, full=full))
+
+
+def _socfw(db, cfg, a, b, st):
+    return cached(("socfw", a, b, st), lambda: SOCFW.build(db, cfg, a, b, st))
+
+
+def _viz(db, cfg, a, b, st):
+    return cached(("viz", a, b, st), lambda: VIZ.build(db, cfg, a, b, _tsite(db, st) if st else None))
+
+
+def _insight(db, cfg, full, site, locked, no_sec):
+    return cached(("ins", bool(full), site, bool(locked), bool(no_sec)), lambda: INSIGHT.build(db, cfg, full=full, site=site, locked=locked, no_sec=no_sec))
+
+
 def ho_json(h: M.Handover) -> dict:
     return {"id": h.id, "at": ms(h.created_at), "date": iso(h.shift_date), "shift": h.shift_no, "cat": h.category, "prio": h.priority, "site": h.site,
             "ticket": h.ticket_id or "", "title": h.title, "body": h.body, "next": h.next_action or "", "by": h.created_by, "open": h.is_open,
@@ -150,18 +191,18 @@ def bundle(db: Session, cfg: Config, tab: str, f: Filt, user: M.User) -> dict:
             V["tk"], V["tk_prev"] = _tk(db, cfg, a, b, sh, st), _tk(db, cfg, pa, pb, sh, st)
         if ok("noc"):
             V["net"], V["net_prev"] = _net(db, cfg, a, b, sh, st), _net(db, cfg, pa, pb, sh, st)
-            V["zbx_isp"] = ZBXISP.build(db, cfg, a, b, st, full=False)
+            V["zbx_isp"] = _zbx_isp(db, cfg, a, b, st, full=False)
         if ok("soc"):
             V["soc"], V["soc_prev"] = _soc(db, cfg, a, b)["R"], _soc(db, cfg, pa, pb)["R"]
         if ok("devices"):
-            V["dev"] = DEV.build(db, cfg, st, "", "", full=False)
+            V["dev"] = _dev(db, cfg, st, "", "", full=False)
         if ok("cctv"):
-            V["cctv"] = CCTV.build(db, cfg, full=False)
+            V["cctv"] = _cctv(db, cfg, full=False)
         if ok("wifi"):
-            V["wifi"] = WIFI.build(db, cfg, user, site=st, light=True)
+            V["wifi"] = _wifi(db, cfg, user, site=st, light=True)
         if ok("xdr"):
-            V["xdr"] = XDR.build(db, cfg, a, b, "")
-        wall = VIZ.build(db, cfg, a, b, _tsite(db, st) if st else None)["wall"]     # location health; a location-locked account sees only its own row
+            V["xdr"] = _xdr(db, cfg, a, b, "")
+        wall = _viz(db, cfg, a, b, st)["wall"]
         V["health"] = [r for r in wall if not st or r["site"] == st]
     if tab in ("ringkasan", "servicedesk") and ok("servicedesk"):
         V["tk"] = _tk(db, cfg, a, b, sh, st)
@@ -174,14 +215,14 @@ def bundle(db: Session, cfg: Config, tab: str, f: Filt, user: M.User) -> dict:
         V["soc"], V["soc_check"] = S["R"], S["chk"]
         V["soc_prev"] = _soc(db, cfg, pa, pb)["R"] if f.cmp else None
     if tab in ("internet", "ringkasan", "network") and ok("internet"):
-        V["inet"] = SOCFW.build(db, cfg, a, b, st)
-        V["inet_prev"] = SOCFW.build(db, cfg, pa, pb, st) if f.cmp and tab == "internet" else None
+        V["inet"] = _socfw(db, cfg, a, b, st)
+        V["inet_prev"] = _socfw(db, cfg, pa, pb, st) if f.cmp and tab == "internet" else None
     if tab in ("kuma", "ringkasan", "network") and ok("kuma"):
-        V["kuma"] = KUMA.build(db, cfg, a, b, st)
+        V["kuma"] = _kuma(db, cfg, a, b, st)
     if tab in ("ringkasan", "network", "noc") and (ok("noc") or ok("network")):
-        V["zbx_isp"] = ZBXISP.build(db, cfg, a, b, st, full=(tab == "noc"))
+        V["zbx_isp"] = _zbx_isp(db, cfg, a, b, st, full=(tab == "noc"))
     if tab == "soc" and ok("soc"):
-        V["socfw"] = SOCFW.build(db, cfg, a, b, st)
+        V["socfw"] = _socfw(db, cfg, a, b, st)
     if tab == "ringkasan":
         V["freshness"] = freshness(cfg)
         if ok("servicedesk"):
@@ -195,23 +236,23 @@ def bundle(db: Session, cfg: Config, tab: str, f: Filt, user: M.User) -> dict:
     dev_tab = tab == "devices" or tab in tab_kinds                      # Summary plus the Network / CCTV / Operational sub-menus (one Zabbix category each)
     dkind = tab_kinds.get(tab) or f.kind
     if dev_tab or (tab == "ringkasan" and ok("devices")):
-        V["dev"] = DEV.build(db, cfg, st, dkind, f.dstat, full=dev_tab, grp=f.grp, dtype=f.dtype)
+        V["dev"] = dict(_dev(db, cfg, st, dkind, f.dstat, full=dev_tab, grp=f.grp, dtype=f.dtype))
         if dev_tab:
-            V["dev"]["hist"] = DEV.history(db, cfg, f.d_from, f.d_to, st, dkind, f.dtype, grp=f.grp)
+            V["dev"]["hist"] = _dev_hist(db, cfg, f.d_from, f.d_to, st, dkind, f.dtype, grp=f.grp)
     if tab == "xdr" or (tab in ("ringkasan", "cyber") and ok("xdr")):
-        V["xdr"] = XDR.build(db, cfg, a, b, f.kind if tab == "xdr" and f.kind in XDR.SEV else "")
+        V["xdr"] = _xdr(db, cfg, a, b, f.kind if tab == "xdr" and f.kind in XDR.SEV else "")
     if tab in ("ringkasan", "servicedesk", "noc", "network", "cyber", "devices"):
-        V["viz"] = VIZ.build(db, cfg, a, b, _tsite(db, st) if st else None)
+        V["viz"] = _viz(db, cfg, a, b, st)
     if tab == "insight" or (tab in INSIGHT_TABS and ok("insight")):
         lock = effective_site(user, db)                         # EOS / IT Care: only their own location's findings and summary
-        V["insight"] = INSIGHT.build(db, cfg, full=tab == "insight", site=lock or (st if tab in ("network", "noc") else ""), locked=bool(lock),
-                                     no_sec=not (ok("soc") or ok("xdr")))
+        V["insight"] = _insight(db, cfg, full=tab == "insight", site=lock or (st if tab in ("network", "noc") else ""), locked=bool(lock),
+                                no_sec=not (ok("soc") or ok("xdr")))
     if tab == "cctv" or (tab == "ringkasan" and ok("cctv")):
-        V["cctv"] = CCTV.build(db, cfg, f.grp, f.dtype, f.dstat, f.kind) if tab == "cctv" else CCTV.build(db, cfg, full=False)
+        V["cctv"] = _cctv(db, cfg, f.grp, f.dtype, f.dstat, f.kind, full=(tab == "cctv"))
     if tab == "wifi":
-        V["wifi"] = WIFI.build(db, cfg, user, zone=f.dtype, ssid=f.grp, band=f.kind, site=st, a=f.d_from, b=f.d_to)
+        V["wifi"] = _wifi(db, cfg, user, zone=f.dtype, ssid=f.grp, band=f.kind, site=st, a=f.d_from, b=f.d_to, light=False)
     if tab in ("ringkasan", "network") and ok("wifi"):
-        V["wifi"] = WIFI.build(db, cfg, user, site=st, light=True)
+        V["wifi"] = _wifi(db, cfg, user, site=st, light=True)
     if tab == "noc":
         nb = _net_base(db, cfg, a, b, sh, st)
         sens = nb["N"]["sensors"]

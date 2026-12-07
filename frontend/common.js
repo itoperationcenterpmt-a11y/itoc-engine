@@ -8,8 +8,14 @@ const empty = (t) => `<div class="empty"><b>No data yet</b><span>${t || "No data
 const failed = (msg, retry) => `<div class="empty failed" role="alert"><svg class="ficon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg><b>Couldn't load this data</b><span class="fmsg">${esc(msg || "Something went wrong.")}</span>${retry ? `<button type="button" class="btn ghost sm" data-retry="${esc(retry)}">Try again</button>` : ""}</div>`;
 function axisFmt(v, unit) { return unit === "mbps" ? fx(v, v < 10 && v ? 1 : 0) : fmt(v); }
 function barsRaw(B, series, o = {}) {
-  const W = o.w || 720, Hh = o.h || 220, L = 52, R = 16, T = 10, Bm = 26, pw = W - L - R, ph = Hh - T - Bm, n = B.length, k = series.length, dec = o.dec || 0, ff = v => dec ? fx(v, dec) : fmt(v);
+  const n = B.length, dec = o.dec || 0, ff = v => dec ? fx(v, dec) : fmt(v);
   if (!n || !series.some(s => s.v.some(v => v > 0))) return empty(o.empty);
+  const totals = B.map((_, i) => series.reduce((a, s) => a + (s.v[i] || 0), 0)), sumAll = totals.reduce((a, b) => a + b, 0), peakV = Math.max(...totals), peakI = totals.indexOf(peakV);
+  const sumBar = n > 1 ? `<div class="csum"><span>Total <b>${ff(sumAll)}${esc(o.unit || "")}</b></span><span>Avg <b>${ff(sumAll / n)}${esc(o.unit || "")}</b></span><span>Peak <b>${ff(peakV)}${esc(o.unit || "")}</b>${B[peakI] && B[peakI].label ? " (" + esc(B[peakI].label) + ")" : ""}</span></div>` : "";
+  if (typeof ecBox === "function" && typeof echarts !== "undefined") {
+    return sumBar + ecBox({type: "bars", labels: B.map(b => b.label), fulls: B.map(b => b.full), series, stack: !!o.stack, unit: o.unit || "", dec, ref: o.ref}, o.h || 225);
+  }
+  const W = o.w || 720, Hh = o.h || 220, L = 52, R = 16, T = 10, Bm = 26, pw = W - L - R, ph = Hh - T - Bm, k = series.length;
   const refV = o.ref && o.ref.v > 0 ? o.ref.v : 0;
   const top = Math.max(refV, ...B.map((b, i) => o.stack ? series.reduce((a, s) => a + s.v[i], 0) : Math.max(...series.map(s => s.v[i])))), mx = nice(top), steps = [4, 5, 2].find(s => mx / s >= 1 ? Number.isInteger(mx / s) : true) || 4, gw = pw / n, y = v => T + ph - v / mx * ph;
   let g = ""; for (let i = 0; i <= steps; i++) { const v = mx / steps * i; g += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(${i ? "--line" : "--axis"})"/><text x="${L - 6}" y="${y(v) + 3.5}" text-anchor="end">${mx / steps < 1 ? fx(v, 1) : fmt(v)}</text>`; }
@@ -19,13 +25,15 @@ function barsRaw(B, series, o = {}) {
     else series.forEach((s, j) => { const v = s.v[i], x = cx - (k * bw + (k - 1) * 2) / 2 + j * (bw + 2); if (v) m += `<rect x="${x}" y="${y(v)}" width="${bw}" height="${Math.max(v / mx * ph, 1)}" rx="2" fill="var(${s.c})"/>`; });
     m += `<rect x="${L + gw * i}" y="${T}" width="${gw}" height="${ph}" fill="transparent" data-tip="${tip}"/>`; });
   if (refV) { const ry = y(refV), rc = o.ref.c || "--warn"; m += `<line x1="${L}" x2="${W - R}" y1="${ry}" y2="${ry}" stroke="var(${rc})" stroke-width="1.5" stroke-dasharray="5 4"/>${o.ref.label ? `<text x="${W - R}" y="${Math.max(T + 10, ry - 4)}" text-anchor="end" fill="var(${rc})" font-weight="600">${esc(o.ref.label)}</text>` : ""}`; }
-  const totals = B.map((_, i) => series.reduce((a, s) => a + (s.v[i] || 0), 0)), sumAll = totals.reduce((a, b) => a + b, 0), peakV = Math.max(...totals), peakI = totals.indexOf(peakV);
-  const sumBar = n > 1 ? `<div class="csum"><span>Total <b>${ff(sumAll)}${esc(o.unit || "")}</b></span><span>Avg <b>${ff(sumAll / n)}${esc(o.unit || "")}</b></span><span>Peak <b>${ff(peakV)}${esc(o.unit || "")}</b>${B[peakI] && B[peakI].label ? " (" + esc(B[peakI].label) + ")" : ""}</span></div>` : "";
   return sumBar + `<svg class="chart" viewBox="0 0 ${W} ${Hh}" role="img" aria-label="${esc(o.label || "")}">${g}${m}${xl(B.map(b => b.label), i => L + gw * i + gw / 2, Hh - 8)}</svg>`;
 }
 function linesRaw(B, series, o = {}) {
-  const W = o.w || 720, Hh = o.h || 230, L = 52, R = 26, T = 10, Bm = 26, pw = W - L - R, ph = Hh - T - Bm, n = B.length;
-  const vals = series.flatMap(s => s.v.filter(v => v != null)); if (!n || !vals.some(v => v > 0)) return empty(o.empty);
+  const n = B.length, vals = series.flatMap(s => s.v.filter(v => v != null));
+  if (!n || !vals.some(v => v > 0)) return empty(o.empty);
+  if (typeof ecBox === "function" && typeof echarts !== "undefined") {
+    return ecBox({type: "lines", labels: B.map(b => b.label), fulls: B.map(b => b.full), series, unit: o.unit || "", dec: o.dec, ref: o.ref, marks: o.marks}, o.h || 230);
+  }
+  const W = o.w || 720, Hh = o.h || 230, L = 52, R = 26, T = 10, Bm = 26, pw = W - L - R, ph = Hh - T - Bm;
   const refV = o.ref && o.ref.v > 0 ? o.ref.v : 0;
   const mx = nice(Math.max(refV, ...vals)), x = i => L + (n < 2 ? pw / 2 : pw * i / (n - 1)), y = v => T + ph - v / mx * ph;
   let g = ""; for (let i = 0; i <= 4; i++) { const v = mx / 4 * i; g += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(${i ? "--line" : "--axis"})"/><text x="${L - 6}" y="${y(v) + 3.5}" text-anchor="end">${mx / 4 < 1 ? fx(v, 1) : fmt(v)}</text>`; }

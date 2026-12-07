@@ -283,24 +283,35 @@ function autoTick() {
   if (busy) { AUTO.left = 5; return; }                       // try again shortly, once the user is done
   AUTO.left = iv; render(true, true);
 }
+/* Client-side Stale-While-Revalidate (SWR) cache: makes tab switching instant (<30ms) while refreshing stale data silently in background. */
+const VIEW_CACHE = new Map(), SWR_TTL = 60000;
+function clearViewCache() { VIEW_CACHE.clear(); }
 async function render(reload, silent) {
   writeHash(); if (!silent) renderShell(!!reload);
   const tab = S.tab;
   if (reload) {
     const q = new URLSearchParams({from: S.from, to: S.to, shift: S.sf, site: S.site, cmp: S.cmp, sensor: S.sensor, preset: S.rpreset, rkind: S.rkind === "custom" ? ((S.rsecs || []).length ? "custom:" + S.rsecs.join(",") : "summary") : (S.rkind || "summary"), kind: S.kind, dstat: S.dstat, grp: S.grp, dtype: S.dtype, ...ticketQ()}), my = ++seq;
-    if (!silent) { $("view").classList.add("loading"); $("view").setAttribute("aria-busy", "true"); }
-    try { const v = await api(`/api/view/${S.tab}?${q}`); if (my !== seq) return; V = v; Object.assign(AUTO, {ok: Date.now(), at: hm(nowMs()), fail: false, err: "", left: autoSec() || 90}); }
-    catch (e) {
-      if (my === seq) { AUTO.fail = true; AUTO.err = e.message; if (!silent) { AUTO.ok = 0; $("view").innerHTML = `<div class="grid"><section class="panel c12">${failed(e.message, "page")}</section></div>`; } stampUpd(); }
-      return;
+    const ckey = tab + "?" + q.toString(), hit = !silent && tab !== "admin" ? VIEW_CACHE.get(ckey) : null;
+    if (hit && Date.now() - hit.at < SWR_TTL) {
+      V = hit.v;
+      Object.assign(AUTO, {ok: hit.at, at: hm(nowMs()), fail: false, err: "", left: autoSec() || 90});
+      renderShell(); stampUpd();
+      if (Date.now() - hit.at > 15000) api(`/api/view/${tab}?${q}`).then(fresh => { VIEW_CACHE.set(ckey, {at: Date.now(), v: fresh}); if (S.tab === tab && my === seq) { V = fresh; render(false, true); } }).catch(() => {});
+    } else {
+      if (!silent) { $("view").classList.add("loading"); $("view").setAttribute("aria-busy", "true"); }
+      try { const v = await api(`/api/view/${S.tab}?${q}`); if (my !== seq) return; V = v; if (tab !== "admin") { VIEW_CACHE.set(ckey, {at: Date.now(), v}); if (VIEW_CACHE.size > 24) VIEW_CACHE.delete(VIEW_CACHE.keys().next().value); } Object.assign(AUTO, {ok: Date.now(), at: hm(nowMs()), fail: false, err: "", left: autoSec() || 90}); }
+      catch (e) {
+        if (my === seq) { AUTO.fail = true; AUTO.err = e.message; if (!silent) { AUTO.ok = 0; $("view").innerHTML = `<div class="grid"><section class="panel c12">${failed(e.message, "page")}</section></div>`; } stampUpd(); }
+        return;
+      }
+      finally { if (my === seq && !silent) { $("view").classList.remove("loading"); $("view").removeAttribute("aria-busy"); } }
+      renderShell(); stampUpd();
     }
-    finally { if (my === seq && !silent) { $("view").classList.remove("loading"); $("view").removeAttribute("aria-busy"); } }
-    renderShell(); stampUpd();
   }
   try {
     await ensurePage(tab);
     if (S.tab !== tab) return;                                   // the user moved to another page while the script loaded
-    $("view").innerHTML = VIEWS[S.tab](); $("view").dataset.tab = S.tab; if (S.tab === "admin" && !CFG.me.is_admin) lockAdmin(); applyLayout(); markAllLoc(); kpiCols(); groupSections(); devMaps(); showWantedPanel(); if (S.tab === "jadwal") { const td = $("view").querySelector(".sched .h.today"); if (td && td.scrollIntoView) td.scrollIntoView({inline: "center", block: "nearest"}); } if (WALL.on) requestAnimationFrame(() => buildWallSlides(WALL._keepIdx)); WALL._keepIdx = false;
+    $("view").innerHTML = VIEWS[S.tab](); $("view").dataset.tab = S.tab; if (S.tab === "admin" && !CFG.me.is_admin) lockAdmin(); applyLayout(); markAllLoc(); kpiCols(); groupSections(); devMaps(); if (typeof hydrateCharts === "function") hydrateCharts($("view")); showWantedPanel(); if (S.tab === "jadwal") { const td = $("view").querySelector(".sched .h.today"); if (td && td.scrollIntoView) td.scrollIntoView({inline: "center", block: "nearest"}); } if (WALL.on) requestAnimationFrame(() => buildWallSlides(WALL._keepIdx)); WALL._keepIdx = false;
   } catch (e) { console.error(e); $("view").innerHTML = `<div class="grid"><section class="panel c12">${failed("Could not display the page: " + e.message, "page")}</section></div>`; }
 }
 /* On the summary pages a location filter cannot split every source (NDR, XDR, surveillance inventory, the Wi-Fi 24-hour trend): those panels say so. */
@@ -508,7 +519,7 @@ async function resetLayout() {
 }
 document.addEventListener("input", e => { const t = e.target; if (t.id === "mq") { const q = t.value.trim().toLowerCase(); document.querySelectorAll(".mcard,.pcard").forEach(c => { c.hidden = !!q && !c.dataset.q.includes(q); }); return; } if (t.dataset && t.dataset.layTitle !== undefined) t.closest(".wblock").dataset.title = t.value; });
 const set = (o, keepMsg) => { if (o.tab !== undefined && o.tab !== S.tab) o = {kind: "", grp: "", dtype: "", dstat: "", ...o}; const re = Object.keys(o).some(k => RELOAD.includes(k) && o[k] !== S[k]); Object.assign(S, o); if (!keepMsg) S.msg = ""; render(re); };
-const refresh = (o, keepMsg) => { Object.assign(S, o || {}); if (!keepMsg) S.msg = ""; render(true); };
+const refresh = (o, keepMsg) => { clearViewCache(); Object.assign(S, o || {}); if (!keepMsg) S.msg = ""; render(true); };
 async function reloadConfig() { applyConfig(await api("/api/config")); }
 
 /* ---------- Admin: parameter generik ---------- */
@@ -709,7 +720,7 @@ document.addEventListener("click", async e => {
     else if (b.id === "logout" || b.id === "logoutM" || b.id === "logoutS" || b.id === "logoutH") { closePops(); logout(); }
     else if (b.id === "pwOpen" || b.id === "pwOpenS" || b.id === "pwOpenH") { closePops(); openPw(); }
     else if (b.hasAttribute("data-pwclose")) $("dlgPw").close();
-    else if (b.id === "theme" || b.id === "themeM" || b.id === "themeS" || b.id === "themeL" || b.id === "themeH") { const r = document.documentElement, dark = (r.dataset.theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")) === "dark"; r.dataset.theme = dark ? "light" : "dark"; try { localStorage.setItem("itoc.theme", r.dataset.theme); } catch (_) {} }
+    else if (b.id === "theme" || b.id === "themeM" || b.id === "themeS" || b.id === "themeL" || b.id === "themeH") { const r = document.documentElement, dark = (r.dataset.theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")) === "dark"; r.dataset.theme = dark ? "light" : "dark"; try { localStorage.setItem("itoc.theme", r.dataset.theme); } catch (_) {} if (typeof rethemeCharts === "function") setTimeout(rethemeCharts, 20); }
   } catch (err) { if (err) alert(err.message); }
 });
 document.addEventListener("change", async e => {
