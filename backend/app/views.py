@@ -158,7 +158,7 @@ def bundle(db: Session, cfg: Config, tab: str, f: Filt, user: M.User) -> dict:
         if ok("cctv"):
             V["cctv"] = CCTV.build(db, cfg, full=False)
         if ok("wifi"):
-            V["wifi"] = WIFI.build(db, cfg, user, site=st)
+            V["wifi"] = WIFI.build(db, cfg, user, site=st, light=True)
         if ok("xdr"):
             V["xdr"] = XDR.build(db, cfg, a, b, "")
         wall = VIZ.build(db, cfg, a, b, _tsite(db, st) if st else None)["wall"]     # location health; a location-locked account sees only its own row
@@ -211,7 +211,7 @@ def bundle(db: Session, cfg: Config, tab: str, f: Filt, user: M.User) -> dict:
     if tab == "wifi":
         V["wifi"] = WIFI.build(db, cfg, user, zone=f.dtype, ssid=f.grp, band=f.kind, site=st, a=f.d_from, b=f.d_to)
     if tab in ("ringkasan", "network") and ok("wifi"):
-        V["wifi"] = WIFI.build(db, cfg, user, site=st)
+        V["wifi"] = WIFI.build(db, cfg, user, site=st, light=True)
     if tab == "noc":
         nb = _net_base(db, cfg, a, b, sh, st)
         sens = nb["N"]["sensors"]
@@ -221,7 +221,7 @@ def bundle(db: Session, cfg: Config, tab: str, f: Filt, user: M.User) -> dict:
         V["sensor_id"], V["sensor_series"] = sid, NET.series(db, cfg, sid, a, b, sh)
     if tab in ("soc", "kelengkapan"):
         S = _soc(db, cfg, a, b)
-        V["batches"] = [SOC.batch_json(x) for x in S["batches"]]
+        V["batches"] = [SOC.batch_json(x, slim=True) for x in S["batches"]]
         V["soc_dup"] = S["dup"]
         bt = SOC.batch_for(S["batches"], a, b)
         V["soc_batch"] = SOC.batch_json(bt) if bt else None

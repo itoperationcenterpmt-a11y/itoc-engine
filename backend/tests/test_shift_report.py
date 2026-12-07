@@ -22,15 +22,15 @@ def fake_data(monkeypatch, cfg):
     monkeypatch.setattr(SR, "_net", lambda db, a, end, site: {"avail": 0.9961, "events": [{"start": datetime(2026, 12, 5, 22, 41), "end": datetime(2026, 12, 5, 23, 23), "what": "ISP Belawan",
                                                                                            "loc": "-", "src": "PRTG", "kind": "Link down"}]})
     monkeypatch.setattr(SR, "_devices", lambda db, cfg, a, end, site, loc_of: {"events": [{"start": datetime(2026, 12, 6, 1, 10), "end": None, "what": "AP Gudang 3", "loc": "Branch Parepare",
-                                                                                            "src": "Zabbix", "kind": "Perangkat down"}], "total": 1231, "down": 27, "avail": 0.98,
+                                                                                            "src": "Zabbix", "kind": "Device down"}], "total": 1231, "down": 27, "avail": 0.98,
                                                                                 "down_list": [{"name": "AP Gudang 3", "loc": "Branch Parepare", "ageH": 7.8}]})
     monkeypatch.setattr(SR, "_incidents", lambda db, a, end, site: {"events": [], "actions": [[datetime(2026, 12, 5, 22, 55), "ISP Belawan", "escalation", "ani", "Eskalasi ke Telkom"]], "open": []})
     monkeypatch.setattr(SR, "_handover", lambda db, a, end, site: {"open": [["High", "Switch core restart", "Head Office", "Cek log pagi", "ani"]], "closed": []})
-    monkeypatch.setattr(SR, "_alerts", lambda db, site, area: [["KRITIS", "Link down lama", "Branch Parepare", datetime(2026, 12, 6, 2, 0)]])
+    monkeypatch.setattr(SR, "_alerts", lambda db, site, area: [["CRITICAL", "Link down lama", "Branch Parepare", datetime(2026, 12, 6, 2, 0)]])
     monkeypatch.setattr(SR, "_security", lambda db, a, end: {"xdr": 7, "xdr_ch": 2, "xdr_open": 2})
     monkeypatch.setattr(SR, "_compare", lambda db, cfg, a, end, site, loc_of: {"prev": {"tickets": 3, "net": 0.999, "dev_events": 0}, "avg": {"tickets": 2.5, "net": 0.998, "dev_events": 1.0}})
-    monkeypatch.setattr(SR, "_carry_tickets", lambda db, cfg, site, now, h: [["48211", "VPN", "budi", "Branch Parepare", 0.3, "sisa 18 menit"]])
-    monkeypatch.setattr(SR, "_window", lambda cfg, scope, day: (datetime(2026, 12, 5, 22), datetime(2026, 12, 6, 8), "Shift Malam, 5 Des (22.00–08.00)"))
+    monkeypatch.setattr(SR, "_carry_tickets", lambda db, cfg, site, now, h: [["48211", "VPN", "budi", "Branch Parepare", 0.3, "18 min left"]])
+    monkeypatch.setattr(SR, "_window", lambda cfg, scope, day: (datetime(2026, 12, 5, 22), datetime(2026, 12, 6, 8), "unused"))
     monkeypatch.setattr(SR, "_shifts_in", lambda cfg, a, end: [("Malam", "2")])
     return cfg
 
@@ -45,7 +45,7 @@ def test_model_renders_in_every_format(fake_data, area, audience):
     if area == "itcare":
         assert m["site"] == "Head Office" and m["head"]["area"] == "IT Care"
     text = SR.to_text(m)
-    assert "LAPORAN SHIFT" in text and "Genset diuji" in text and "RISIKO" in text
+    assert "DUTY REPORT" in text and "Genset diuji" in text and "RISKS FOR THE NEXT SHIFT" in text
     assert ("XDR" in text) == (area == "itoc")
     assert len(SR.to_text(m, 700)) <= 700
     assert EXP.to_pdf(m)[:4] == b"%PDF"
@@ -54,7 +54,7 @@ def test_model_renders_in_every_format(fake_data, area, audience):
 
 def test_text_lists_carry_over_and_timeline_for_shift_team(fake_data):
     t = SR.to_text(SR.build(None, fake_data, "s3", date(2026, 12, 5), "itoc", "", "ops"), 0, ["PDF: https://tera/x"])
-    for part in ("#48211", "AP Gudang 3", "Switch core restart", "Eskalasi ke Telkom", "22.41", "PDF: https://tera/x", "kemarin"):
+    for part in ("#48211", "AP Gudang 3", "Switch core restart", "Eskalasi ke Telkom", "22:41", "PDF: https://tera/x", "yesterday"):
         assert part in t
 
 
@@ -94,3 +94,14 @@ def test_schedule_runs_once_per_period_and_catches_up(cfg):
     s.last_period = "daily:2026-12-07"
     assert OPS.is_due(cfg, s, datetime(2026, 12, 7, 11, 1)) is None
     assert OPS.is_due(cfg, _sched("daily", "08:00"), datetime(2026, 12, 7, 15, 0)) is None  # past the grace window: not sent late
+
+
+def test_text_is_english_and_timeline_says_ongoing(fake_data):
+    m = SR.build(None, fake_data, "s3", date(2026, 12, 5), "itoc", "", "ops")
+    t = SR.to_text(m)
+    assert "shift, 05 Dec (22:00–08:00)" in t           # the period in words, from the window
+    assert "01:10–ongoing AP Gudang 3" in t                                         # an event without an end says so
+    assert "Data: 05 Dec 22:00 – 06 Dec 08:00" in t
+    assert not any(w in t for w in ("masih", "Tiket", "Lokasi", "jam", "kemarin"))
+    live = SR.build(None, fake_data, "s3", date(2026, 12, 6), "itoc", "", "ops")
+    assert SR.to_text(live).count("up to now, period not over yet") <= 1

@@ -31,7 +31,10 @@ def merged(db: Session, d_from: date | None = None, d_to: date | None = None):
     return days, day_batch, dup, batches
 
 
-def batch_json(b: SocBatch) -> dict:
+def batch_json(b: SocBatch, slim: bool = False) -> dict:
+    """slim=True (the list of batches) leaves out the tables and KPIs, which only the batch of the chosen period needs."""
+    if slim:
+        return {"id": b.id, "file": b.file_name, "by": b.uploaded_by, "at": ms(b.uploaded_at), "from": iso(b.date_from), "to": iso(b.date_to), "rows": b.rows_read, "skipped": b.rows_skipped, "status": b.status, "issues": b.issues or []}
     return {"id": b.id, "file": b.file_name, "by": b.uploaded_by, "at": ms(b.uploaded_at), "from": iso(b.date_from), "to": iso(b.date_to),
             "rows": b.rows_read, "skipped": b.rows_skipped, "status": b.status, "issues": b.issues or [], "tables": b.tables or [], "K": b.kpi}
 

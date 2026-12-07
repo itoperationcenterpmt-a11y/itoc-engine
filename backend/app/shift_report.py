@@ -1,19 +1,20 @@
-"""Shift Report: one model per window for two readers, the shift team (ops: details to hand over) and management (mgmt: one page, figures
+"""Duty Report (the tab was called Shift Report): one model per window for two readers, the shift team (ops: details to hand over) and management (mgmt: one page, figures
 against target and trends), and for three areas: ITOC (all locations, security included when the role may see it), EOS (one branch or all
 branches) and IT Care (the Head Office). The same model feeds the WhatsApp text, the email, the PDF and the Excel file (report_export), so
-every channel shows the same figures. Text is Indonesian, like the shift summary, because the teams paste it into WhatsApp."""
+every channel shows the same figures. Text is English like the rest of the screens (the Quick Summary is the Indonesian one); numbers keep the Indonesian style of every other TERA report."""
 from datetime import date, datetime, timedelta
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 from . import models as M
 from .calc import sla as SLA
-from .insight import TXT, _dur, _f, _sensor_names, _shifts_in, _tstate, _window
+from .insight import _f, _sensor_names, _shifts_in, _tstate, _window
 from .report import _kpi, _table, _top, fmt
 from .store import Config
 
 AREAS = ("itoc", "eos", "itcare")
 AUDIENCES = ("ops", "mgmt")
 AREA_LABEL = {"itoc": "ITOC", "eos": "EOS", "itcare": "IT Care"}
+NOT_STARTED = "This period has not started yet, so there is no data."
 NO_SEC = {"eos", "itcare"}                                   # branch and Head Office teams have no security part, like the EOS summary
 
 
@@ -27,6 +28,46 @@ def area_for(db: Session, site: str, role_scope: str = "") -> str:
     if not site:
         return "itoc"
     return "itcare" if role_scope == "ho" or site == ho_site(db) else "eos"
+
+
+def _pl(n: int, word: str) -> str:
+    return f"{n} {word}" + ("" if n == 1 else "s")
+
+
+def _dur(h: float) -> str:
+    """Hours for a short time, days for a long one: a camera down for 7,000 hours is clearer as 297 days."""
+    return f"{_f(h / 24)} days" if h >= 72 else f"{_f(h, 1)} h"
+
+
+def _dt(x: datetime) -> str:
+    return f"{x:%d %b %H:%M}"
+
+
+def _range(a: datetime, b: datetime, live: bool) -> str:
+    """'07 Dec 00:00 – 11:32 (up to now, period not over)': the end carries no date when it is the same day."""
+    end = f"{b:%H:%M}" if a.date() == b.date() else _dt(b)
+    return f"{_dt(a)} – {end}" + (" (up to now, period not over yet)" if live else "")
+
+
+def _label(cfg: Config, scope: str, a: datetime, b: datetime) -> str:
+    """The period in words, e.g. 'Night shift, 05 Dec (22:00–08:00)'."""
+    d = f"{a:%d %b}"
+    if scope == "duty":
+        return f"Duty day {d} ({a:%H:%M} to {b:%H:%M} next day)"
+    if scope == "day":
+        return f"Full day, {a:%d %b %Y}"
+    if scope in ("half1", "half2"):
+        return f"{d}, {a:%H:%M}–{b:%H:%M}" if b > a else d
+    if scope in ("month", "thismonth", "lastmonth"):
+        return f"{a:%B %Y}"
+    if scope.startswith("range:"):
+        return f"{a:%d %b} – {(b - timedelta(days=1)):%d %b %Y}"
+    if scope in ("7d", "30d"):
+        return f"Last {scope[:-1]} days"
+    if scope.startswith("s") and scope[1:].isdigit():
+        name = next((s["name"] for s in cfg.shifts if str(s["no"]) == scope[1:]), scope)
+        return f"{name} shift, {d} ({a:%H:%M}–{b:%H:%M})"
+    return "Last 24 hours"
 
 
 # ---------- data of one window ----------
@@ -84,7 +125,7 @@ def _carry_tickets(db: Session, cfg: Config, site: str, now: datetime, horizon_h
             continue
         rem = (SLA.due_at(cfg, t.technician, t.created_at, tgt, t.onhold_h, now) - now).total_seconds() / 3600
         if rem <= horizon_h:
-            out.append([t.id, (t.subject or "-")[:90], t.technician or "-", t.site or "-", round(rem, 1), "lewat SLA" if rem <= 0 else "sisa " + _dur(rem)])
+            out.append([t.id, (t.subject or "-")[:90], t.technician or "-", t.site or "-", round(rem, 1), "past SLA" if rem <= 0 else _dur(rem) + " left"])
     out.sort(key=lambda x: x[4])
     return out
 
@@ -117,7 +158,7 @@ def _devices(db: Session, cfg: Config, a: datetime, end: datetime, site: str, lo
         loc = loc_of(h.code if h else e.code)
         if site and loc != site:
             continue
-        ev.append({"start": e.start_at, "end": e.end_at, "what": (e.host_name or (h.name if h else e.hostid)) + (" · " + e.name if e.name else ""), "loc": loc, "src": "Zabbix", "kind": "Perangkat down"})
+        ev.append({"start": e.start_at, "end": e.end_at, "what": (e.host_name or (h.name if h else e.hostid)) + (" · " + e.name if e.name else ""), "loc": loc, "src": "Zabbix", "kind": "Device down"})
     D = DEV.build(db, cfg, site, "", "", down_all=True)
     return {"events": ev, "total": D["all"]["total"], "down": D["all"]["down"], "avail": D["all"].get("avail"), "down_list": D["down"]}
 
@@ -140,7 +181,7 @@ def _handover(db: Session, a: datetime, end: datetime, site: str) -> dict:
     if site:
         qo, qc = qo.where(M.Handover.site == site), qc.where(M.Handover.site == site)
     opn = [[h.priority, h.title[:100], h.site, " ".join((h.next_action or "").split())[:160] or "-", h.created_by] for h in db.scalars(qo.order_by(M.Handover.created_at.desc()).limit(30))]
-    done = [[h.closed_at, h.title[:80], "handover ditutup", h.closed_by or "-", " ".join((h.close_note or "").split())[:200]] for h in db.scalars(qc)]
+    done = [[h.closed_at, h.title[:80], "handover closed", h.closed_by or "-", " ".join((h.close_note or "").split())[:200]] for h in db.scalars(qc)]
     return {"open": opn, "closed": done}
 
 
@@ -151,7 +192,7 @@ def _alerts(db: Session, site: str, area: str) -> list[list]:
         q = q.where(or_(M.Insight.site == site, M.Insight.site.is_(None), M.Insight.site == ""))
     if area in NO_SEC:
         q = q.where(M.Insight.kind != "security")
-    return [["KRITIS" if r.severity == "crit" else "PERINGATAN", r.title[:110], r.site or "-", r.first_seen] for r in db.scalars(q.order_by(M.Insight.severity, M.Insight.last_seen.desc()).limit(30))]
+    return [["CRITICAL" if r.severity == "crit" else "WARNING", r.title[:110], r.site or "-", r.first_seen] for r in db.scalars(q.order_by(M.Insight.severity, M.Insight.last_seen.desc()).limit(30))]
 
 
 def _security(db: Session, a: datetime, end: datetime) -> dict:
@@ -191,9 +232,9 @@ def _cmp_text(cur, c: dict, key: str, pct: bool = False) -> str:
     arrow = lambda v: "" if v is None or v == cur else ("▲" if cur > v else "▼")
     parts = []
     if p is not None:
-        parts.append(f"{arrow(p)} kemarin {show(p)}".strip())
+        parts.append(f"{arrow(p)} yesterday {show(p)}".strip())
     if m is not None:
-        parts.append(f"rata 7 hari {show(m)}")
+        parts.append(f"7-day avg {show(m)}")
     return " · ".join(parts)
 
 
@@ -208,11 +249,12 @@ def build(db: Session, cfg: Config, scope: str = "duty", day: date | None = None
         site = ho_site(db)
     sec_on = security and area not in NO_SEC and not site
     now = cfg.now()
-    a, b, label = _window(cfg, scope, day)
+    a, b, _ = _window(cfg, scope, day)
+    label = _label(cfg, scope, a, b)
     end = min(b, now)
     live = b > now
     loc_of = _zbx_loc(db)
-    head = {"area": AREA_LABEL[area], "site": site or ("Semua lokasi" if area == "itoc" else "Semua cabang"), "label": label, "from": a, "to": end, "live": live}
+    head = {"area": AREA_LABEL[area], "site": site or ("All locations" if area == "itoc" else "All branches"), "label": label, "from": a, "to": end, "live": live}
     if b - a <= timedelta(days=2):
         sh = _shifts_in(cfg, a, end) if a < now else []
         order = {s["name"]: s["no"] for s in cfg.shifts}
@@ -220,14 +262,14 @@ def build(db: Session, cfg: Config, scope: str = "duty", day: date | None = None
         head["shifts"] = ", ".join(dict.fromkeys(n for n, _ in sh)) or "-"
         if area == "itoc":                                     # the rotation teams are ITOC's; EOS and IT Care work office hours
             head["teams"] = ", ".join(dict.fromkeys(f"Team {c}" for _, c in sh if c)) or "-"
-    base = {"title": cfg.p("ui.brand_name", "TERA"), "kind": "shift", "subtitle": f"Laporan Shift {AREA_LABEL[area]}" + (" · Manajemen" if audience == "mgmt" else ""),
+    base = {"title": cfg.p("ui.brand_name", "TERA"), "kind": "shift", "subtitle": f"Duty Report · {AREA_LABEL[area]}" + (" · Management" if audience == "mgmt" else ""),
             "tagline": label, "prefix": "", "company": cfg.p("report.company", ""), "contact": cfg.p("report.contact", {}),
-            "period": f"{a:%d/%m/%Y %H.%M} – {end:%d/%m/%Y %H.%M}" + (" (masih berjalan)" if live else ""), "preset": "standar", "omitted": [],
-            "filters": [f"Area: {AREA_LABEL[area]}", "Lokasi: " + head["site"]] + ([f"Shift: {head['shifts']}"] if "shifts" in head else []) + ([f"Team: {head['teams']}"] if "teams" in head else []),
-            "generated": now.strftime("%d/%m/%Y %H.%M") + " WIB", "by": by, "head": head, "audience": audience, "area": area, "site": site, "scope": scope,
+            "period": _range(a, end, live), "preset": "standar", "omitted": [],
+            "filters": [f"Area: {AREA_LABEL[area]}", "Location: " + head["site"]] + ([f"Shift: {head['shifts']}"] if "shifts" in head else []) + ([f"Team: {head['teams']}"] if "teams" in head else []),
+            "generated": now.strftime("%d %b %Y %H:%M") + " WIB", "by": by, "head": head, "audience": audience, "area": area, "site": site, "scope": scope,
             "day": (day or cfg.clock.duty_date(now)).isoformat()}
     if a >= now:
-        return {**base, "sections": [{"key": "empty", "title": "Belum dimulai", "kpis": [], "charts": [], "tables": [], "notes": [TXT["id"]["not_started"]], "attention": []}], "empty": True}
+        return {**base, "sections": [{"key": "empty", "title": "Not started", "kpis": [], "charts": [], "tables": [], "notes": [NOT_STARTED], "attention": []}], "empty": True}
 
     T = _tickets(db, cfg, a, end, site)
     N = _net(db, a, end, site)
@@ -242,14 +284,14 @@ def build(db: Session, cfg: Config, scope: str = "duty", day: date | None = None
 
     sla_t = float(cfg.p("sd.sla_warn", 0.9) or 0.9)
     net_t = cfg.p("net.target")
-    kpis = [_kpi("Tiket masuk", T["n"], "n", _cmp_text(T["n"], C, "tickets"), head=1),
-            _kpi("Tiket selesai", T["done"], "n", f"{_f(T['rated'])} dinilai SLA"),
-            _kpi("Dalam target SLA", T["sla"], "p1", f"{len(T['breach'])} lewat target", target=sla_t, head=2),
+    kpis = [_kpi("Tickets created", T["n"], "n", _cmp_text(T["n"], C, "tickets"), head=1),
+            _kpi("Tickets resolved", T["done"], "n", f"{_f(T['rated'])} rated for SLA"),
+            _kpi("Within SLA target", T["sla"], "p1", f"{len(T['breach'])} past target", target=sla_t, head=2),
             _kpi("Availability link (PRTG)", N["avail"], "p2", _cmp_text(N["avail"], C, "net", True), target=float(net_t) if net_t is not None and N["avail"] is not None else None),
-            _kpi("Kejadian perangkat down", len([e for e in D["events"] if e["start"] >= a]), "n", _cmp_text(len([e for e in D["events"] if e["start"] >= a]), C, "dev_events")),
-            _kpi("Perangkat down saat ini", D["down"], "n", f"dari {_f(D['total'])} perangkat", live=True)]
+            _kpi("Device down events", len([e for e in D["events"] if e["start"] >= a]), "n", _cmp_text(len([e for e in D["events"] if e["start"] >= a]), C, "dev_events")),
+            _kpi("Devices down now", D["down"], "n", f"of {_f(D['total'])} devices", live=True)]
     if S is not None:
-        kpis.append(_kpi("Alert XDR baru", S["xdr"], "n", f"{_f(S['xdr_ch'])} critical/high · {_f(S['xdr_open'])} masih open"))
+        kpis.append(_kpi("New XDR alerts", S["xdr"], "n", f"{_f(S['xdr_ch'])} critical/high · {_f(S['xdr_open'])} still open"))
 
     timeline = sorted(N["events"] + D["events"] + I["events"], key=lambda e: e["start"])
     trow = lambda e: [max(e["start"], a), e["end"] if e["end"] and e["end"] <= end else None,
@@ -268,54 +310,54 @@ def build(db: Session, cfg: Config, scope: str = "duty", day: date | None = None
     risks = []
     if CT:
         late, soon = len([r for r in CT if r[4] <= 0]), len([r for r in CT if r[4] > 0])
-        risks.append(", ".join(x for x in (f"{late} tiket lewat SLA" if late else "", f"{soon} tiket jatuh tempo dalam {_f(shift_h)} jam" if soon else "") if x))
+        risks.append(", ".join(x for x in (f"{_pl(late, 'ticket')} past SLA" if late else "", f"{_pl(soon, 'ticket')} due within {_f(shift_h)} h" if soon else "") if x))
     if D["down"]:
-        risks.append(f"{_f(D['down'])} perangkat masih down")
+        risks.append(f"{_pl(D['down'], 'device')} still down")
     if AL:
-        risks.append(f"{len(AL)} temuan belum di-ack")
+        risks.append(f"{_pl(len(AL), 'unacknowledged finding')}")
     if H["open"]:
-        risks.append(f"{len(H['open'])} handover masih terbuka")
+        risks.append(f"{_pl(len(H['open']), 'handover')} still open")
     if I["open"]:
-        risks.append(f"{len(I['open'])} major incident belum selesai")
+        risks.append(f"{_pl(len(I['open']), 'major incident')} unresolved")
     highlights = [f"{r[4]}" + (f" ({r[3]})" if r[3] != "-" else "") + f": {_dur(r[2])}" for r in long_first[:3] if r[2] >= 0.25]
     if top_locs:
-        highlights.append("Lokasi paling bermasalah: " + ", ".join(f"{k} ({v[0]})" for k, v in top_locs[:3]))
+        highlights.append("Most affected locations (events): " + ", ".join(f"{k} ({v[0]})" for k, v in top_locs[:3]))
 
     sec = lambda key, title, **kw: {"key": key, "title": title, "kpis": kw.get("kpis", []), "charts": [c for c in kw.get("charts", []) if c], "tables": kw.get("tables", []),
                                      "notes": kw.get("notes", []), "attention": []}
-    summary = sec("summary", "Ringkasan", kpis=kpis, notes=(["Catatan operator: " + " ".join(note.split())] if note.strip() else []),
-                  tables=[_table("Sorotan", ["Sorotan"], ["t"], [[h] for h in highlights])] if highlights else [],
-                  charts=[_top("Lokasi paling bermasalah (kejadian)", [(k, v[0]) for k, v in top_locs], "Kejadian")])
-    risk_sec = sec("risk", "Risiko dan carry-over", tables=[_table("Risiko ke shift berikutnya", ["Risiko"], ["t"], [[r] for r in risks])] if risks else [],
-                   notes=[] if risks else ["Tidak ada yang dibawa ke shift berikutnya."])
+    summary = sec("summary", "Summary", kpis=kpis, notes=(["Operator note: " + " ".join(note.split())] if note.strip() else []),
+                  tables=[_table("Highlights", ["Highlight"], ["t"], [[h] for h in highlights])] if highlights else [],
+                  charts=[_top("Most affected locations (events)", [(k, v[0]) for k, v in top_locs], "Events")])
+    risk_sec = sec("risk", "Risks and carry-over", tables=[_table("Risks for the next shift", ["Risk"], ["t"], [[r] for r in risks])] if risks else [],
+                   notes=[] if risks else ["Nothing carried over to the next shift."])
     if audience == "mgmt":
         sections = [summary, risk_sec]
     else:
-        carry = sec("carry", "Carry-over ke shift berikutnya", tables=[t for t in (
-            _table("Tiket lewat / mendekati SLA", ["Tiket", "Subjek", "Teknisi", "Lokasi", "Sisa (jam)", "Status"], ["t", "t", "t", "t", "f1", "t"], CT[:40]) if CT else None,
-            _table("Perangkat masih down", ["Perangkat", "Lokasi", "Down sejak (jam)"], ["t", "t", "f1"], [[x["name"], x["loc"], x.get("ageH")] for x in D["down_list"][:60]]) if D["down_list"] else None,
-            _table("Temuan belum di-ack", ["Tingkat", "Temuan", "Lokasi", "Sejak"], ["t", "t", "t", "t"], [[r[0], r[1], r[2], f"{r[3]:%d/%m %H.%M}"] for r in AL]) if AL else None,
-            _table("Handover terbuka", ["Prioritas", "Judul", "Lokasi", "Tindak lanjut", "Dibuat oleh"], ["t"] * 5, H["open"]) if H["open"] else None) if t],
-            notes=[] if (CT or D["down_list"] or AL or H["open"]) else ["Tidak ada yang dibawa ke shift berikutnya."])
+        carry = sec("carry", "Carry-over to the next shift", tables=[t for t in (
+            _table("Tickets past or near SLA", ["Ticket", "Subject", "Technician", "Location", "Left (h)", "Status"], ["t", "t", "t", "t", "f1", "t"], CT[:40]) if CT else None,
+            _table("Devices still down", ["Device", "Location", "Down for (h)"], ["t", "t", "f1"], [[x["name"], x["loc"], x.get("ageH")] for x in D["down_list"][:60]]) if D["down_list"] else None,
+            _table("Unacknowledged findings", ["Level", "Finding", "Location", "Since"], ["t", "t", "t", "t"], [[r[0], r[1], r[2], _dt(r[3])] for r in AL]) if AL else None,
+            _table("Open handovers", ["Priority", "Title", "Location", "Next action", "Created by"], ["t"] * 5, H["open"]) if H["open"] else None) if t],
+            notes=[] if (CT or D["down_list"] or AL or H["open"]) else ["Nothing carried over to the next shift."])
         acts = sorted(I["actions"] + H["closed"], key=lambda r: r[0])
-        actions = sec("actions", "Tindakan yang sudah dilakukan",
-                      tables=[_table("Tindakan", ["Waktu", "Perihal", "Jenis", "Oleh", "Keterangan"], ["t"] * 5, [[f"{r[0]:%d/%m %H.%M}", *r[1:]] for r in acts])] if acts else [],
-                      notes=[] if acts else ["Belum ada update incident atau handover yang ditutup pada periode ini."])
-        tl = sec("timeline", "Timeline kejadian",
-                 tables=[_table("Kejadian pada periode ini", ["Mulai", "Pulih", "Durasi (jam)", "Lokasi", "Kejadian", "Sumber"], ["t", "t", "f2", "t", "t", "t"],
-                                [[f"{r[0]:%d/%m %H.%M}", f"{r[1]:%d/%m %H.%M}" if r[1] else "masih berjalan", *r[2:]] for r in tl_rows])] if tl_rows else [],
-                 notes=[] if tl_rows else ["Tidak ada kejadian down pada periode ini."])
+        actions = sec("actions", "Actions taken",
+                      tables=[_table("Actions", ["Time", "Subject", "Type", "By", "Note"], ["t"] * 5, [[_dt(r[0]), *r[1:]] for r in acts])] if acts else [],
+                      notes=[] if acts else ["No incident updates or closed handovers in this period."])
+        tl = sec("timeline", "Event timeline",
+                 tables=[_table("Events in this period", ["Started", "Recovered", "Duration (h)", "Location", "Event", "Source"], ["t", "t", "f2", "t", "t", "t"],
+                                [[_dt(r[0]), _dt(r[1]) if r[1] else "Ongoing", *r[2:]] for r in tl_rows])] if tl_rows else [],
+                 notes=[] if tl_rows else ["No down events in this period."])
         st = T["state"]
-        tk = sec("tickets", "Tiket", kpis=[_kpi(k, v, "n") for k, v in st.items()],
+        tk = sec("tickets", "Tickets", kpis=[_kpi(k, v, "n") for k, v in st.items()],
                  tables=[t for t in (
-                     _table("Tiket lewat target SLA (selesai pada periode ini)", ["Tiket", "Subjek", "Teknisi", "Kategori", "Prioritas", "Waktu terpakai (jam)", "Target (jam)"],
+                     _table("Tickets past SLA target (resolved in this period)", ["Ticket", "Subject", "Technician", "Category", "Priority", "Time used (h)", "Target (h)"],
                             ["t", "t", "t", "t", "t", "f1", "f1"], T["breach"]) if T["breach"] else None,
-                     {**_table("Tiket masuk", ["Tiket", "Subjek", "Status", "Teknisi", "Lokasi", "Dibuat"], ["t"] * 6,
-                               [[t.id, (t.subject or "-")[:100], t.status or "-", t.technician or "-", t.site or "-", f"{t.created_at:%d/%m %H.%M}"] for t in T["new"]]), "bulk": True} if T["new"] else None) if t])
+                     {**_table("Tickets created", ["Ticket", "Subject", "Status", "Technician", "Location", "Created"], ["t"] * 6,
+                               [[t.id, (t.subject or "-")[:100], t.status or "-", t.technician or "-", t.site or "-", _dt(t.created_at)] for t in T["new"]]), "bulk": True} if T["new"] else None) if t])
         sections = [summary, risk_sec, carry, tl, actions, tk]
         if S is not None:
-            sections.append(sec("security", "Keamanan", kpis=[_kpi("Alert XDR baru", S["xdr"], "n"), _kpi("Critical / high baru", S["xdr_ch"], "n"),
-                                                             _kpi("Critical / high masih open", S["xdr_open"], "n", live=True)]))
+            sections.append(sec("security", "Security", kpis=[_kpi("New XDR alerts", S["xdr"], "n"), _kpi("New critical / high", S["xdr_ch"], "n"),
+                                                           _kpi("Critical / high still open", S["xdr_open"], "n", live=True)]))
     return {**base, "sections": sections,
             "wa": {"T": {k: T[k] for k in ("n", "state", "done", "rated", "sla")}, "breach": T["breach"], "net": N["avail"], "dev": {k: D[k] for k in ("total", "down")},
                    "dev_new": kpis[4]["value"], "carry": CT, "down": [[x["name"], x["loc"], x.get("ageH")] for x in D["down_list"]], "alerts": AL, "handover": H["open"],
@@ -338,52 +380,52 @@ def to_text(m: dict, max_chars: int = 0, links: list[str] | None = None) -> str:
 
 def _text(m: dict, rows: int, tl: int, links: list[str]) -> str:
     h, w, ops = m["head"], m.get("wa"), m["audience"] == "ops"
-    L = [f"📢 *LAPORAN SHIFT {h['area'].upper()}*" + (" · MANAJEMEN" if not ops else ""), f"Lokasi: {h['site']}", f"Periode: {h['label']}"]
+    L = [f"📢 *DUTY REPORT {h['area'].upper()}*" + (" · MANAGEMENT" if not ops else ""), f"Location: {h['site']}", f"Period: {h['label']}"]
     if "shifts" in h:
         L.append(f"Shift: {h['shifts']}")
     if "teams" in h:
         L.append(f"Team: {h['teams']}")
-    L.append(f"Data {h['from']:%d/%m %H.%M} – {h['to']:%d/%m %H.%M}" + (" (masih berjalan)" if h["live"] else ""))
+    L.append("Data: " + _range(h["from"], h["to"], h["live"]))
     if m.get("empty") or not w:
-        return "\n".join(L + ["", TXT["id"]["not_started"]])
-    more = lambda lst, n, noun: [f"… dan {len(lst) - n} {noun} lain"] if len(lst) > n else []
+        return "\n".join(L + ["", NOT_STARTED])
+    more = lambda lst, n, noun: [f"… and {len(lst) - n} more {noun}"] if len(lst) > n else []
     T = w["T"]
-    L += ["", "📊 *RINGKASAN*",
-          f"Tiket masuk: {_f(T['n'])}" + (f" ({w['cmp']['tickets']})" if w["cmp"]["tickets"] else ""),
-          f"Tiket selesai: {_f(T['done'])} · dalam SLA {fmt(T['sla'], 'p1')} (target {fmt(w['sla_t'], 'p0')})" if T["sla"] is not None else f"Tiket selesai: {_f(T['done'])}",
-          f"Availability link: {fmt(w['net'], 'p2')}" + (f" ({w['cmp']['net']})" if w["cmp"]["net"] else "") if w["net"] is not None else "Availability link: belum ada data PRTG",
-          f"Perangkat: {_f(w['dev']['down'])} down dari {_f(w['dev']['total'])} · {_f(w['dev_new'])} kejadian baru"]
+    L += ["", "📊 *SUMMARY*",
+          f"Tickets created: {_f(T['n'])}" + (f" ({w['cmp']['tickets']})" if w["cmp"]["tickets"] else ""),
+          f"Tickets resolved: {_f(T['done'])} · within SLA {fmt(T['sla'], 'p1')} (target {fmt(w['sla_t'], 'p0')})" if T["sla"] is not None else f"Tickets resolved: {_f(T['done'])}",
+          f"Link availability: {fmt(w['net'], 'p2')}" + (f" ({w['cmp']['net']})" if w["cmp"]["net"] else "") if w["net"] is not None else "Link availability: no PRTG data",
+          f"Devices: {_f(w['dev']['down'])} down of {_f(w['dev']['total'])} · {_f(w['dev_new'])} new down events"]
     if w["sec"]:
         S = w["sec"]
-        L.append(f"XDR: {_f(S['xdr'])} alert baru, {_f(S['xdr_ch'])} critical/high, {_f(S['xdr_open'])} masih open")
+        L.append(f"XDR: {_f(S['xdr'])} new alerts, {_f(S['xdr_ch'])} critical/high, {_f(S['xdr_open'])} still open")
     if w["highlights"]:
-        L += ["", "⭐ *SOROTAN*"] + [f"- {x}" for x in w["highlights"]]
-    L += ["", "⚠️ *RISIKO KE SHIFT BERIKUTNYA*"] + ([f"- {x}" for x in w["risks"]] or ["Tidak ada."])
+        L += ["", "⭐ *HIGHLIGHTS*"] + [f"- {x}" for x in w["highlights"]]
+    L += ["", "⚠️ *RISKS FOR THE NEXT SHIFT*"] + ([f"- {x}" for x in w["risks"]] or ["None."])
     if ops:
         if w["carry"] and rows:
-            L += ["", "🎫 *TIKET LEWAT / MENDEKATI SLA*"] + [f"- #{r[0]} {r[1][:70]} · {r[2]} · {r[5]}" for r in w["carry"][:rows]] + more(w["carry"], rows, "tiket")
+            L += ["", "🎫 *TICKETS PAST OR NEAR SLA*"] + [f"- #{r[0]} {r[1][:70]} · {r[2]} · {r[5]}" for r in w["carry"][:rows]] + more(w["carry"], rows, "tickets")
         if w["down"] and rows:
-            L += ["", "🖥️ *PERANGKAT MASIH DOWN*"] + [f"- {r[0]} ({r[1]}) · {_dur(r[2] or 0)}" for r in w["down"][:rows]] + more(w["down"], rows, "perangkat")
+            L += ["", "🖥️ *DEVICES STILL DOWN*"] + [f"- {r[0]} ({r[1]}) · {_dur(r[2] or 0)}" for r in w["down"][:rows]] + more(w["down"], rows, "devices")
         if w["handover"] and rows:
-            L += ["", "📝 *HANDOVER TERBUKA*"] + [f"- [{r[0]}] {r[1]} ({r[2]})" + (f"\n  Tindak lanjut: {r[3]}" if r[3] != "-" else "") for r in w["handover"][:rows]] + more(w["handover"], rows, "handover")
+            L += ["", "📝 *OPEN HANDOVERS*"] + [f"- [{r[0]}] {r[1]} ({r[2]})" + (f"\n  Next action: {r[3]}" if r[3] != "-" else "") for r in w["handover"][:rows]] + more(w["handover"], rows, "handovers")
         if w["alerts"] and rows:
-            L += ["", "🔎 *TEMUAN BELUM DI-ACK*"] + [f"- [{r[0]}] {r[1]}" for r in w["alerts"][:rows]] + more(w["alerts"], rows, "temuan")
+            L += ["", "🔎 *UNACKNOWLEDGED FINDINGS*"] + [f"- [{r[0]}] {r[1]}" for r in w["alerts"][:rows]] + more(w["alerts"], rows, "findings")
         if w["timeline"] and tl:
-            L += ["", "🕒 *TIMELINE*"] + [f"- {r[0]:%H.%M}–{(f'{r[1]:%H.%M}' if r[1] else 'masih')} {r[4][:80]}" + (f" ({r[3]})" if r[3] != "-" else "") for r in w["timeline"][:tl]] + more(w["timeline"], tl, "kejadian")
+            L += ["", "🕒 *TIMELINE*"] + [f"- {r[0]:%H:%M}–{(f'{r[1]:%H:%M}' if r[1] else 'ongoing')} {r[4][:80]}" + (f" ({r[3]})" if r[3] != "-" else "") for r in w["timeline"][:tl]] + more(w["timeline"], tl, "events")
         if w["actions"] and tl:
-            L += ["", "🛠️ *TINDAKAN*"] + [f"- {r[0]:%H.%M} {r[1]}: {r[4][:120]}" for r in w["actions"][:tl]] + more(w["actions"], tl, "tindakan")
+            L += ["", "🛠️ *ACTIONS TAKEN*"] + [f"- {r[0]:%H:%M} {r[1]}: {r[4][:120]}" for r in w["actions"][:tl]] + more(w["actions"], tl, "actions")
         if w["breach"] and rows:
-            L += ["", "⏱️ *TIKET LEWAT TARGET SLA*"] + [f"- #{r[0]} {r[1][:60]} · {r[2]} · {_f(r[5], 1)}/{_f(r[6], 1)} jam" for r in w["breach"][:rows]] + more(w["breach"], rows, "tiket")
+            L += ["", "⏱️ *TICKETS PAST SLA TARGET*"] + [f"- #{r[0]} {r[1][:60]} · {r[2]} · {_f(r[5], 1)}/{_f(r[6], 1)} h" for r in w["breach"][:rows]] + more(w["breach"], rows, "tickets")
     if w["note"]:
-        L += ["", "🗒️ *CATATAN*", w["note"][:600]]
+        L += ["", "🗒️ *NOTES*", w["note"][:600]]
     if links:
-        L += ["", "📎 *LAMPIRAN*"] + links
+        L += ["", "📎 *ATTACHMENTS*"] + links
     return "\n".join(L)
 
 
 def file_name(m: dict, ext: str) -> str:
-    tag = (m.get("site") or "semua").replace(" ", "")
-    return f"LaporanShift_{m['area']}_{m['audience']}_{tag}_{m['day']}.{ext}"
+    tag = (m.get("site") or "all").replace(" ", "")
+    return f"DutyReport_{m['area']}_{m['audience']}_{tag}_{m['day']}.{ext}"
 
 
 def make_file(db: Session, cfg: Config, user, spec: dict) -> tuple[bytes, str, str]:

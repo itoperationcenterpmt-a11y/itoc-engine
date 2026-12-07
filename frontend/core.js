@@ -129,12 +129,14 @@ function readHash() {
   const p = new URLSearchParams(q || ""); setPreset(p.get("p") || CFG.params["ui.default_preset"]);
   if (p.get("dari") && p.get("sampai") && !p.get("p")) { S.preset = ""; S.from = p.get("dari"); S.to = p.get("sampai"); }
   S.sf = +p.get("shift") || 0; S.site = CFG.me.site || p.get("lokasi") || ""; S.cmp = p.get("banding") === "1";
-  if (S.tab === "insight" && p.get("ins") === "summary") { S.insTab = "summary"; S.sumScope = p.get("scope") || "duty"; S.sumDay = p.get("day") || ""; S.sumKind = p.get("kind") || "full"; S.sumSite = p.get("site") || ""; S.sumText = ""; S.sumPending = true; }       // link shared from the shift summary
+  if (S.tab === "insight" && p.get("ins") === "summary") { S.insTab = "summary"; S.sumScope = p.get("scope") || "duty"; S.sumDay = p.get("day") || ""; S.sumKind = p.get("kind") || "full"; S.sumSite = p.get("site") || ""; S.sumText = ""; S.sumPending = true; }       // link shared from the Quick Summary
+  if (S.tab === "insight" && p.get("ins") === "report") { S.insTab = "report"; S.repScope = p.get("scope") || ""; S.repDay = p.get("day") || ""; S.repArea = p.get("area") || "itoc"; S.repAud = p.get("aud") || "ops"; S.repSite = p.get("site") || ""; S.repText = undefined; S.repErr = ""; }       // link shared from the Duty Report
 }
 function writeHash() {
   const p = new URLSearchParams(); if (S.preset) p.set("p", S.preset); else { p.set("dari", S.from); p.set("sampai", S.to); }
   if (S.sf) p.set("shift", S.sf); if (S.site) p.set("lokasi", S.site); if (S.cmp) p.set("banding", "1");
   if (S.tab === "insight" && S.insTab === "summary") { p.set("ins", "summary"); p.set("scope", S.sumScope || "duty"); p.set("kind", S.sumKind || "full"); if (S.sumDay && !["24h", "7d", "30d"].includes(S.sumScope || "duty")) p.set("day", S.sumDay); if (["eos", "cctv", "wifi", "device", "link", "isp"].includes(S.sumKind) && S.sumSite) p.set("site", S.sumSite); }
+  if (S.tab === "insight" && S.insTab === "report" && typeof repQ === "function") { const r = repQ(); r.delete("note"); r.set("aud", r.get("audience")); r.delete("audience"); r.set("ins", "report"); r.forEach((v, k) => p.set(k, v)); }
   // a new page gets its own history entry so Back returns to the previous page; filter changes and the wall rotation do not pile up entries
   const here = location.hash.slice(1).split("?")[0];
   history[here && here !== S.tab && !(typeof WALL !== "undefined" && WALL.on) ? "pushState" : "replaceState"](null, "", "#" + S.tab + "?" + p.toString());

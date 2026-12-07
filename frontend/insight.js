@@ -54,9 +54,14 @@ async function insSum() {
   const sc = S.sumScope || "duty", q = "scope=" + sc + (S.sumDay && !["24h", "7d", "30d"].includes(sc) ? "&day=" + S.sumDay : "") + "&kind=" + (S.sumKind || "full") + (SUM_SITE.includes(S.sumKind || "full") ? "&site=" + encodeURIComponent(CFG.me.site || S.sumSite || "") : "");
   try { const x = await api("/api/insights/summary?" + q); set({sumText: x.text}); } catch (er) { alert(er.message); }
 }
-/* Shift Report: one report for the shift team or management, for ITOC (all locations), EOS (a branch) or IT Care (Head Office). An account locked to a location always gets its own. */
+/* Duty Report: one report for the shift team or management, for ITOC (all locations), EOS (a branch) or IT Care (Head Office). An account locked to a location always gets its own. */
 const REP_AREA = [["itoc", "ITOC (all locations)"], ["eos", "EOS (branch)"], ["itcare", "IT Care (Head Office)"]], REP_AUD = [["ops", "Shift team (detail)"], ["mgmt", "Management (summary)"]];
 const REP_NODAY = ["24h", "7d", "30d", "thismonth", "lastmonth"];
+const repFull = t => {                                                              /* the text plus the link that reopens this same report */
+  if (!t) return t || "";
+  const r = repQ(); r.delete("note"); r.set("aud", r.get("audience")); r.delete("audience"); r.set("ins", "report");
+  return /Link:/.test(t) ? t : t + "\n\n🔗 *LINK*\nLink: " + location.origin + "/#insight?" + r.toString();
+};
 const repScope = () => S.repScope || "s" + (nowShift().shift || 1);
 const repQ = () => { const sc = repScope(), p = {scope: sc, area: S.repArea || "itoc", audience: S.repAud || "ops", note: S.repNote || ""};
   if (!REP_NODAY.includes(sc)) p.day = S.repDay || nowShift().date;
@@ -65,7 +70,7 @@ const repQ = () => { const sc = repScope(), p = {scope: sc, area: S.repArea || "
 async function insRep(quiet) {
   try {
     const x = await api("/api/insights/shift-report?" + repQ()), pre = $("repTxt");
-    if (quiet && pre) { S.repText = x.text; S.repInfo = x; pre.textContent = x.text; return; }   /* while typing notes: update the text only, so the textarea keeps focus */
+    if (quiet && pre) { S.repText = x.text; S.repInfo = x; pre.textContent = repFull(x.text); return; }   /* while typing notes: update the text only, so the textarea keeps focus */
     set({repText: x.text, repInfo: x, repErr: ""});
   } catch (er) { set({repText: "", repErr: er.message}); }
 }
@@ -76,7 +81,7 @@ async function insRepFile(fmt, btn) {
     const r = await fetch("/api/insights/shift-report?" + q, {credentials: "same-origin"});
     if (!r.ok) { let msg = "Server error (HTTP " + r.status + ")"; try { const j = await r.json(); if (typeof j.detail === "string") msg = j.detail; } catch (_) {} throw new Error(msg); }
     const blob = await r.blob(), a = document.createElement("a"), nm = ((r.headers.get("content-disposition") || "").match(/filename="([^"]+)"/) || [])[1];
-    a.href = URL.createObjectURL(blob); a.download = nm || "shift-report." + fmt; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    a.href = URL.createObjectURL(blob); a.download = nm || "duty-report." + fmt; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   } finally { btn.innerHTML = old; btn.disabled = false; }
 }
 function insRepBody(I) {
@@ -90,7 +95,7 @@ function insRepBody(I) {
       <label class="sub">Period <select id="repScope" aria-label="Report period">${wins.map(w => `<option value="${esc(w.key)}" ${w.key === sc ? "selected" : ""}>${esc(w.label)}</option>`).join("")}</select></label>
       ${REP_NODAY.includes(sc) ? "" : `<label class="sub">Date <input type="date" id="repDay" value="${esc(S.repDay || nowShift().date)}" max="${esc(nowShift().today)}" min="${esc(CFG.params.data_start)}"></label>`}</div>
     <div class="fld wide"><label for="repNote">Operator notes <span class="sub">included in the text, PDF and Excel</span></label><textarea id="repNote" rows="2" maxlength="600" placeholder="For example: the generator was tested at 03:00">${esc(S.repNote || "")}</textarea></div>
-    ${S.repErr ? failed(S.repErr, "rep") : `<pre class="sumtxt" id="repTxt">${esc(S.repText === undefined ? "Preparing the report…" : S.repText)}</pre>`}
+    ${S.repErr ? failed(S.repErr, "rep") : `<pre class="sumtxt" id="repTxt">${esc(S.repText === undefined ? "Preparing the report…" : repFull(S.repText))}</pre>`}
     <div class="acts"><button type="button" class="btn" data-rep-copy>Copy text</button><button type="button" class="btn ghost" data-rep-file="pdf">Download PDF</button><button type="button" class="btn ghost" data-rep-file="xlsx">Download Excel</button><button type="button" class="btn ghost" data-rep-go>Regenerate</button></div>`;
 }
 const insBar = v => `<span class="hbar"><i style="width:${Math.max(2, v)}%;background:var(${v >= 80 ? "--good" : v >= 60 ? "--warn" : "--crit"})"></i></span>`;
@@ -98,7 +103,7 @@ function vInsight() {
   const I = V.insight, grid = h => `<div class="grid">${h}</div>`;
   if (!I) return grid(`<section class="panel c12">${empty()}</section>`);
   if (S.sumPending && (S.insTab || "") === "summary") { S.sumPending = false; setTimeout(insSum, 0); }
-  const lock = I.locked || "", tabs = [["findings", "Findings (" + I.open.filter(insShown).length + ")"], ...(lock ? [] : [["rankings", "Rankings"], ["health", "Location Health"]]), ["report", "Shift Report"], ["summary", "Shift Summary"], ["history", "History"]];
+  const lock = I.locked || "", tabs = [["findings", "Findings (" + I.open.filter(insShown).length + ")"], ...(lock ? [] : [["rankings", "Rankings"], ["health", "Location Health"]]), ["report", "Duty Report"], ["summary", "Quick Summary"], ["history", "History"]];
   const c = I.counts, tab = tabs.some(t => t[0] === S.insTab) ? S.insTab : "findings";      /* Rankings and Location Health compare every location: not for an account locked to one */
   const kp = `<div class="kpis k6">${kpi("Critical", fmt(c.crit), "", {cls: c.crit ? "warnv" : ""})}${kpi("Warning", fmt(c.warn), "", {cls: c.warn ? "warnv" : ""})}${kpi("Info", fmt(c.info), "")}${kpi("New", fmt(I.new), "")}${kpi("Dismissed", fmt((I.dismissed || []).length), "")}${kpi("Last analysis", I.updated ? hm(I.updated) : "-", (I.updated ? dtime(I.updated).replace(/, \d\d:\d\d$/, "") + " · " : "") + "runs every 30 min")}</div>`;
   const nav = `<div class="seg insnav">${tabs.map(([k, l]) => `<button type="button" data-ins-tab="${k}" aria-pressed="${k === tab}">${esc(l)}</button>`).join("")}</div>`;
