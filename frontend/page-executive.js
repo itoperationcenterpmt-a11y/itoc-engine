@@ -3,6 +3,8 @@
    No follow-up list here on purpose (follow-up belongs to the ITOC team). */
 
 const exDur = h => h == null ? "–" : h < 1 ? Math.max(1, Math.round(h * 60)) + " min" : h < 48 ? fx(h, 1) + " h" : fx(h / 24, 0) + " days";
+/* The management page names the area, not the product */
+const exSource = l => { const x = String(l).toLowerCase(), m = [["manageengine", "Ticketing"], ["prtg", "Network links"], ["zabbix", "Infrastructure"], ["ruckus", "Wireless"], ["milestone", "Surveillance"], ["panorama", "Network security"], ["trend", "Endpoint security"], ["kuma", "Web availability"]].find(([k]) => x.includes(k)); return m ? m[1] : l; };
 const exDelta = (now, prev, o = {}) => {
   if (now == null || prev == null) return `<span class="sub">no earlier data to compare</span>`;
   const d = (now - prev) * 100, flat = Math.abs(d) < 0.05, better = o.down ? d < 0 : d > 0;
@@ -29,7 +31,7 @@ function vExecutive() {
     context: fmt(T.slaIn) + " within target, " + fmt(T.slaOut) + " over"});
   if (N) { const wait = prtgWaiting(N);
     cards.push({key: "Network availability", title: "Network availability", value: wait ? null : N.avail, target: N.P.target, dec: 1, fmt: v => pc(v, 2), tab: "noc",
-      trend: wait ? `<span class="sub">appears when network monitoring data arrives</span>` : exDelta(N.avail, Np && !prtgWaiting(Np) ? Np.avail : null, {dec: 2}), context: wait ? "Source: network monitoring" : "Source: network monitoring · data coverage " + pc(N.cov, 0)}); }
+      trend: wait ? `<span class="sub">appears when network monitoring data arrives</span>` : exDelta(N.avail, Np && !prtgWaiting(Np) ? Np.avail : null, {dec: 2}), context: wait ? "Source: network monitoring" : (N.cov < ((N.P && N.P.minCov) || 0) ? "! Limited data: " : "Source: network monitoring · ") + "data coverage " + pc(N.cov, 0)}); }
   if (D && D.all && D.all.total) cards.push({key: "Device availability", title: "Device availability", value: D.all.avail, target: devTarget(), tab: "devices", trend: `<span class="sub">current status, from infrastructure monitoring</span>`,
     context: fmt(D.all.up) + " online, " + fmt(D.all.down) + " down (" + fmt(D.chronic || 0) + " over " + fmt(D.chronicDays || 30) + " days)"});
   if (R && !R.ch) cards.push({key: "Threats blocked", title: "Critical + high blocked", value: null, noTarget: "Firewall protection", tab: "cyber", trend: `<span class="sub">no critical or high firewall events in this period</span>`, context: "Source: network security"});
@@ -73,10 +75,10 @@ function vExecutive() {
   /* Infrastructure: separate what just broke from what has been broken for a long time */
   const oldest = D && D.down ? D.down.find(x => x.ageH != null) : null;
   const infra = !(D && D.all && D.all.total) ? "" : panel("c4", "Infrastructure", "devices from infrastructure monitoring", `<ul class="ex-facts">${fact("Devices down", fmt(D.all.down), fmt(D.all.down - (D.chronic || 0)) + " recent · " + fmt(D.chronic || 0) + " over " + fmt(D.chronicDays || 30) + " days")}${fact("Devices online", fmt(D.all.up), pc(D.all.avail, 1) + " of the active ones")}${fact("Oldest outage", oldest ? exDur(oldest.ageH) : "–", oldest ? "still down" : "nothing down")}${C && C.srv ? fact("CCTV servers syncing", fmt(C.srv.ok) + " / " + fmt(C.srv.total), C.srv.failed && C.srv.failed.length ? fmt(C.srv.failed.length) + " not syncing" : "all syncing") : ""}</ul>${goTo("devices", "", "Device details")}`);
-  /* Open tickets by age, from the open list */
-  const ol = T && T.openList ? T.openList : [], ages = [["Under 1 day", 0, 1], ["1 to 3 days", 1, 3], ["3 to 7 days", 3, 7], ["Over 7 days", 7, 1e9]];
-  const backlog = !T ? "" : panel("c4", "Open Tickets by Age", T.backlogAll != null ? fmt(T.backlogAll) + " open in total" : "", ol.length ? hbars(ages.map(([k, lo, hi]) => [k, ol.filter(x => x.age >= lo && x.age < hi).length])) + `<span class="sub">oldest open ticket: ${fx(Math.max(...ol.map(x => x.age)), 1)} days</span>` : `<div class="empty sm">No open tickets.</div>`);
-  const fresh = (V.freshness || []).length ? `<div class="wb-fresh ex-fresh"><span class="k">Data updated</span>${V.freshness.map(s => `<span class="wb-src ${s.late ? "late" : ""}"><i>${s.late ? "!" : "✓"}</i>${esc(s.label)} <em>${s.at == null ? "no data yet" : esc(dtime(s.at).split(", ").pop())}</em></span>`).join("")}</div>` : "";
+  /* Open tickets by age: every open ticket (on hold included), the same ones as "open in total" */
+  const OA = T && T.openAges, ageNames = ["Under 1 day", "1 to 3 days", "3 to 7 days", "Over 7 days"];
+  const backlog = !T ? "" : panel("c4", "Open Tickets by Age", T.backlogAll != null ? fmt(T.backlogAll) + " open now · all periods, on hold included" : "", OA && T.backlogAll ? hbars(ageNames.map((k, i) => [k, OA.b[i]])) + `<span class="sub">oldest open ticket: ${fx(OA.oldest, 1)} days</span>` : `<div class="empty sm">No open tickets.</div>`);
+  const fresh = (V.freshness || []).length ? `<div class="wb-fresh ex-fresh"><span class="k">Data updated</span>${V.freshness.map(s => `<span class="wb-src ${s.late ? "late" : ""}"><i>${s.late ? "!" : "✓"}</i>${esc(exSource(s.label))} <em>${s.at == null ? "no data yet" : esc(dtime(s.at).split(", ").pop())}</em></span>`).join("")}</div>` : "";
   const IS = V.inc_sum;
   const incidents = !IS ? "" : panel("c4", "Major Incidents", ctxTxt(), `<ul class="ex-facts">${fact("Started in this period", fmt(IS.started), IS.sev1 ? fmt(IS.sev1) + " critical (SEV-1)" : "none critical")}${fact("Open right now", fmt(IS.openNow), IS.openNow ? "being handled in the War Room" : "nothing open")}${fact("Resolved in this period", fmt(IS.resolved), IS.avgH == null ? "" : "average " + fx(IS.avgH, 1) + " h to resolve")}</ul>${goTo("incidents", "", "War Room")}`);
   const where = (T ? panel("c4", "Top Ticket Categories", ctxTxt(), share(top("kategori"))) + panel("c4", "Tickets per Location", ctxTxt(), share(top("lokasi"))) : "");

@@ -32,6 +32,7 @@
  {"key": "sd.high_priority", "label": "Nilai prioritas tertinggi", "group": "servicedesk", "editor": "text", "value": "High", "sort": 5},
  {"key": "sd.required_fields", "label": "Required fields (complete input check)", "group": "servicedesk", "editor": "list", "value": ["mode", "site", "category", "subcategory", "technician", "impact", "priority", "urgency"], "sort": 6},
  {"key": "sd.routine_subcategories", "label": "Subkategori aktivitas rutin", "group": "servicedesk", "editor": "list", "value": ["Standby & Monitoring", "Standby Event"], "sort": 7},
+ {"key": "sd.itcare_accounts", "label": "ManageEngine accounts shared by IT Care (their tickets count for IT Care)", "group": "servicedesk", "editor": "list", "value": ["IT CARE SPMT"], "sort": 9},
  {"key": "sd.duty_accounts", "label": "ManageEngine accounts shared by the duty team (their tickets count for the team on duty)", "group": "servicedesk", "editor": "list", "value": ["IT Operation Center PMT", "IT Operation Center - Admin"], "sort": 9},
  {"key": "sd.rank_units", "label": "Units outside the shift teams that join the ranking", "group": "servicedesk", "editor": "list", "value": ["EOS", "IT Care"], "sort": 8},
  {"key": "sd.description_template", "label": "Teks template deskripsi (dianggap kosong)", "group": "servicedesk", "editor": "list", "value": ["Permasalahan:", "Demikiandisampaikan,ataskerjasamayangbaikdiucapkanterimakasih"], "sort": 9},

@@ -32,7 +32,7 @@ document.addEventListener("click", async e => {
 function xdrPanels(X) {
   const sv = Object.fromEntries(X.bySev.map(x => [x.k, x.n])), days = X.daily.map(x => ({label: dmon(x.date), full: dlong(x.date)})), SV = ["critical", "high", "medium", "low"];
   const hb = a => hbars(a.map(x => [x.k, x.n, 0, fmt(x.n)]));
-  const ent = (rows, nm) => tbl([nm, "IP", "Alerts", "Open", "Highest", "Last", "Tickets"], rows.map(x => [x.k, (x.ips || []).join(", ") || "-", x.n, x.open, {h: xSev(x.sev)}, x.last ? dtime(x.last) : "-", {h: xTk(null, x.tk)}]), {r: [2, 3], empty: "No affected entities in this period."});
+  const ent = (rows, nm) => tbl([nm, "IP", "Alerts", "Open", "Highest", "Last", "Tickets"], rows.map(x => [x.k, ((x.ips || []).slice(0, 2).join(", ") + ((x.ips || []).length > 2 ? " …" : "")) || "-", x.n, x.open, {h: xSev(x.sev)}, x.last ? dtime(x.last).replace(/ \d{4},/, ",") : "-", {h: xTk(null, x.tk)}]), {r: [2, 3], empty: "No affected entities in this period."});
   return {
     kpi: () => `<section class="panel c4 dom"><header><h2>XDR</h2></header><div class="mini">${kpi("Alerts", fmt(X.total), "in the period")}${kpi("Open (period)", fmt(X.open), "in selected range", {cls: X.open ? "warnv" : ""})}${kpi("Hosts Affected", fmt(X.nHosts), fmt(X.nIncidents) + " incidents")}${kpi("Open C/H (all)", fmt(X.backlogCH), "all periods", {cls: X.backlogCH ? "warnv" : ""})}</div>${go("xdr")}</section>`,
     daily: () => panel("c8", "Alerts per Day", "by severity", legend(SV.map(k => ({name: XSEV[k][0], c: XSEV[k][1]}))) + bars(days, SV.map(k => ({name: XSEV[k][0], c: XSEV[k][1], v: X.daily.map(x => x[k])})), {stack: true, label: "XDR alerts per day"})),

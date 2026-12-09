@@ -29,6 +29,20 @@ def _tsite(db, site: str):
     return func.lower(M.Ticket.site).in_(NET.device_names(db, site))
 
 
+def ticket_cond(db, cfg, area: str, site: str):
+    """Which tickets a report area owns. IT Care: the tickets of IT Care's own people and account, wherever they are. EOS at the Head Office: the Head Office tickets
+    without IT Care's. Anything else: the tickets of the location. None = all tickets."""
+    from .calc.servicedesk import itcare_sys
+    from .shift_report import ho_site
+    names = list(itcare_sys(cfg))
+    if area == "itcare":
+        return M.Ticket.technician.in_(names or [""])
+    cond = _tsite(db, site) if site else None
+    if area == "eos" and site and site == ho_site(db) and names:
+        cond = cond & M.Ticket.technician.not_in(names)
+    return cond
+
+
 def _canon_counts(db, counts: dict) -> dict:
     """Gabungkan hitungan per nama Group ke nama lokasi di master (mis. "Pelindo Tower" -> "Kantor Perwakilan")."""
     amap = {}
@@ -54,6 +68,12 @@ def _tk(db, cfg: Config, a: date, b: date, shift: int, site: str, group: str = "
         if site:
             cq = cq.where(_tsite(db, site))
         R["backlogAll"] = db.scalar(cq) or 0                       # open now, whatever the period: the period figures only count tickets created inside it
+        oq = select(M.Ticket.created_at).where(M.Ticket.resolved_at.is_(None), func.lower(func.coalesce(M.Ticket.status, "")).not_in([c.lower() for c in cfg.p("sd.closed_statuses") or []]))
+        if site:
+            oq = oq.where(_tsite(db, site))
+        now_ = cfg.now()
+        ages = [(now_ - c).total_seconds() / 86400 for (c,) in db.execute(oq)]
+        R["openAges"] = {"b": [sum(1 for x in ages if lo <= x < hi) for lo, hi in ((0, 1), (1, 3), (3, 7), (7, 1e9))], "oldest": max(ages) if ages else None}
         return R
     return cached(("tk", a, b, shift, site, group, tech, with_list), run)
 

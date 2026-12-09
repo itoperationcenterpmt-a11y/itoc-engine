@@ -66,12 +66,20 @@ def group(D, key, n_total):
     return sorted(out, key=lambda x: (-x["n"], x["k"]))
 
 
-ALL_ITOC, ALL_EOS = "All Team ITOC", "All EOS"
+ALL_ITOC, ALL_EOS, ITCARE = "All Team ITOC", "All EOS", "IT Care"
+
+
+def itcare_sys(cfg: Config, ppl: list[dict] | None = None) -> set:
+    """ManageEngine names that belong to IT Care: the people whose unit is IT Care, and the shared IT Care account(s) of parameter sd.itcare_accounts.
+    The EOS engineer who sits in the Head Office is EOS, not IT Care."""
+    people = cfg.people if ppl is None else ppl
+    names = {p["sys"] for p in people if (p["unit"] or "").strip().lower() == "it care" and not p["is_shared"]}
+    return names | {str(x).strip() for x in (cfg.p("sd.itcare_accounts") or []) if str(x).strip()}
 
 
 def group_names(cfg: Config) -> list[str]:
-    """Choices for a report scope: every ITOC team together, every EOS engineer together, then Team ITOC 1-4 and Head Office one by one."""
-    return [ALL_ITOC, ALL_EOS] + ["Team " + t["code"] for t in cfg.clock.teams] + ["Head Office"]
+    """Choices for a report scope: every ITOC team together, every EOS engineer together, then Team ITOC 1-4 and IT Care one by one."""
+    return [ALL_ITOC, ALL_EOS] + ["Team " + t["code"] for t in cfg.clock.teams] + [ITCARE]
 
 
 def is_eos(p: dict) -> bool:
@@ -79,10 +87,10 @@ def is_eos(p: dict) -> bool:
 
 
 def group_of(cfg: Config, ppl: list[dict]):
-    """Returns the function that gives a ticket's group (Team ITOC 1-4 or Head Office, None when unassigned). Tickets from shared duty accounts go to the team on duty when the ticket was created."""
+    """Returns the function that gives a ticket's group (Team ITOC 1-4 or IT Care, None when unassigned). Tickets from shared duty accounts go to the team on duty when the ticket was created."""
     clk, duty = cfg.clock, set(cfg.p("sd.duty_accounts") or [])
     team_by_sys = {p["sys"]: p["team_code"] for p in ppl if p["team_code"]}
-    ho_sys = {p["sys"] for p in ppl if (p["branch"] or "").strip().lower() == "head office" and not p["is_shared"]}
+    ic = itcare_sys(cfg, ppl)
 
     def grp_of(d):
         tech = d["t"][7]
@@ -92,7 +100,7 @@ def group_of(cfg: Config, ppl: list[dict]):
             c = d["t"][12]
             tm = clk.team_on(clk.duty_date(c), clk.shift_of(c.hour))
             return "Team " + tm["code"] if tm else None
-        return "Head Office" if tech in ho_sys else None
+        return ITCARE if tech in ic else None
     return grp_of
 
 
@@ -107,6 +115,7 @@ def calc(rows: list[list], cfg: Config, d_from: date, d_to: date, shift: int = 0
     elif only_group == ALL_ITOC:                                # every ITOC team together (Team 1-4, shared duty accounts count to the team on duty)
         D = [d for d in D if (grp_of(d) or "").startswith("Team ")]
     elif only_group:                                            # report per group: only that group's tickets
+        only_group = ITCARE if only_group in ("Head Office", ITCARE) else only_group       # "Head Office" was the old name of this group; it never meant the EOS engineer there
         D = [d for d in D if grp_of(d) == only_group]
     if only_tech:                                               # report per technician: only tickets assigned to that person (roster key, see report.build)
         D = [d for d in D if d["t"][7] == only_tech]
@@ -171,7 +180,7 @@ def calc(rows: list[list], cfg: Config, d_from: date, d_to: date, shift: int = 0
     # ranking teknisi: roster dari tabel person
     ppl = people if people is not None else cfg.people
     na = cfg.p("sd.unassigned")
-    shared = {p["sys"] for p in ppl if p["is_shared"]}
+    shared = {p["sys"] for p in ppl if p["is_shared"]} | {x for x in itcare_sys(cfg, ppl) if x not in {p["sys"] for p in ppl}}
     skip = {na, "(blank)"} | {p["sys"] for p in ppl if p["exclude_rank"]}
     by_tech = {}
     for d in D:
@@ -195,20 +204,19 @@ def calc(rows: list[list], cfg: Config, d_from: date, d_to: date, shift: int = 0
         unit = "" if not p else (p["unit"] + " · " + (p["branch"] or "") if p["branch"] else "Team " + p["team_code"] if p["team_code"] else p["unit"])
         rk.append({"name": p["name"] if p else sys, "unit": unit, **{k: g[k] for k in empty}, "high": sum(1 for d in L if d["t"][10] == high),
                    "inc": inc, "okPct": 1 - inc / g["n"] if g["n"] else None, "loc": loc["k"] if loc else ""})
-    # ranking grup: Team ITOC 1-4 dan Head Office (lihat group_of)
+    # ranking grup: Team ITOC 1-4 dan IT Care (lihat group_of)
     clk = cfg.clock
-    ho_sys = {p["sys"] for p in ppl if (p["branch"] or "").strip().lower() == "head office" and not p["is_shared"]}
     gl = {}
     for d in D:
         k = grp_of(d)
         if k:
             gl.setdefault(k, []).append(d)
-    order = ["Team " + t["code"] for t in clk.teams] + ["Head Office"]
+    order = ["Team " + t["code"] for t in clk.teams] + [ITCARE]
     gk = []
     for k in order:
         L = gl.get(k, [])
         g = (group(L, lambda d: "x", n) or [empty])[0]
-        mem = sum(1 for p in ppl if p["team_code"] and "Team " + p["team_code"] == k) if k != "Head Office" else len(ho_sys)
+        mem = sum(1 for p in ppl if p["team_code"] and "Team " + p["team_code"] == k) if k != ITCARE else sum(1 for p in ppl if p["sys"] in itcare_sys(cfg, ppl) and not p["is_shared"])
         gk.append({"name": k, "members": mem, **{c: g[c] for c in empty}, "high": sum(1 for d in L if d["t"][10] == high)})
     gt = sum(x["n"] for x in gk)
     for x in gk:

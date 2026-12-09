@@ -17,7 +17,7 @@ def fake_data(monkeypatch, cfg):
     tk = SimpleNamespace(id="48211", subject="=HYPERLINK(\"http://x\",\"klik\")", status="Open", technician="budi", site="Branch Parepare", created_at=datetime(2026, 12, 5, 23, 0))
     monkeypatch.setattr(SR, "_zbx_loc", lambda db: (lambda c: c or "-"))
     monkeypatch.setattr(SR, "ho_site", lambda db: "Head Office")
-    monkeypatch.setattr(SR, "_tickets", lambda db, cfg, a, end, site: {"new": [tk], "n": 1, "state": {"Open": 1, "In progress": 0, "On Hold": 0, "Closed": 0}, "done": 3, "rated": 2,
+    monkeypatch.setattr(SR, "_tickets", lambda db, cfg, a, end, site, area="": {"new": [tk], "n": 1, "state": {"Open": 1, "In progress": 0, "On Hold": 0, "Closed": 0}, "done": 3, "rated": 2,
                                                                         "sla": 0.5, "breach": [["48100", "Printer", "ani", "Hardware", "High", 6.0, 4.0]]})
     monkeypatch.setattr(SR, "_net", lambda db, a, end, site: {"avail": 0.9961, "events": [{"start": datetime(2026, 12, 5, 22, 41), "end": datetime(2026, 12, 5, 23, 23), "what": "ISP Belawan",
                                                                                            "loc": "-", "src": "PRTG", "kind": "Link down"}]})
@@ -28,8 +28,8 @@ def fake_data(monkeypatch, cfg):
     monkeypatch.setattr(SR, "_handover", lambda db, a, end, site: {"open": [["High", "Switch core restart", "Head Office", "Cek log pagi", "ani"]], "closed": []})
     monkeypatch.setattr(SR, "_alerts", lambda db, site, area: [["CRITICAL", "Link down lama", "Branch Parepare", datetime(2026, 12, 6, 2, 0)]])
     monkeypatch.setattr(SR, "_security", lambda db, a, end: {"xdr": 7, "xdr_ch": 2, "xdr_open": 2})
-    monkeypatch.setattr(SR, "_compare", lambda db, cfg, a, end, site, loc_of: {"prev": {"tickets": 3, "net": 0.999, "dev_events": 0}, "avg": {"tickets": 2.5, "net": 0.998, "dev_events": 1.0}})
-    monkeypatch.setattr(SR, "_carry_tickets", lambda db, cfg, site, now, h: [["48211", "VPN", "budi", "Branch Parepare", 0.3, "18 min left"]])
+    monkeypatch.setattr(SR, "_compare", lambda db, cfg, a, end, site, loc_of, area="": {"prev": {"tickets": 3, "net": 0.999, "dev_events": 0}, "avg": {"tickets": 2.5, "net": 0.998, "dev_events": 1.0}})
+    monkeypatch.setattr(SR, "_carry_tickets", lambda db, cfg, site, now, h, area="": [["48211", "VPN", "budi", "Branch Parepare", 0.3, "18 min left"]])
     monkeypatch.setattr(SR, "_window", lambda cfg, scope, day: (datetime(2026, 12, 5, 22), datetime(2026, 12, 6, 8), "unused"))
     monkeypatch.setattr(SR, "_shifts_in", lambda cfg, a, end: [("Malam", "2")])
     return cfg

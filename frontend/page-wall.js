@@ -26,7 +26,9 @@ function wbSites() {
 
 function wbFindings() {
   const rows = ((V.insight && V.insight.open) || []).filter(r => (r.sev === "crit" || r.sev === "warn") && r.kind !== "data" && !["kelengkapan", "integrations"].includes(r.tab) && !/^(xdr_backlog|dev_chronic)/.test(r.key || "")).slice(0, 12);   // those two already have their own tile
-  return rows.length ? `<ul class="wb-list">${rows.map(r => `<li class="${r.sev}"><i>${r.sev === "crit" ? "✕" : "!"}</i><span>${esc(r.title)}</span></li>`).join("")}</ul>` : `<div class="empty sm">No open findings.</div>`;
+  const seen = new Map();
+  rows.forEach(r => { const k = r.sev + "|" + r.title; if (seen.has(k)) seen.get(k).n++; else seen.set(k, {r, n: 1}); });      // the same finding that came back later is one line
+  return rows.length ? `<ul class="wb-list">${[...seen.values()].map(({r, n}) => `<li class="${r.sev}"><i>${r.sev === "crit" ? "✕" : "!"}</i><span>${esc(r.title)}${n > 1 ? ` <b>×${n}</b>` : ""}</span></li>`).join("")}</ul>` : `<div class="empty sm">No open findings.</div>`;
 }
 
 /* The lists are drawn long and then cut to what fits, so the lower half is filled on any screen and nothing is clipped */

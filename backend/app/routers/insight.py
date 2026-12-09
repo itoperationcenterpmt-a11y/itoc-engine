@@ -138,7 +138,7 @@ def summary(scope: str = "duty", day: date | None = None, kind: str = "full", si
         raise HTTPException(403, "This account has no access to this summary type")
     lock = effective_site(user, db)
     if lock and kind not in SITE_KINDS:                         # a location-locked account (EOS, IT Care) gets its own location's view, never the all-locations summary
-        kind = "eos"
+        kind = "itcare" if user.role.scope == "ho" else "eos"
     site = lock or site
     if site and site not in cfg.sites:
         raise HTTPException(422, "Unknown branch")

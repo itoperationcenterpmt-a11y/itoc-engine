@@ -10,8 +10,11 @@ function axisFmt(v, unit) { return unit === "mbps" ? fx(v, v < 10 && v ? 1 : 0) 
 function barsRaw(B, series, o = {}) {
   const n = B.length, dec = o.dec || 0, ff = v => dec ? fx(v, dec) : fmt(v);
   if (!n || !series.some(s => s.v.some(v => v > 0))) return empty(o.empty);
-  const totals = B.map((_, i) => series.reduce((a, s) => a + (s.v[i] || 0), 0)), sumAll = totals.reduce((a, b) => a + b, 0), peakV = Math.max(...totals), peakI = totals.indexOf(peakV);
-  const sumBar = n > 1 ? `<div class="csum"><span>Total <b>${ff(sumAll)}${esc(o.unit || "")}</b></span><span>Avg <b>${ff(sumAll / n)}${esc(o.unit || "")}</b></span><span>Peak <b>${ff(peakV)}${esc(o.unit || "")}</b>${B[peakI] && B[peakI].label ? " (" + esc(B[peakI].label) + ")" : ""}</span></div>` : "";
+  /* Several separate series (tickets in, tickets closed) are not one count: each gets its own total. Stacked parts of one count (critical + high) are summed, a line (a percentage) is left out. */
+  const parts = series.filter(s => !s.line), sepr = parts.length > 1 && !o.stack;
+  const totals = B.map((_, i) => parts.reduce((a, s) => a + (s.v[i] || 0), 0)), sumAll = totals.reduce((a, b) => a + b, 0), peakV = Math.max(...totals), peakI = totals.indexOf(peakV);
+  const one = s => s.v.reduce((a, v) => a + (v || 0), 0), sepBar = `<div class="csum">${parts.slice(0, 3).map(s => `<span>${esc(s.name)} <b>${ff(one(s))}${esc(o.unit || "")}</b></span>`).join("")}<span>Peak <b>${ff(Math.max(...parts.map(s => Math.max(...s.v.map(v => v || 0)))))}${esc(o.unit || "")}</b></span></div>`;
+  const sumBar = n > 1 ? (sepr ? sepBar : `<div class="csum"><span>Total <b>${ff(sumAll)}${esc(o.unit || "")}</b></span><span>Avg <b>${ff(sumAll / n)}${esc(o.unit || "")}</b></span><span>Peak <b>${ff(peakV)}${esc(o.unit || "")}</b>${B[peakI] && B[peakI].label ? " (" + esc(B[peakI].label) + ")" : ""}</span></div>`) : "";
   if (typeof ecBox === "function" && typeof echarts !== "undefined") {
     return sumBar + ecBox({type: "bars", labels: B.map(b => b.label), fulls: B.map(b => b.full), series, stack: !!o.stack, unit: o.unit || "", dec, ref: o.ref}, o.h || 225);
   }

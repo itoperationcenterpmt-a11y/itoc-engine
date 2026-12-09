@@ -8,7 +8,7 @@
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, field_validator, model_validator
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 from ..calc import sla as SLA
@@ -413,6 +413,12 @@ class SchedIn(BaseModel):
     def _aud(cls, v: str) -> str:
         return v if v in ("ops", "mgmt") else "ops"
 
+    @model_validator(mode="after")
+    def _itcare_only_for_duty_report(self):
+        if self.site == "IT Care" and self.report_kind != "shift_summary":
+            raise ValueError("IT Care is a unit: it is only available for the Duty Report")
+        return self
+
     @field_validator("attach")
     @classmethod
     def _att(cls, v: list[str]) -> list[str]:
@@ -506,11 +512,12 @@ def _run_schedule_obj(db: Session, s: ReportSchedule, occ: dict | None = None) -
     files, links = [], []
     if s.report_kind == "shift_summary":
         area = SR.area_for(db, s.site or "")
-        m = SR.build(db, cfg, o["scope"], o["day"], area, s.site or "", s.audience or "ops", by="TERA (scheduled)")
+        site_ = SR.ho_site(db) if area == "itcare" else (s.site or "")
+        m = SR.build(db, cfg, o["scope"], o["day"], area, site_, s.audience or "ops", by="TERA (scheduled)")
         for k in attach:
             files.append((SR.file_name(m, k), EXP.to_pdf(m) if k == "pdf" else EXP.to_xlsx(m), EXP.MIME[k]))
         if s.channel in ("webhook", "both"):
-            links = _share_links(db, cfg, owner, {"type": "shift", "scope": o["scope"], "day": o["day"].isoformat() if o["day"] else None, "area": area, "site": s.site or "",
+            links = _share_links(db, cfg, owner, {"type": "shift", "scope": o["scope"], "day": o["day"].isoformat() if o["day"] else None, "area": area, "site": site_,
                                                   "audience": s.audience or "ops",
                                                   "kind": "shift", "from": o["d_from"].isoformat(), "to": o["d_to"].isoformat()}, attach)
         body_mail = SR.to_text(m, 0)

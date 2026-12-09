@@ -1,6 +1,6 @@
 """Duty Report (the tab was called Shift Report): one model per window for two readers, the shift team (ops: details to hand over) and management (mgmt: one page, figures
 against target and trends), and for three areas: ITOC (all locations, security included when the role may see it), EOS (one branch or all
-branches) and IT Care (the Head Office). The same model feeds the WhatsApp text, the email, the PDF and the Excel file (report_export), so
+branches) and IT Care (its own people and shared account; the Head Office is only its location). The same model feeds the WhatsApp text, the email, the PDF and the Excel file (report_export), so
 every channel shows the same figures. Text is English like the rest of the screens (the Quick Summary is the Indonesian one); numbers keep the Indonesian style of every other TERA report."""
 from datetime import date, datetime, timedelta
 from sqlalchemy import func, or_, select
@@ -12,6 +12,7 @@ from .report import _kpi, _table, _top, fmt
 from .store import Config
 
 AREAS = ("itoc", "eos", "itcare")
+ITCARE_SITE = "IT Care"                                       # the value a schedule stores for IT Care: a unit, not a location
 AUDIENCES = ("ops", "mgmt")
 AREA_LABEL = {"itoc": "ITOC", "eos": "EOS", "itcare": "IT Care"}
 NOT_STARTED = "This period has not started yet, so there is no data."
@@ -24,10 +25,11 @@ def ho_site(db: Session) -> str:
 
 
 def area_for(db: Session, site: str, role_scope: str = "") -> str:
-    """The area of a location-locked account or schedule: the Head Office is IT Care, any other location is EOS."""
-    if not site:
-        return "itoc"
-    return "itcare" if role_scope == "ho" or site == ho_site(db) else "eos"
+    """The area of a location-locked account or schedule: an IT Care account (scope ho) is IT Care, any other location is EOS, also the Head Office,
+    where an EOS engineer sits next to IT Care. A schedule for IT Care is stored with the site "IT Care" (ITCARE_SITE)."""
+    if site == ITCARE_SITE or role_scope == "ho":
+        return "itcare"
+    return "eos" if site else "itoc"
 
 
 def _pl(n: int, word: str) -> str:
@@ -78,13 +80,14 @@ def _zbx_loc(db: Session):
     return lambda c: cmap.get((c or "").lower()) or amap.get((c or "").lower()) or (c or "-")
 
 
-def _tickets(db: Session, cfg: Config, a: datetime, end: datetime, site: str) -> dict:
+def _tickets(db: Session, cfg: Config, a: datetime, end: datetime, site: str, area: str = "") -> dict:
     """Tickets created in the window by state, tickets resolved in it, and the SLA of the resolved ones (same rule as Ticketing)."""
-    from .views import _tsite
+    from .views import ticket_cond
     q = select(M.Ticket).where(M.Ticket.created_at >= a, M.Ticket.created_at < end)
     r = select(M.Ticket).where(M.Ticket.resolved_at >= a, M.Ticket.resolved_at < end)
-    if site:
-        q, r = q.where(_tsite(db, site)), r.where(_tsite(db, site))
+    cond = ticket_cond(db, cfg, area, site)
+    if cond is not None:
+        q, r = q.where(cond), r.where(cond)
     new = list(db.scalars(q.order_by(M.Ticket.created_at)))
     done = list(db.scalars(r))
     closed = {x.lower() for x in (cfg.p("sd.closed_statuses") or ["Closed", "Resolved"])}
@@ -108,14 +111,15 @@ def _tickets(db: Session, cfg: Config, a: datetime, end: datetime, site: str) ->
     return {"new": new, "n": len(new), "state": st, "done": len(done), "rated": rated, "sla": ok / rated if rated else None, "breach": breach}
 
 
-def _carry_tickets(db: Session, cfg: Config, site: str, now: datetime, horizon_h: float) -> list[list]:
+def _carry_tickets(db: Session, cfg: Config, site: str, now: datetime, horizon_h: float, area: str = "") -> list[list]:
     """Open tickets already past their SLA or due within the next shift, the most urgent first."""
-    from .views import _tsite
+    from .views import ticket_cond
     closed = list(cfg.p("sd.closed_statuses") or ["Closed", "Resolved"])
     hold = {x.lower() for x in (cfg.p("sd.onhold_statuses") or ["Onhold", "On Hold"])}
     q = select(M.Ticket).where(M.Ticket.status.notin_(closed), M.Ticket.resolved_at.is_(None))
-    if site:
-        q = q.where(_tsite(db, site))
+    cond = ticket_cond(db, cfg, area, site)
+    if cond is not None:
+        q = q.where(cond)
     out = []
     for t in db.scalars(q):
         if (t.status or "").lower() in hold:
@@ -202,12 +206,13 @@ def _security(db: Session, a: datetime, end: datetime) -> dict:
     return {"xdr": sum(sev.values()), "xdr_ch": (sev.get("critical") or 0) + (sev.get("high") or 0), "xdr_open": opn}
 
 
-def _figures(db: Session, cfg: Config, a: datetime, end: datetime, site: str, loc_of) -> dict:
+def _figures(db: Session, cfg: Config, a: datetime, end: datetime, site: str, loc_of, area: str = "") -> dict:
     """The few figures compared with earlier windows: cheap enough to run for the previous 7 windows."""
-    from .views import _tsite
+    from .views import ticket_cond
     tq = select(func.count()).select_from(M.Ticket).where(M.Ticket.created_at >= a, M.Ticket.created_at < end)
-    if site:
-        tq = tq.where(_tsite(db, site))
+    cond = ticket_cond(db, cfg, area, site)
+    if cond is not None:
+        tq = tq.where(cond)
     n_dev = 0
     for e in db.scalars(select(M.ZbxEvent).where(M.ZbxEvent.start_at >= a, M.ZbxEvent.start_at < end)):
         if not site or loc_of(e.code) == site:
@@ -215,11 +220,11 @@ def _figures(db: Session, cfg: Config, a: datetime, end: datetime, site: str, lo
     return {"tickets": db.scalar(tq) or 0, "net": _net(db, a, end, site)["avail"], "dev_events": n_dev}
 
 
-def _compare(db: Session, cfg: Config, a: datetime, end: datetime, site: str, loc_of) -> dict:
+def _compare(db: Session, cfg: Config, a: datetime, end: datetime, site: str, loc_of, area: str = "") -> dict:
     """The same window one day earlier and the average of the 7 earlier days (only for windows of at most one day)."""
     if end - a > timedelta(days=1, hours=1):
         return {}
-    prev = [_figures(db, cfg, a - timedelta(days=k), end - timedelta(days=k), site, loc_of) for k in range(1, 8)]
+    prev = [_figures(db, cfg, a - timedelta(days=k), end - timedelta(days=k), site, loc_of, area) for k in range(1, 8)]
     avg = lambda key: (sum(p[key] for p in prev if p[key] is not None) / n) if (n := sum(1 for p in prev if p[key] is not None)) else None
     return {"prev": prev[0], "avg": {k: avg(k) for k in ("tickets", "net", "dev_events")}}
 
@@ -245,8 +250,8 @@ def build(db: Session, cfg: Config, scope: str = "duty", day: date | None = None
     """The report model (same shape as report.build, so report_export renders it) plus the data the WhatsApp text needs."""
     area = area if area in AREAS else "itoc"
     audience = audience if audience in AUDIENCES else "ops"
-    if area == "itcare" and not site:
-        site = ho_site(db)
+    if area == "itcare":
+        site = ho_site(db)                                     # IT Care works from the Head Office: its location for links and devices; its tickets are its own people's
     sec_on = security and area not in NO_SEC and not site
     now = cfg.now()
     a, b, _ = _window(cfg, scope, day)
@@ -265,22 +270,22 @@ def build(db: Session, cfg: Config, scope: str = "duty", day: date | None = None
     base = {"title": cfg.p("ui.brand_name", "TERA"), "kind": "shift", "subtitle": f"Duty Report · {AREA_LABEL[area]}" + (" · Management" if audience == "mgmt" else ""),
             "tagline": label, "prefix": "", "company": cfg.p("report.company", ""), "contact": cfg.p("report.contact", {}),
             "period": _range(a, end, live), "preset": "standar", "omitted": [],
-            "filters": [f"Area: {AREA_LABEL[area]}", "Location: " + head["site"]] + ([f"Shift: {head['shifts']}"] if "shifts" in head else []) + ([f"Team: {head['teams']}"] if "teams" in head else []),
+            "filters": [f"Area: {AREA_LABEL[area]}" + (" (tickets of IT Care staff)" if area == "itcare" else ""), "Location: " + head["site"]] + ([f"Shift: {head['shifts']}"] if "shifts" in head else []) + ([f"Team: {head['teams']}"] if "teams" in head else []),
             "generated": now.strftime("%d %b %Y %H:%M") + " WIB", "by": by, "head": head, "audience": audience, "area": area, "site": site, "scope": scope,
             "day": (day or cfg.clock.duty_date(now)).isoformat()}
     if a >= now:
         return {**base, "sections": [{"key": "empty", "title": "Not started", "kpis": [], "charts": [], "tables": [], "notes": [NOT_STARTED], "attention": []}], "empty": True}
 
-    T = _tickets(db, cfg, a, end, site)
+    T = _tickets(db, cfg, a, end, site, area)
     N = _net(db, a, end, site)
     D = _devices(db, cfg, a, end, site, loc_of)
     I = _incidents(db, a, end, site)
     H = _handover(db, a, end, site)
     AL = _alerts(db, site, area)
     S = _security(db, a, end) if sec_on else None
-    C = _compare(db, cfg, a, end, site, loc_of)
+    C = _compare(db, cfg, a, end, site, loc_of, area)
     shift_h = max((s2["start"] - s1["start"]) % 24 or 24 for s1, s2 in zip(cfg.clock.shifts, cfg.clock.shifts[1:] + cfg.clock.shifts[:1])) if cfg.clock.shifts else 8
-    CT = _carry_tickets(db, cfg, site, now, shift_h)
+    CT = _carry_tickets(db, cfg, site, now, shift_h, area)
 
     sla_t = float(cfg.p("sd.sla_warn", 0.9) or 0.9)
     net_t = cfg.p("net.target")
