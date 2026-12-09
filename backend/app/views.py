@@ -29,20 +29,6 @@ def _tsite(db, site: str):
     return func.lower(M.Ticket.site).in_(NET.device_names(db, site))
 
 
-def ticket_cond(db, cfg, area: str, site: str):
-    """Which tickets a report area owns. IT Care: the tickets of IT Care's own people and account, wherever they are. EOS at the Head Office: the Head Office tickets
-    without IT Care's. Anything else: the tickets of the location. None = all tickets."""
-    from .calc.servicedesk import itcare_sys
-    from .shift_report import ho_site
-    names = list(itcare_sys(cfg))
-    if area == "itcare":
-        return M.Ticket.technician.in_(names or [""])
-    cond = _tsite(db, site) if site else None
-    if area == "eos" and site and site == ho_site(db) and names:
-        cond = cond & M.Ticket.technician.not_in(names)
-    return cond
-
-
 def _canon_counts(db, counts: dict) -> dict:
     """Gabungkan hitungan per nama Group ke nama lokasi di master (mis. "Pelindo Tower" -> "Kantor Perwakilan")."""
     amap = {}

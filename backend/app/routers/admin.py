@@ -604,7 +604,13 @@ def admin_todo(db: Session = Depends(get_db)):
         known.update(a.strip().lower() for a in (s.aliases or []))
     since = cfg.now() - timedelta(days=90)
     unk = [(n, c) for n, c in db.execute(select(Ticket.site, func.count()).where(Ticket.created_at >= since, Ticket.site != "").group_by(Ticket.site).order_by(func.count().desc())).all() if n.strip().lower() not in known]
-    add("ticket_site", "Unknown locations in tickets (last 90 days)", unk, "Add them as a location or location alias so the tickets are counted per location.", ["pemetaan", "site"], lambda r: f"{r[0]} ({r[1]} tiket)")
+    import difflib
+    low = {s.name.lower().replace("branch ", ""): s.name for s in db.scalars(select(Site))}
+
+    def guess(n):
+        m = difflib.get_close_matches(n.lower().replace("branch ", "").strip(), list(low), 1, 0.5)
+        return f" → looks like {low[m[0]]}" if m else ""
+    add("ticket_site", "Unknown locations in tickets (last 90 days)", unk, "Add them as a location or location alias so the tickets are counted per location. A suggested match is shown when the name looks like a known location.", ["pemetaan", "site"], lambda r: f"{r[0]} ({r[1]} tickets){guess(r[0])}")
     mine = {p["sys"].strip().lower() for p in cfg.people} | {(cfg.p("sd.unassigned") or "").lower(), ""}
     techs = [(n, c) for n, c in db.execute(select(Ticket.technician, func.count()).where(Ticket.created_at >= since).group_by(Ticket.technician).order_by(func.count().desc())).all() if (n or "").strip().lower() not in mine]
     add("ticket_tech", "Technician names in tickets that are not in Personnel (last 90 days)", techs, "Their tickets are left out of the Technician Ranking and group totals. Add the person, or fill in the system name exactly as ManageEngine writes it.", ["personel", ""], lambda r: f"{r[0]} ({r[1]} tickets)")

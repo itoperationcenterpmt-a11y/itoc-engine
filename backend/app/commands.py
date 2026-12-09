@@ -39,7 +39,7 @@ SITE_KINDS = ("eos", "cctv", "wifi", "device", "link", "isp")     # these accept
 FIXED = ("duty", "day", "half1", "half2", "24h", "7d", "30d", "thismonth", "lastmonth", "month")
 DATED = ("duty", "day", "half1", "half2")                         # scopes that follow a typed date (two dates on "duty" make a range)
 MAX_RANGE_DAYS = 62
-KIND_MODULES = {"noc": ("noc",), "soc": ("soc",), "eos": ("servicedesk", "noc"), "itcare": ("servicedesk", "noc"), "cctv": ("cctv", "devices"), "wifi": ("wifi",), "device": ("devices",), "link": ("noc", "kuma"), "isp": ("noc",)}   # a summary needs one of these menus; "full" is open to everyone who may open Insights
+KIND_MODULES = {"noc": ("noc",), "soc": ("soc",), "eos": ("servicedesk", "noc"), "cctv": ("cctv", "devices"), "wifi": ("wifi",), "device": ("devices",), "link": ("noc", "kuma"), "isp": ("noc",)}   # a summary needs one of these menus; "full" is open to everyone who may open Insights
 
 
 def kind_allowed(kind: str, can) -> bool:

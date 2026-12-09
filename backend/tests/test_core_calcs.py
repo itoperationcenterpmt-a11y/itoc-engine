@@ -198,40 +198,6 @@ def test_naive_local_time_converts_to_the_same_milliseconds_whatever_the_server_
     assert ms(None) is None
 
 
-# ---------------- IT Care is a unit of its own ----------------
-def _people(cfg):
-    cfg.people.extend([
-        {"name": "Kiki", "sys": "kiki", "unit": "IT Care", "is_shared": False, "branch": "", "team_code": "", "exclude_rank": False},
-        {"name": "Bambang", "sys": "bambang", "unit": "EOS", "is_shared": False, "branch": "Head Office", "team_code": "", "exclude_rank": False}])
-    cfg.params["sd.itcare_accounts"] = ["IT CARE SPMT"]
-    return cfg
-
-
-def test_itcare_is_its_own_people_and_shared_account_not_the_eos_engineer_in_the_head_office(cfg):
-    ic = SD.itcare_sys(_people(cfg))
-    assert ic == {"kiki", "IT CARE SPMT"} and "bambang" not in ic
-
-
-def test_ticket_group_it_care_does_not_contain_the_eos_head_office_engineer(sd_cfg):
-    _people(sd_cfg)
-    rows = [ticket(MON.replace(hour=9), MON.replace(hour=10), tech="kiki", site="Head Office"), ticket(MON.replace(hour=9), MON.replace(hour=10), tech="bambang", site="Head Office"),
-            ticket(MON.replace(hour=9), MON.replace(hour=10), tech="IT CARE SPMT", site="Branch Parepare")]
-    for name in ("IT Care", "Head Office"):                          # "Head Office" is the old name of the same group
-        R = SD.calc(rows, sd_cfg, MON.date(), MON.date(), only_group=name)
-        assert R["n"] == 2
-    assert SD.group_names(sd_cfg)[-1] == "IT Care" and "Head Office" not in SD.group_names(sd_cfg)
-    R = SD.calc(rows, sd_cfg, MON.date(), MON.date())
-    assert {g["name"]: g["n"] for g in R["groupRanking"]}["IT Care"] == 2
-
-
-def test_report_area_for_it_care_and_for_the_head_office_eos(monkeypatch):
-    from app import shift_report as SR
-    monkeypatch.setattr(SR, "ho_site", lambda db: "Head Office")
-    assert SR.area_for(None, "IT Care") == "itcare" and SR.area_for(None, "Head Office", "ho") == "itcare"
-    assert SR.area_for(None, "Head Office", "own") == "eos" and SR.area_for(None, "Head Office") == "eos"
-    assert SR.area_for(None, "Branch Dumai", "own") == "eos" and SR.area_for(None, "") == "itoc"
-
-
 # ---------------- charts ----------------
 def test_bar_summary_does_not_add_two_series_together():
     import re

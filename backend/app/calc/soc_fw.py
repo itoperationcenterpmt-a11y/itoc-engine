@@ -111,7 +111,8 @@ def build(db, cfg, a, b, site: str = "") -> dict:
         x["days"].add(r.day)
         if r.bytes and (x["tfrom"] is None or r.day < x["tfrom"]):
             x["tfrom"] = r.day
-        d = daily.setdefault(r.day, {"critical": 0, "high": 0, "other": 0, "bytes": 0, "sessions": 0, "blocked": 0})
+        d = daily.setdefault(r.day, {"critical": 0, "high": 0, "other": 0, "bytes": 0, "sessions": 0, "blocked": 0, "fwN": 0})
+        d["fwN"] += 1                                          # firewalls that reported this day
         d["bytes"] += r.bytes
         d["sessions"] += r.sessions
         d["blocked"] += sum(v for k, v in r.act.items() if k not in PASS)
@@ -120,7 +121,7 @@ def build(db, cfg, a, b, site: str = "") -> dict:
         d["other"] += n - r.sev.get("critical", 0) - r.sev.get("high", 0)
     days, d = [], a
     while d <= b:
-        days.append({"date": d.isoformat(), **daily.get(d, {"critical": 0, "high": 0, "other": 0, "bytes": 0, "sessions": 0, "blocked": 0})})
+        days.append({"date": d.isoformat(), **daily.get(d, {"critical": 0, "high": 0, "other": 0, "bytes": 0, "sessions": 0, "blocked": 0, "fwN": 0})})
         d += timedelta(days=1)
     by_site: dict = {}
     for x in fw.values():

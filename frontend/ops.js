@@ -109,7 +109,7 @@ async function loadSlaRisk() {
   try {
     const r = await api("/api/sla-risk?site=" + encodeURIComponent(S.site || ""));
     const badge = $("slaRiskSub");
-    if (badge) badge.textContent = `${r.breached} breached · ${r.imminent} due within 2h · ${r.total} open tracked`;
+    if (badge) badge.textContent = `${r.breached} breached · ${r.imminent} due within 2h · ${r.total} open tracked · on hold and unrated tickets left out`;
     if (!r.rows.length) { el.innerHTML = `<div class="empty sm">No open tickets approaching SLA breach.</div>`; return; }
     el.innerHTML = tbl(["Ticket", "Subject", "Location", "Technician", "SLA Target", "Countdown"],
       r.rows.map(x => [
@@ -246,7 +246,7 @@ function vSchedules() {
     <div class="fld"><label for="schAud">Shift report for</label><select id="schAud">${[["ops", "Shift team (detail)"], ["mgmt", "Management (summary)"]].map(([k, l]) => `<option value="${k}" ${(e.audience || "ops") === k ? "selected" : ""}>${l}</option>`).join("")}</select></div>
     <div class="fld"><span class="lbl">Attachments</span><label class="chk"><input type="checkbox" id="schAttPdf" ${(e.attach || []).includes("pdf") || e.fmt === "pdf" ? "checked" : ""}> PDF</label><label class="chk"><input type="checkbox" id="schAttXlsx" ${(e.attach || []).includes("xlsx") || e.fmt === "xlsx" ? "checked" : ""}> Excel</label><span class="sub">Email carries the files; webhooks get download links (72 hours, needs ui.public_url).</span></div>
     <div class="fld"><label for="schCh">Delivery Channel</label><select id="schCh">${[["webhook", "Webhooks (WhatsApp / Telegram / Teams)"], ["email", "Email (SMTP)"], ["both", "Both Email & Webhooks"]].map(([k, l]) => `<option value="${k}" ${e.channel === k ? "selected" : ""}>${l}</option>`).join("")}</select></div>
-    <div class="fld"><label for="schSite">Report for (blank = ITOC all locations, IT Care, or a location = EOS: the Head Office is the EOS engineer there)</label><select id="schSite"><option value="">All locations (ITOC)</option><option value="IT Care" ${e.site === "IT Care" ? "selected" : ""}>IT Care (all locations, Duty Report only)</option>${CFG.sites.map(x => `<option value="${esc(x)}" ${e.site === x ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></div>
+    <div class="fld"><label for="schSite">Location (blank = ITOC all locations, Head Office = IT Care, a branch = EOS)</label><select id="schSite"><option value="">All locations</option>${CFG.sites.map(x => `<option value="${esc(x)}" ${e.site === x ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></div>
     <div class="fld"><label for="schRec">Email Recipients (comma-separated)</label><input id="schRec" type="text" value="${esc(e.recipients || "")}" placeholder="ops@pelindo.co.id, noc@pelindo.co.id"></div>
     <div class="fld wide"><label class="chk"><input type="checkbox" id="schEn" ${e.enabled !== false ? "checked" : ""}> Enabled</label></div>
     <div class="acts wide"><button class="btn" type="submit">Save Schedule</button><button class="btn ghost" type="button" data-sch="cancel">Cancel</button>${e.id ? `<button class="btn danger" type="button" data-sch="del" data-id="${e.id}" style="margin-left:auto">Delete</button>` : ""}</div>

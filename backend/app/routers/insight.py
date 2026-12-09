@@ -138,7 +138,7 @@ def summary(scope: str = "duty", day: date | None = None, kind: str = "full", si
         raise HTTPException(403, "This account has no access to this summary type")
     lock = effective_site(user, db)
     if lock and kind not in SITE_KINDS:                         # a location-locked account (EOS, IT Care) gets its own location's view, never the all-locations summary
-        kind = "itcare" if user.role.scope == "ho" else "eos"
+        kind = "eos"
     site = lock or site
     if site and site not in cfg.sites:
         raise HTTPException(422, "Unknown branch")
@@ -167,14 +167,12 @@ def shift_report(scope: str = "duty", day: date | None = None, area: str = "", s
     lock = effective_site(user, db)
     if lock:
         site, area = lock, SR.area_for(db, lock, user.role.scope or "")
-        if area == "itcare":
-            site = ""                                           # IT Care works across all locations, from the Head Office
     else:
         area = area if area in SR.AREAS else "itoc"
         if area == "itoc":
             site = ""
         elif area == "itcare":
-            site = ""
+            site = SR.ho_site(db)
     if site and site not in cfg.sites:
         raise HTTPException(422, "Unknown location")
     m = SR.build(db, cfg, scope, day, area, site, audience, note[:600], security=can_see(user, "soc") or can_see(user, "xdr"), by=user.full_name)

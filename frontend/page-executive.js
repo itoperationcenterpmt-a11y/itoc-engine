@@ -78,6 +78,14 @@ function vExecutive() {
   /* Open tickets by age: every open ticket (on hold included), the same ones as "open in total" */
   const OA = T && T.openAges, ageNames = ["Under 1 day", "1 to 3 days", "3 to 7 days", "Over 7 days"];
   const backlog = !T ? "" : panel("c4", "Open Tickets by Age", T.backlogAll != null ? fmt(T.backlogAll) + " open now · all periods, on hold included" : "", OA && T.backlogAll ? hbars(ageNames.map((k, i) => [k, OA.b[i]])) + `<span class="sub">oldest open ticket: ${fx(OA.oldest, 1)} days</span>` : `<div class="empty sm">No open tickets.</div>`);
+  const glossary = `<details class="panel c12 ex-gloss"><summary>How to read these numbers</summary><ul>
+    <li><b>Ticket SLA</b>: closed tickets that met their target, out of those that have a target. Office-hours staff (EOS, IT Care) are measured on office hours; time on hold is taken off.</li>
+    <li><b>Open tickets</b>: "open now" is every ticket not closed, on hold included. "From this period" counts only tickets created in the period. The overdue alerts and the SLA countdown leave tickets on hold out.</li>
+    <li><b>Network availability</b>: average over the monitored links. "Data coverage" is the share of the period that was monitored; a low coverage means the figure rests on little data.</li>
+    <li><b>Devices</b>: online out of online + down. "Recent" is down for less than the chronic limit, "chronic" is down longer (shown in days on the card).</li>
+    <li><b>Critical + high blocked</b>: the share of critical and high firewall events that the firewall stopped. The rest were only logged.</li>
+    <li><b>Mean time to resolve</b>: average time from creation to resolution of closed tickets; records opened and closed in the same minute are left out.</li>
+    <li><b>Location health score</b>: link 45%, devices 35%, overdue tickets 20%.</li></ul></details>`;
   const fresh = (V.freshness || []).length ? `<div class="wb-fresh ex-fresh"><span class="k">Data updated</span>${V.freshness.map(s => `<span class="wb-src ${s.late ? "late" : ""}"><i>${s.late ? "!" : "✓"}</i>${esc(exSource(s.label))} <em>${s.at == null ? "no data yet" : esc(dtime(s.at).split(", ").pop())}</em></span>`).join("")}</div>` : "";
   const IS = V.inc_sum;
   const incidents = !IS ? "" : panel("c4", "Major Incidents", ctxTxt(), `<ul class="ex-facts">${fact("Started in this period", fmt(IS.started), IS.sev1 ? fmt(IS.sev1) + " critical (SEV-1)" : "none critical")}${fact("Open right now", fmt(IS.openNow), IS.openNow ? "being handled in the War Room" : "nothing open")}${fact("Resolved in this period", fmt(IS.resolved), IS.avgH == null ? "" : "average " + fx(IS.avgH, 1) + " h to resolve")}</ul>${goTo("incidents", "", "War Room")}`);
@@ -85,5 +93,5 @@ function vExecutive() {
   const volume = !wk.length || !wk.some(x => x.n) ? "" : panel("c8", "Tickets per Week", "tickets created in each of the last " + wk.length + " weeks", bars(wk.map(x => ({label: dmon(x.from), full: dmon(x.from) + " – " + dmon(x.to)})), [{name: "Tickets", c: "--s1", v: wk.map(x => x.n)}], {label: "Tickets per week", h: 150}));
 
   if (!cards.length && !trend) return `<div class="grid"><section class="panel c12">${empty()}</section></div>`;
-  return `<div class="grid ex">${headline}${cards.map(exCard).join("")}${trend}${service}${volume}${backlog}${isp}${sec}${infra}${incidents}${where}${healthPanel}${now.length ? panel("c4", "Right Now", "live status", `<div class="stiles ex-now">${now.join("")}</div>`) : ""}${fresh}</div>`;
+  return `<div class="grid ex">${headline}${cards.map(exCard).join("")}${trend}${service}${volume}${backlog}${isp}${sec}${infra}${incidents}${where}${healthPanel}${glossary}${now.length ? panel("c4", "Right Now", "live status", `<div class="stiles ex-now">${now.join("")}</div>`) : ""}${fresh}</div>`;
 }

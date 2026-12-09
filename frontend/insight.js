@@ -49,13 +49,13 @@ const sumFull = t => {
   }
   return out + ((S.sumNote || "").trim() ? "\n\n📢 *CATATAN/INSTRUKSI*\n" + S.sumNote.trim() : "");
 };
-const SUM_SITE = ["eos", "itcare", "cctv", "wifi", "device", "link", "isp"];                 /* summaries that can be limited to one branch */
+const SUM_SITE = ["eos", "cctv", "wifi", "device", "link", "isp"];                 /* summaries that can be limited to one branch */
 async function insSum() {
   const sc = S.sumScope || "duty", q = "scope=" + sc + (S.sumDay && !["24h", "7d", "30d"].includes(sc) ? "&day=" + S.sumDay : "") + "&kind=" + (S.sumKind || "full") + (SUM_SITE.includes(S.sumKind || "full") ? "&site=" + encodeURIComponent(CFG.me.site || S.sumSite || "") : "");
   try { const x = await api("/api/insights/summary?" + q); set({sumText: x.text}); } catch (er) { alert(er.message); }
 }
 /* Duty Report: one report for the shift team or management, for ITOC (all locations), EOS (a branch) or IT Care (Head Office). An account locked to a location always gets its own. */
-const REP_AREA = [["itoc", "ITOC (all locations)"], ["eos", "EOS (branch, Head Office included)"], ["itcare", "IT Care (all locations, its own staff and tickets)"]], REP_AUD = [["ops", "Shift team (detail)"], ["mgmt", "Management (summary)"]];
+const REP_AREA = [["itoc", "ITOC (all locations)"], ["eos", "EOS (branch)"], ["itcare", "IT Care (Head Office)"]], REP_AUD = [["ops", "Shift team (detail)"], ["mgmt", "Management (summary)"]];
 const REP_NODAY = ["24h", "7d", "30d", "thismonth", "lastmonth"];
 const repFull = t => {                                                              /* the text plus the link that reopens this same report */
   if (!t) return t || "";
@@ -125,11 +125,11 @@ function vInsight() {
   } else if (tab === "report") {
     body = insRepBody(I);
   } else if (tab === "summary") {
-    if (lock && !SUM_SITE.includes(S.sumKind || "full")) S.sumKind = ((CFG.roles[CFG.me.role] || {}).scope === "ho") ? "itcare" : "eos";                /* a location-locked account gets its own location's view */
+    if (lock && !SUM_SITE.includes(S.sumKind || "full")) S.sumKind = "eos";                /* a location-locked account gets its own location's view */
     const sc = S.sumScope || "duty", wins = I.windows || [], eos = SUM_SITE.includes(S.sumKind || "full"), br = CFG.me.site || S.sumSite || "";
     body = `
-      <div class="insbar"><label class="sub">Type <select id="sumKind" aria-label="Summary type">${[["full", "Full"], ["noc", "NOC"], ["soc", "SOC (NDR and XDR)"], ["eos", "EOS (tickets, network, devices)"], ["itcare", "IT Care (all locations: tickets, network, devices)"], ["isp", "ISP (Zabbix ISP-* & PRTG)"], ["cctv", "CCTV (Milestone and Zabbix)"], ["wifi", "WiFi (Access Points and clients)"], ["device", "Devices (Zabbix)"], ["link", "Links and web availability"]].filter(([k]) => !lock || SUM_SITE.includes(k)).map(([k, l]) => `<option value="${k}" ${k === (S.sumKind || "full") ? "selected" : ""}>${l}</option>`).join("")}</select></label>
-      ${eos && S.sumKind !== "itcare" ? `<label class="sub">Branch <select id="sumSite" aria-label="Branch" ${CFG.me.site ? "disabled" : ""}><option value="">All branches</option>${CFG.sites.map(s => `<option ${s === br ? "selected" : ""}>${esc(s)}</option>`).join("")}</select></label>` : ""}
+      <div class="insbar"><label class="sub">Type <select id="sumKind" aria-label="Summary type">${[["full", "Full"], ["noc", "NOC"], ["soc", "SOC (NDR and XDR)"], ["eos", "EOS (tickets, network, devices)"], ["isp", "ISP (Zabbix ISP-* & PRTG)"], ["cctv", "CCTV (Milestone and Zabbix)"], ["wifi", "WiFi (Access Points and clients)"], ["device", "Devices (Zabbix)"], ["link", "Links and web availability"]].filter(([k]) => !lock || SUM_SITE.includes(k)).map(([k, l]) => `<option value="${k}" ${k === (S.sumKind || "full") ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+      ${eos ? `<label class="sub">Branch <select id="sumSite" aria-label="Branch" ${CFG.me.site ? "disabled" : ""}><option value="">All branches</option>${CFG.sites.map(s => `<option ${s === br ? "selected" : ""}>${esc(s)}</option>`).join("")}</select></label>` : ""}
       <label class="sub">Period <select id="sumScope" aria-label="Summary period">${wins.map(w => `<option value="${esc(w.key)}" ${w.key === sc ? "selected" : ""}>${esc(w.label)}</option>`).join("")}</select></label>
       ${["24h", "7d", "30d"].includes(sc) ? "" : `<label class="sub">Date <input type="date" id="sumDay" value="${esc(S.sumDay || nowShift().date)}" max="${esc(nowShift().today)}" min="${esc(CFG.params.data_start)}"></label>`}</div>
       <div class="fld wide"><label for="sumNote">Notes / instructions <span class="sub">added at the end of the text, not saved</span></label><textarea id="sumNote" rows="2" placeholder="For example: please follow up with the EOS of each branch">${esc(S.sumNote || "")}</textarea></div>

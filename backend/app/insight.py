@@ -704,8 +704,8 @@ TXT = {
            "kuma": "Web (Uptime Kuma): {t} monitor, {d} down, availability {a}%", "kuma_line": "- {name} ({loc}): down", "kuma_none": "Web (Uptime Kuma): belum ada data.",
            "d_full": "Hari penuh {d}", "d_h1": "Setengah hari pertama, {d} (00.00–12.00)", "d_h2": "Setengah hari kedua, {d} (12.00–24.00)", "d_shift": "Shift {n}, {d} ({s}–{e})", "d_24": "24 jam terakhir", "d_7": "7 hari terakhir", "d_30": "30 hari terakhir", "d_month": "Bulan {m} {y}", "d_range": "Hari tugas {a} – {b}", "d_thismonth": "Bulan ini ({m} {y})", "d_lastmonth": "Bulan lalu ({m} {y})"},
 }
-SUMMARY_KINDS = ("full", "noc", "soc", "eos", "itcare", "cctv", "wifi", "device", "link", "isp")
-SITE_KINDS = ("eos", "itcare", "cctv", "wifi", "device", "link", "isp")           # summaries that can be limited to one branch
+SUMMARY_KINDS = ("full", "noc", "soc", "eos", "cctv", "wifi", "device", "link", "isp")
+SITE_KINDS = ("eos", "cctv", "wifi", "device", "link", "isp")           # summaries that can be limited to one branch
 
 
 def _dt(d: datetime) -> str:
@@ -833,14 +833,13 @@ def _head_lines(cfg: Config, t: dict, head: str, a: datetime, b: datetime, end: 
     return L + [t["data"].format(a=_dt(a), b=_dt(end), n=_dt(now)) + (t["live"] if live else ""), ""]
 
 
-def _ticket_lines(db: Session, cfg: Config, t: dict, a: datetime, end: datetime, site: str = "", tk_max: int = 15, area: str = "") -> tuple[list[str], dict]:
+def _ticket_lines(db: Session, cfg: Config, t: dict, a: datetime, end: datetime, site: str = "", tk_max: int = 15) -> tuple[list[str], dict]:
     """Ticket counts by state (tickets created in the window) and the ticket list, for the whole company or one branch."""
     from . import views as VW
     q = select(M.Ticket.id, M.Ticket.subject, M.Ticket.status, M.Ticket.technician).where(M.Ticket.created_at >= a, M.Ticket.created_at < end).order_by(M.Ticket.created_at)
     done = select(func.count()).select_from(M.Ticket).where(M.Ticket.resolved_at >= a, M.Ticket.resolved_at < end)
-    cond = VW.ticket_cond(db, cfg, area, site)
-    if cond is not None:
-        q, done = q.where(cond), done.where(cond)
+    if site:
+        q, done = q.where(VW._tsite(db, site)), done.where(VW._tsite(db, site))
     tks = db.execute(q).all()
     closed = {x.lower() for x in (cfg.p("sd.closed_statuses") or [])}
     hold = {x.lower() for x in (cfg.p("sd.onhold_statuses", ["Onhold", "On Hold"]) or [])}
@@ -878,20 +877,20 @@ def _drange(d1: date, d2: date) -> str:
     return f"{d1:%d/%m}" if d1 == d2 else f"{d1:%d/%m}–{d2:%d/%m}"
 
 
-def _eos_summary(db: Session, cfg: Config, scope: str, day: date | None, site: str, tk_max: int = 15, f_max: int = 8, area: str = "eos") -> str:
+def _eos_summary(db: Session, cfg: Config, scope: str, day: date | None, site: str, tk_max: int = 15, f_max: int = 8) -> str:
     """Summary for the EOS teams: tickets, network, and device status, for all branches or one branch. No security part."""
     from .calc import devices as DEV, zbx_isp as ZBXISP
     t = TXT["id"]
     now = cfg.now()
     a, b, label = _window(cfg, scope, day)
     end = min(b, now)
-    head = t["title"] + (" · IT Care" if area == "itcare" else " · EOS")
+    head = t["title"] + " · EOS"
     if a >= now:
-        return "\n".join([head, label, "", t["not_started"]] + _link_lines(cfg, t, scope, day, area, site, now))
+        return "\n".join([head, label, "", t["not_started"]] + _link_lines(cfg, t, scope, day, "eos", site, now))
     live = b > now
     d1, d2 = a.date(), (end - timedelta(seconds=1)).date()
     L = _head_lines(cfg, t, head, a, b, end, now, label, live, scope)
-    L.insert(1, "Unit: IT Care · semua lokasi (homebase Head Office)" if area == "itcare" else t["branch"].format(x=site or t["all_branches"]))
+    L.insert(1, t["branch"].format(x=site or t["all_branches"]))
     net, n_down = _net_lines(db, t, a, end, site)
     Zi = ZBXISP.build(db, cfg, d1, d2, site)
     n_zisp = Zi["all"]["down"] if Zi["all"]["total"] else 0
@@ -906,7 +905,7 @@ def _eos_summary(db: Session, cfg: Config, scope: str, day: date | None, site: s
     L.append(t["s_status"])
     L.append(t["st_net"].format(s=t["warn_n"].format(n=n_down + n_zisp) if (n_down + n_zisp) else t["ok"]))
     L.append(t["st_dev"].format(s=t["dev_warn"].format(n=A["down"]) if A["down"] else t["ok"]))
-    tk, _ = _ticket_lines(db, cfg, t, a, end, site, tk_max, area)
+    tk, _ = _ticket_lines(db, cfg, t, a, end, site, tk_max)
     L += tk + ["", t["s_net"]] + net + ["", t["s_dev"]]
     if not A["total"]:
         L.append(t["dev_none"])
@@ -1126,8 +1125,6 @@ def _summary(db: Session, cfg: Config, scope: str, day: date | None, kind: str, 
     kind = kind if kind in SUMMARY_KINDS else "full"
     if kind == "eos":
         return _eos_summary(db, cfg, scope, day, site, tk_max, f_max)
-    if kind == "itcare":
-        return _eos_summary(db, cfg, scope, day, "", tk_max, f_max, area="itcare")
     if kind in AREA_KINDS:
         return _area_summary(db, cfg, scope, day, kind, site, tk_max, f_max)
     t = TXT["id"]

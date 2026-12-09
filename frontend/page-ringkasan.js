@@ -12,7 +12,7 @@ function vRingkasan() {
 
   /* Needs Attention: things to act on, critical first. Data problems are listed apart so they do not bury real incidents. */
   const att = [], dq = [];
-  if (openOld.length) att.push(["crit", `<b>${pl(openOld.length, "ticket")} open for more than ${oldD} days</b>, oldest: ${esc(openOld[0].subject)} (#${esc(openOld[0].id)}, ${fx(openOld[0].age, 0)} days).`, "servicedesk"]);
+  if (openOld.length) att.push(["crit", `<b>${pl(openOld.length, "ticket")} open for more than ${oldD} days</b> (not on hold), oldest: ${esc(openOld[0].subject)} (#${esc(openOld[0].id)}, ${fx(openOld[0].age, 0)} days).`, "servicedesk"]);
   if (badLinks.length) att.push(["crit", `<b>${badLinks.length} links below the ${pc(PAR.target, 1)} target</b>: ${badLinks.slice(0, 3).map(s => esc(s.link) + " (" + pc(s.av, 2) + ")").join(", ")}${badLinks.length > 3 ? ", …" : ""}.`, "noc"]);
   if (hasZ && Zi.all.down) att.push(["crit", `<b>${pl(Zi.all.down, "ISP link")} down</b>: ${Zi.down.slice(0, 3).map(x => esc(x.loc + " · " + x.provider)).join(", ")}${Zi.down.length > 3 ? ", …" : ""}.`, "noc"]);
   if (hiCrit) att.push(["crit", `<b>${hiCrit} high-priority handovers</b> are still open.`, "serahterima"]);
