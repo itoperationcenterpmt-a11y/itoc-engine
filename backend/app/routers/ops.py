@@ -512,7 +512,7 @@ def _run_schedule_obj(db: Session, s: ReportSchedule, occ: dict | None = None) -
     files, links = [], []
     if s.report_kind == "shift_summary":
         area = SR.area_for(db, s.site or "")
-        site_ = SR.ho_site(db) if area == "itcare" else (s.site or "")
+        site_ = "" if area == "itcare" else (s.site or "")
         m = SR.build(db, cfg, o["scope"], o["day"], area, site_, s.audience or "ops", by="TERA (scheduled)")
         for k in attach:
             files.append((SR.file_name(m, k), EXP.to_pdf(m) if k == "pdf" else EXP.to_xlsx(m), EXP.MIME[k]))

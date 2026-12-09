@@ -43,7 +43,7 @@ def test_model_renders_in_every_format(fake_data, area, audience):
     assert ("carry" in keys) == (audience == "ops")
     assert ("security" in keys) == (area == "itoc" and audience == "ops")
     if area == "itcare":
-        assert m["site"] == "Head Office" and m["head"]["area"] == "IT Care"
+        assert m["site"] == "" and "home base Head Office" in m["head"]["site"] and m["head"]["area"] == "IT Care"
     text = SR.to_text(m)
     assert "DUTY REPORT" in text and "Genset diuji" in text and "RISKS FOR THE NEXT SHIFT" in text
     assert ("XDR" in text) == (area == "itoc")

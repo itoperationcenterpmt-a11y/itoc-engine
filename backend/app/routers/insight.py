@@ -167,12 +167,14 @@ def shift_report(scope: str = "duty", day: date | None = None, area: str = "", s
     lock = effective_site(user, db)
     if lock:
         site, area = lock, SR.area_for(db, lock, user.role.scope or "")
+        if area == "itcare":
+            site = ""                                           # IT Care works across all locations, from the Head Office
     else:
         area = area if area in SR.AREAS else "itoc"
         if area == "itoc":
             site = ""
         elif area == "itcare":
-            site = SR.ho_site(db)
+            site = ""
     if site and site not in cfg.sites:
         raise HTTPException(422, "Unknown location")
     m = SR.build(db, cfg, scope, day, area, site, audience, note[:600], security=can_see(user, "soc") or can_see(user, "xdr"), by=user.full_name)

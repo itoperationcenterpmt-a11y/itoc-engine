@@ -1,6 +1,6 @@
 """Duty Report (the tab was called Shift Report): one model per window for two readers, the shift team (ops: details to hand over) and management (mgmt: one page, figures
 against target and trends), and for three areas: ITOC (all locations, security included when the role may see it), EOS (one branch or all
-branches) and IT Care (its own people and shared account; the Head Office is only its location). The same model feeds the WhatsApp text, the email, the PDF and the Excel file (report_export), so
+branches) and IT Care (its own people and shared account, every location; the Head Office is only its home base). The same model feeds the WhatsApp text, the email, the PDF and the Excel file (report_export), so
 every channel shows the same figures. Text is English like the rest of the screens (the Quick Summary is the Indonesian one); numbers keep the Indonesian style of every other TERA report."""
 from datetime import date, datetime, timedelta
 from sqlalchemy import func, or_, select
@@ -251,7 +251,7 @@ def build(db: Session, cfg: Config, scope: str = "duty", day: date | None = None
     area = area if area in AREAS else "itoc"
     audience = audience if audience in AUDIENCES else "ops"
     if area == "itcare":
-        site = ho_site(db)                                     # IT Care works from the Head Office: its location for links and devices; its tickets are its own people's
+        site = ""                                              # IT Care covers every location; the Head Office is only its home base
     sec_on = security and area not in NO_SEC and not site
     now = cfg.now()
     a, b, _ = _window(cfg, scope, day)
@@ -259,7 +259,7 @@ def build(db: Session, cfg: Config, scope: str = "duty", day: date | None = None
     end = min(b, now)
     live = b > now
     loc_of = _zbx_loc(db)
-    head = {"area": AREA_LABEL[area], "site": site or ("All locations" if area == "itoc" else "All branches"), "label": label, "from": a, "to": end, "live": live}
+    head = {"area": AREA_LABEL[area], "site": site or ("All locations" if area == "itoc" else "All locations, home base " + ho_site(db) if area == "itcare" else "All branches"), "label": label, "from": a, "to": end, "live": live}
     if b - a <= timedelta(days=2):
         sh = _shifts_in(cfg, a, end) if a < now else []
         order = {s["name"]: s["no"] for s in cfg.shifts}
@@ -443,6 +443,7 @@ def make_file(db: Session, cfg: Config, user, spec: dict) -> tuple[bytes, str, s
         raise HTTPException(404, "Unknown format")
     lock = effective_site(user, db)
     site, area = (lock, area_for(db, lock, user.role.scope or "")) if lock else (spec.get("site") or "", spec.get("area") or "itoc")
+    site = "" if area == "itcare" else site
     day = date.fromisoformat(spec["day"]) if spec.get("day") else None
     m = build(db, cfg, spec.get("scope") or "duty", day, area, site, spec.get("audience") or "ops", security=can_see(user, "soc") or can_see(user, "xdr"), by=user.full_name)
     return (EXP.to_pdf(m) if fmt_ == "pdf" else EXP.to_xlsx(m)), file_name(m, fmt_), EXP.MIME[fmt_]

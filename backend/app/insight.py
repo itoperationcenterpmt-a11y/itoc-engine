@@ -891,7 +891,7 @@ def _eos_summary(db: Session, cfg: Config, scope: str, day: date | None, site: s
     live = b > now
     d1, d2 = a.date(), (end - timedelta(seconds=1)).date()
     L = _head_lines(cfg, t, head, a, b, end, now, label, live, scope)
-    L.insert(1, "Unit: IT Care · lokasi " + site if area == "itcare" else t["branch"].format(x=site or t["all_branches"]))
+    L.insert(1, "Unit: IT Care · semua lokasi (homebase Head Office)" if area == "itcare" else t["branch"].format(x=site or t["all_branches"]))
     net, n_down = _net_lines(db, t, a, end, site)
     Zi = ZBXISP.build(db, cfg, d1, d2, site)
     n_zisp = Zi["all"]["down"] if Zi["all"]["total"] else 0
@@ -1127,8 +1127,7 @@ def _summary(db: Session, cfg: Config, scope: str, day: date | None, kind: str, 
     if kind == "eos":
         return _eos_summary(db, cfg, scope, day, site, tk_max, f_max)
     if kind == "itcare":
-        from .shift_report import ho_site
-        return _eos_summary(db, cfg, scope, day, ho_site(db), tk_max, f_max, area="itcare")
+        return _eos_summary(db, cfg, scope, day, "", tk_max, f_max, area="itcare")
     if kind in AREA_KINDS:
         return _area_summary(db, cfg, scope, day, kind, site, tk_max, f_max)
     t = TXT["id"]
