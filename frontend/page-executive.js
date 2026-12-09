@@ -64,9 +64,11 @@ function vExecutive() {
   const health = (V.health || []).slice(0, 6);
   const healthPanel = !health.length ? "" : panel("c4", "Locations to Watch", "current health, lowest score first", tbl(["Location", "Score", "Devices down", "Past SLA"],
     health.map(x => [x.site, {h: `<b class="${x.score >= 80 ? "good-t" : "warn-t"}">${x.score >= 80 ? "✓" : "!"} ${fmt(x.score)}</b>`}, x.devTotal ? x.devDown + " / " + x.devTotal : "–", x.overdue]), {r: [3], tools: false}));
+  const IS = V.inc_sum;
+  const incidents = !IS ? "" : panel("c4", "Major Incidents", ctxTxt(), `<ul class="ex-facts">${fact("Started in this period", fmt(IS.started), IS.sev1 ? fmt(IS.sev1) + " critical (SEV-1)" : "none critical")}${fact("Open right now", fmt(IS.openNow), IS.openNow ? "being handled in the War Room" : "nothing open")}${fact("Resolved in this period", fmt(IS.resolved), IS.avgH == null ? "" : "average " + fx(IS.avgH, 1) + " h to resolve")}</ul>${goTo("incidents", "", "War Room")}`);
   const where = (T ? panel("c4", "Top Ticket Categories", ctxTxt(), share(top("kategori"))) + panel("c4", "Tickets per Location", ctxTxt(), share(top("lokasi"))) : "") + healthPanel;
   const volume = !wk.length || !wk.some(x => x.n) ? "" : panel("c12", "Tickets per Week", "tickets created in each of the last " + wk.length + " weeks", bars(wk.map(x => ({label: dmon(x.from), full: dmon(x.from) + " – " + dmon(x.to)})), [{name: "Tickets", c: "--s1", v: wk.map(x => x.n)}], {label: "Tickets per week", h: 190}));
 
   if (!cards.length && !trend) return `<div class="grid"><section class="panel c12">${empty()}</section></div>`;
-  return `<div class="grid ex">${headline}${cards.map(exCard).join("")}${trend}${service}${where}${volume}${now.length ? panel("c12", "Right Now", "Live status", `<div class="stiles s4">${now.join("")}</div>`) : ""}</div>`;
+  return `<div class="grid ex">${headline}${cards.map(exCard).join("")}${trend}${service}${incidents}${where}${volume}${now.length ? panel("c12", "Right Now", "Live status", `<div class="stiles s4">${now.join("")}</div>`) : ""}</div>`;
 }

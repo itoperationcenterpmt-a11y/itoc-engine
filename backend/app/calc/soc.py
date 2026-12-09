@@ -136,7 +136,7 @@ def calc(days: dict, cfg: Config, d_from: date, d_to: date) -> dict:
     R["sevTotal"] = line("Total", {"n": tot, "ch": 0, "blk": sum(o["blk"] for o in sev.values())})
     chn = sum(sev.get(k, mk())["n"] for k in chs)
     chb = sum(sev.get(k, mk())["blk"] for k in chs)
-    R["crit"] = sev.get(SEV[0], mk())["n"]
+    R["crit"] = sev.get("critical", mk())["n"]
     R["ch"], R["chBlkPct"], R["chAlert"] = chn, chb / chn if chn else None, chn - chb      # None, not 0 %, when there was nothing critical or high
     R["blkPct"] = R["sevTotal"]["blkPct"]
     keep = set(TTYPE[:3])

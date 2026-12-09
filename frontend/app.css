@@ -1099,3 +1099,5 @@ body.wall.wall-idle{cursor:none}
 .wb-mapbox{position:relative;flex:1 1 auto;min-height:320px;margin-top:8px}
 body.wall .wb-mapbox .dmapbox,.wb-mapbox .dmapbox{position:absolute;inset:0;height:100%!important;min-height:0}
 @media (max-width:1100px){.wb-mapgrid{grid-template-columns:1fr}.wb-mapbox{min-height:340px}}
+
+.warn-t{color:var(--warn-text);font-weight:600}

@@ -1,6 +1,6 @@
 """Satu bundel data per halaman. Frontend hanya merender; semua angka dihitung di sini."""
 from datetime import date, datetime, timedelta
-from sqlalchemy import select, func
+from sqlalchemy import select, func, or_
 from sqlalchemy.orm import Session
 from . import models as M
 from .store import Config, cached
@@ -49,8 +49,26 @@ def _tk(db, cfg: Config, a: date, b: date, shift: int, site: str, group: str = "
             q = q.where(_tsite(db, site))
         rows = SD.as_rows(db.scalars(q.order_by(M.Ticket.created_at)))
         ppl = [p for p in cfg.people if not site or not p["branch"] or p["branch"] == site]
-        return SD.calc(rows, cfg, a, b, shift, ppl, only_group=group, only_tech=tech, with_list=with_list)
+        R = SD.calc(rows, cfg, a, b, shift, ppl, only_group=group, only_tech=tech, with_list=with_list)
+        cq = select(func.count()).select_from(M.Ticket).where(M.Ticket.resolved_at.is_(None), func.lower(func.coalesce(M.Ticket.status, "")).not_in([c.lower() for c in cfg.p("sd.closed_statuses") or []]))
+        if site:
+            cq = cq.where(_tsite(db, site))
+        R["backlogAll"] = db.scalar(cq) or 0                       # open now, whatever the period: the period figures only count tickets created inside it
+        return R
     return cached(("tk", a, b, shift, site, group, tech, with_list), run)
+
+
+def _inc_sum(db, a: date, b: date, site: str) -> dict:
+    """Major incidents for the Management Summary: started in the period, open right now, resolved in the period and how long that took."""
+    base = select(M.MajorIncident)
+    if site:
+        base = base.where(or_(M.MajorIncident.site == site, M.MajorIncident.site.is_(None)))
+    lo, hi = datetime.combine(a, datetime.min.time()), datetime.combine(b, datetime.min.time()) + timedelta(days=1)
+    inc = list(db.scalars(base.where(M.MajorIncident.started_at >= lo, M.MajorIncident.started_at < hi)))
+    done = [i for i in inc if i.resolved_at]
+    hrs = [(i.resolved_at - i.started_at).total_seconds() / 3600 for i in done]
+    open_now = db.scalar(select(func.count()).select_from(base.where(M.MajorIncident.status != "resolved").subquery())) or 0
+    return {"started": len(inc), "resolved": len(done), "openNow": open_now, "sev1": sum(1 for i in inc if i.severity == "sev1"), "avgH": sum(hrs) / len(hrs) if hrs else None}
 
 
 def sla_weekly(db, cfg: Config, end: date, shift: int, site: str, weeks: int = 8) -> list[dict]:
@@ -116,7 +134,7 @@ def _socfw(db, cfg, a, b, st):
 
 
 def _viz(db, cfg, a, b, st):
-    return cached(("viz", a, b, st), lambda: VIZ.build(db, cfg, a, b, _tsite(db, st) if st else None))
+    return cached(("viz", a, b, st), lambda: VIZ.build(db, cfg, a, b, _tsite(db, st) if st else None, site=st))
 
 
 def _insight(db, cfg, full, site, locked, no_sec):
@@ -194,6 +212,8 @@ def bundle(db: Session, cfg: Config, tab: str, f: Filt, user: M.User) -> dict:
             V["zbx_isp"] = _zbx_isp(db, cfg, a, b, st, full=False)
         if ok("soc"):
             V["soc"], V["soc_prev"] = _soc(db, cfg, a, b)["R"], _soc(db, cfg, pa, pb)["R"]
+        if ok("incidents"):
+            V["inc_sum"] = _inc_sum(db, a, b, st)
         if ok("devices"):
             V["dev"] = _dev(db, cfg, st, "", "", full=False)
         if ok("cctv"):

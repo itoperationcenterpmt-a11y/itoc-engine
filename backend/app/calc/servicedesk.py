@@ -182,6 +182,8 @@ def calc(rows: list[list], cfg: Config, d_from: date, d_to: date, shift: int = 0
     for k in by_tech:
         if k not in names and k not in shared and k not in skip:
             names[k] = None
+    allsys = {p["sys"] for p in cfg.people}
+    R["unmappedTech"] = sorted(({"name": k, "n": len(by_tech[k])} for k, v in names.items() if v is None and k in by_tech and k not in allsys), key=lambda x: -x["n"])[:8]   # names on tickets that the Personnel master does not know
     high = cfg.p("sd.high_priority")
     empty = {"n": 0, "done": 0, "open": 0, "avg": None, "med": None, "zero": 0, "zeroPct": None, "in": 0, "out": 0, "inPct": None}
     rk = []

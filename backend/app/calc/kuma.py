@@ -41,7 +41,7 @@ def build(db, cfg: Config, a: date, b: date, site: str = "") -> dict:
             continue
         s, d, sm, nm, mx, dh = h.get(m.key, (0, 0, 0, 0, None, 0))
         mons.append({"key": m.key, "name": m.name, "type": m.type or "-", "target": _target(m), "loc": loc, "status": m.status, "label": LABEL.get(m.status, "-"), "resp": m.response_ms,
-                     "cert": m.cert_days, "avail": 1 - d / s if s else None, "samples": int(s or 0), "downH": round(float(dh or 0), 2), "avgMs": sm / nm if nm else None, "maxMs": mx})
+                     "cert": m.cert_days, "avail": 1 - d / s if s else None, "samples": int(s or 0), "downH": round(float(dh or 0), 2), "avgMs": sm / nm if nm else None, "maxMs": mx, "sumMs": float(sm or 0), "nMs": int(nm or 0)})
     keys = {m["key"] for m in mons}
     daily: dict = {}
     q = db.query(func.date(KumaHourly.ts), func.sum(KumaHourly.samples), func.sum(KumaHourly.down)).filter(KumaHourly.ts >= t0, KumaHourly.ts < t1)
@@ -66,17 +66,16 @@ def build(db, cfg: Config, a: date, b: date, site: str = "") -> dict:
             if m["avail"] is not None:
                 o["samples"] += m["samples"]
                 o["dn"] += round(m["samples"] * (1 - m["avail"]))
-            if m["avgMs"] is not None:
-                o["sum"] += m["avgMs"]
-                o["nms"] += 1
+            o["sum"] += m["sumMs"]                              # weighted by the number of measurements, not one vote per monitor
+            o["nms"] += m["nMs"]
         return sorted(({"k": o["k"], "n": o["n"], "down": o["down"], "avail": 1 - o["dn"] / o["samples"] if o["samples"] else None, "avgMs": o["sum"] / o["nms"] if o["nms"] else None} for o in g.values()),
                       key=lambda r: (-r["down"], r["avail"] if r["avail"] is not None else 2, r["k"]))
     last = max((m.updated_at for m in rows), default=None)
     first = db.query(func.min(KumaHourly.ts)).scalar()
     count = lambda st: sum(1 for m in mons if m["status"] == st)
-    avg_ms = [m["avgMs"] for m in mons if m["avgMs"] is not None]
+    n_ms = sum(m["nMs"] for m in mons)
     mons.sort(key=lambda m: (m["status"] != 0, m["avail"] if m["avail"] is not None else 2, m["name"]))
     return {"configured": bool(src and src.enabled and rows), "enabled": bool(src and src.enabled), "error": src.last_error if src else None, "total": len(mons), "up": count(1), "down": count(0), "pending": count(2), "maint": count(3),
-            "avail": 1 - tot_d / tot_s if tot_s else None, "avgMs": sum(avg_ms) / len(avg_ms) if avg_ms else None, "certSoon": sum(1 for m in mons if m["cert"] is not None and m["cert"] <= CERT_WARN_DAYS),
+            "avail": 1 - tot_d / tot_s if tot_s else None, "avgMs": sum(m["sumMs"] for m in mons) / n_ms if n_ms else None, "certSoon": sum(1 for m in mons if m["cert"] is not None and m["cert"] <= CERT_WARN_DAYS),
             "certWarn": CERT_WARN_DAYS, "mons": mons, "daily": days, "byLoc": agg("loc"), "byType": agg("type"), "unmapped": sorted({m["name"] for m in mons if m["loc"] == UNMAPPED}),
             "since": first.isoformat() if first else None, "updated": ms(last) if last else None, "stale": bool(last) and (cfg.now() - last).total_seconds() > STALE_MIN * 60}

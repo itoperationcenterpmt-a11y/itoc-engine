@@ -196,15 +196,16 @@ def sla_risk(site: str = "", db: Session = Depends(get_db), user: User = Depends
     closed = set(cfg.p("sd.closed_statuses") or ["Closed", "Resolved"])
     onhold = {x.lower() for x in (cfg.p("sd.onhold_statuses") or ["Onhold", "On Hold"])}
     now = cfg.now()
+    pauses = cfg.p("sd.onhold_pauses_sla", True)
     no_target = 0
 
-    q = select(Ticket).where(Ticket.status.notin_(list(closed)), Ticket.resolved_at.is_(None))
+    q = select(Ticket).where(func.lower(func.coalesce(Ticket.status, "")).notin_([c.lower() for c in closed]), Ticket.resolved_at.is_(None))
     if site_lock:
         q = q.where(_tsite(db, site_lock))
 
     rows = []
     for t in db.scalars(q):
-        if (t.status or "").lower() in onhold:
+        if pauses and (t.status or "").lower() in onhold:      # on hold stops the clock only when the SLA setting says so
             continue
         sla_h = SLA.target_of(cfg, t.sla_name, t.priority)[1]  # the same rule as Ticketing: a ticket without a target is not rated, so it never shows as breached
         if sla_h is None:

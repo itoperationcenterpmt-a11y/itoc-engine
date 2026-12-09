@@ -13,7 +13,7 @@ def _grid(rows) -> list[list[float]]:
     return g
 
 
-def build(db, cfg, a, b, tsite=None) -> dict:
+def build(db, cfg, a, b, tsite=None, site: str = "") -> dict:
     """a..b are dates (the page filter). Heatmaps cover that range; the timeline always covers the last 7 days."""
     from datetime import datetime
     lo, hi = datetime.combine(a, datetime.min.time()), datetime.combine(b, datetime.min.time()) + timedelta(days=1)
@@ -23,13 +23,21 @@ def build(db, cfg, a, b, tsite=None) -> dict:
         q = q.where(tsite)
     tk = _grid(db.execute(q.group_by(d1, h1)))
     d2, h2 = extract("isodow", M.PrtgHourly.ts), extract("hour", M.PrtgHourly.ts)
-    dn = _grid(db.execute(select(d2, h2, func.sum(M.PrtgHourly.down_s) / 60).where(M.PrtgHourly.ts >= lo, M.PrtgHourly.ts < hi).group_by(d2, h2)))
+    from .network import site_cond
+    mine = select(M.PrtgSensor.id).where(site_cond(db, site)) if site else None            # a location filter applies to the link heatmap and timeline too
+    dq = select(d2, h2, func.sum(M.PrtgHourly.down_s) / 60).where(M.PrtgHourly.ts >= lo, M.PrtgHourly.ts < hi)
+    if mine is not None:
+        dq = dq.where(M.PrtgHourly.sensor_id.in_(mine))
+    dn = _grid(db.execute(dq.group_by(d2, h2)))
 
     now = cfg.now()
     since = now - timedelta(days=7)
     names = ENG._sensor_names(db)
     per: dict = {}
-    for sid, s, e in db.execute(select(M.PrtgEvent.sensor_id, M.PrtgEvent.start_at, M.PrtgEvent.end_at).where(M.PrtgEvent.end_at >= since).order_by(M.PrtgEvent.start_at)):
+    eq = select(M.PrtgEvent.sensor_id, M.PrtgEvent.start_at, M.PrtgEvent.end_at).where(M.PrtgEvent.end_at >= since)
+    if mine is not None:
+        eq = eq.where(M.PrtgEvent.sensor_id.in_(mine))
+    for sid, s, e in db.execute(eq.order_by(M.PrtgEvent.start_at)):
         x = per.setdefault(sid, {"name": names.get(sid, sid), "events": [], "minutes": 0.0})
         s2, e2 = max(s, since), min(e, now)
         if e2 > s2:
