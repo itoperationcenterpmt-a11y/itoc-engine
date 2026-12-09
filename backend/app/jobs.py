@@ -158,14 +158,20 @@ def _catch_up():
         _sched.add_job(run_source, args=[key], id="catchup:" + key, replace_existing=True)
 
 def _housekeeping() -> None:
-    """Sync log rows older than 90 days are of no use any more (a failing source writes one per minute); everything else is kept."""
+    """Rows nobody reads any more are removed once a day: the sync log (a failing source writes one per minute) and old WiFi sessions (about 11 thousand a day).
+    How long to keep them is a parameter (0 = keep for ever); everything else is kept."""
     from datetime import timedelta
     from sqlalchemy import delete
+    from .models import WifiSession
     with session_scope() as db:
-        cutoff = load_config(db).now() - timedelta(days=90)
-        n = db.execute(delete(SyncLog).where(SyncLog.at < cutoff)).rowcount
-        if n:
-            log.info("housekeeping: %s old sync log rows removed", n)
+        cfg = load_config(db)
+        for model, col, key, default in ((SyncLog, SyncLog.at, "retention.sync_log_days", 90), (WifiSession, WifiSession.started_at, "retention.wifi_session_days", 400)):
+            days = int(cfg.p(key, default) or 0)
+            if days <= 0:
+                continue
+            n = db.execute(delete(model).where(col < cfg.now() - timedelta(days=days))).rowcount
+            if n:
+                log.info("housekeeping: %s rows older than %s days removed from %s", n, days, model.__tablename__)
 
 
 def start():

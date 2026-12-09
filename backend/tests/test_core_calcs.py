@@ -203,3 +203,61 @@ def test_bar_summary_does_not_add_two_series_together():
     import re
     src = (__import__("pathlib").Path(__file__).resolve().parents[2] / "frontend" / "common.js").read_text(encoding="utf-8")
     assert "sepr = parts.length > 1 && !o.stack" in src and "series.filter(s => !s.line)" in src
+
+
+# ---------------- location lock: an account bound to a location never gets another one ----------------
+class _FakeSite:
+    name = "Head Office"
+
+
+class _FakeDb:
+    """Just enough of a session for effective_site: query(Site).filter_by(...).order_by(...).first()."""
+    def __init__(self, ho=True):
+        self.ho = ho
+
+    def query(self, *_):
+        return self
+
+    def filter_by(self, **_):
+        return self
+
+    def order_by(self, *_):
+        return self
+
+    def first(self):
+        return _FakeSite() if self.ho else None
+
+
+def _user(scope, site=None, modules=("servicedesk",)):
+    return SimpleNamespace(site=site, role=SimpleNamespace(scope=scope, modules=list(modules)))
+
+
+def test_branch_account_is_locked_to_its_own_location():
+    from app.security import effective_site
+    assert effective_site(_user("own", "Branch Dumai"), _FakeDb()) == "Branch Dumai"
+
+
+def test_branch_account_without_a_location_is_refused_not_given_everything():
+    from fastapi import HTTPException
+    from app.security import effective_site
+    with pytest.raises(HTTPException) as e:
+        effective_site(_user("own", None), _FakeDb())
+    assert e.value.status_code == 403
+
+
+def test_head_office_scope_is_locked_to_the_head_office_site():
+    from app.security import effective_site
+    assert effective_site(_user("ho"), _FakeDb()) == "Head Office"
+    assert effective_site(_user("ho", "Branch Bima"), _FakeDb()) == "Branch Bima"      # an account location wins
+
+
+def test_all_scope_sees_every_location_unless_the_account_has_one():
+    from app.security import effective_site
+    assert effective_site(_user("all"), _FakeDb()) == ""
+    assert effective_site(_user("all", "Branch Gresik"), _FakeDb()) == "Branch Gresik"
+
+
+def test_module_access_follows_the_role_list():
+    from app.security import can_see
+    assert can_see(_user("own", "x", ("servicedesk", "noc")), "noc") and not can_see(_user("own", "x", ("servicedesk",)), "soc")
+    assert can_see(_user("all", None, ("*",)), "anything")

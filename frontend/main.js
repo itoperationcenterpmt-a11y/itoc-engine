@@ -112,7 +112,8 @@ function buildWallSlides(keepIdx) {
   if (cur.length) slides.push(cur);
   const rotating = WALL.rotate && wallRotationList().length > 1;
   const maxScreens = Math.max(1, +(CFG.params["ui.wall_max_screens"] || 2));
-  WALL.slides = slides.length ? (rotating ? slides.slice(0, maxScreens) : slides) : [items];   // rotating: only the first screens of a menu; "Loop this page" shows them all
+  const showcase = S.tab === "ringkasan" && typeof wbConf === "function" && wbConf(curProfile()).mode === "showcase";
+  WALL.slides = slides.length ? (rotating ? slides.slice(0, showcase ? Math.max(maxScreens, slides.length) : maxScreens) : slides) : [items];   // rotating: only the first screens of a menu; "Loop this page" shows them all
   WALL.idx = keepIdx ? Math.min(WALL.idx, WALL.slides.length - 1) : 0;
   showWallSlide(WALL.idx, false);
 }

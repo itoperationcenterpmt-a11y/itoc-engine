@@ -79,6 +79,34 @@ function wbMapBoard() {
   </div></div>`;
 }
 
+/* Executive showcase, third and fourth screens: service and network reliability, then security and digital services. Facts, not controls; every figure is on the other pages too. */
+const wbFact = (k, v, s) => `<li><span>${k}</span><b class="num">${v}</b><small>${s || ""}</small></li>`;
+function wbRelBoard() {
+  const T = V.tk, Z = V.zbx_isp, wk = V.sla_weekly || [], tgt = +CFG.params["sd.sla_warn"] || 0.9;
+  if (!T && !(Z && Z.all && Z.all.total)) return "";
+  const weeks = !wk.length ? `<div class="empty sm">Not enough weeks yet.</div>` : `<div class="ex-weeks">${wk.map(x => `<div class="ex-wk"><b class="${x.pct == null ? "" : x.pct >= tgt ? "good-t" : "warn-t"}">${x.pct == null ? "–" : pc(x.pct, 0)}</b><div class="ex-col"><i class="${x.pct != null && x.pct < tgt ? "warn" : ""}" style="height:${x.pct == null ? 0 : (x.pct * 100).toFixed(1)}%"></i><em style="bottom:${(tgt * 100).toFixed(1)}%"></em></div><span>${dmon(x.from)}</span></div>`).join("")}</div>`;
+  const tk = !T ? "" : `<ul class="ex-facts">${wbFact("Tickets received", fmt(T.n), fx(T.perDay, 1) + " per day")}${wbFact("Completion rate", pc(T.doneRate), fmt(T.open) + " from this period still open")}${wbFact("Mean time to resolve", T.mttrH == null ? "–" : fx(T.mttrH, 1) + " h", "0-minute records excluded")}${wbFact("Within SLA target", pc(T.slaPct), fmt(T.slaIn) + " within · " + fmt(T.slaOut) + " over")}</ul>`;
+  const isp = !(Z && Z.all && Z.all.total) ? "" : `<ul class="ex-facts">${wbFact("Branches with two links", fmt(Z.all.dualSites), Z.all.singleRisk ? fmt(Z.all.singleRisk) + " on one link now" : "all links up")}${wbFact("Links reachable", fmt(Z.all.online) + " / " + fmt(Z.all.total), Z.all.down ? fmt(Z.all.down) + " down now" : "none down")}${wbFact("Outages in this period", Z.hist ? fmt(Z.hist.events) : "–", Z.hist && Z.hist.hours != null ? fx(Z.hist.hours, 1) + " h of downtime" : "")}${wbFact("Sites fully offline", fmt(Z.all.siteDown || 0), Z.all.siteDown ? "every link down" : "none")}</ul>`;
+  const OA = T && T.openAges, ages = OA && T.backlogAll ? hbars(["Under 1 day", "1 to 3 days", "3 to 7 days", "Over 7 days"].map((k, i) => [k, OA.b[i]])) : `<div class="empty sm">No open tickets.</div>`;
+  return `<div class="wallboard wb-showrel"><div class="wb-relgrid">
+    <section class="panel wb-wide"><header><h2>Ticket SLA per week</h2><span class="sub">dashed line = target ${pc(tgt, 0)}</span></header>${weeks}${tk}</section>
+    <section class="panel"><header><h2>ISP redundancy</h2><span class="sub">${Z && Z.all ? fmt(Z.all.locations) + " locations" : ""}</span></header>${isp}</section>
+    <section class="panel"><header><h2>Open tickets by age</h2><span class="sub">${T && T.backlogAll != null ? fmt(T.backlogAll) + " open now" : ""}</span></header>${ages}</section>
+  </div></div>`;
+}
+function wbCyberBoard() {
+  const R = V.soc, X = V.xdr, K = V.kuma, W = V.wifi;
+  if (!R && !(X && X.configured)) return "";
+  const chart = !R || !R.daily || !R.daily.length ? `<div class="empty sm">No security data for this period.</div>` : bars(dayB(R.daily), [{name: "Critical", c: "--crit", v: R.daily.map(x => x.critical || 0)}, {name: "High", c: "--serious", v: R.daily.map(x => x.high || 0)}], {stack: true, label: "Critical and high events per day", h: Math.max(230, Math.round(innerHeight * 0.6))});
+  const sec = `<ul class="ex-facts">${R ? wbFact("Security events", fmt(R.total), R.ch ? fmt(R.ch) + " critical or high · " + (R.chBlkPct == null ? "–" : pc(R.chBlkPct, 0)) + " blocked" : "no critical or high events") : ""}${X && X.configured ? wbFact("Critical/high alerts open", fmt(X.backlogCH || 0), X.backlogCH ? fmt(X.ticketed || 0) + " already have a ticket" : "nothing open") : ""}${X && X.configured ? wbFact("Open alerts in total", fmt(X.backlog || 0), "all periods") : ""}${R && R.url ? wbFact("Blocked web requests", fmt(R.urlBlk), "of " + fmt(R.url) + " URL events") : ""}</ul>`;
+  const web = `<ul class="ex-facts">${K && K.configured ? wbFact("Web and app availability", K.avail == null ? "–" : pc(K.avail, 2), fmt(K.up) + " of " + fmt(K.total) + " monitors up" + (K.down ? " · " + fmt(K.down) + " down" : "")) : ""}${K && K.configured && K.avgMs != null ? wbFact("Average response", fx(K.avgMs, 0) + " ms", K.certSoon ? fmt(K.certSoon) + " certificates expire soon" : "certificates fine") : ""}${W && W.apTotal ? wbFact("WiFi access points online", fmt(W.apOnline) + " / " + fmt(W.apTotal), fmt(W.total) + " clients connected") : ""}</ul>`;
+  return `<div class="wallboard wb-showcyber"><div class="wb-relgrid">
+    <section class="panel wb-wide"><header><h2>Critical and high events per day</h2><span class="sub">${ctxTxt()}${R && R.daily && R.daily.filter(x => !x.total).length > R.daily.length / 2 ? ` · <span class="warn-t">no threat data on ${R.daily.filter(x => !x.total).length} of ${R.daily.length} days</span>` : ""}</span></header>${chart}</section>
+    <section class="panel"><header><h2>Security posture</h2><span class="sub">${ctxTxt()}</span></header>${sec}</section>
+    <section class="panel"><header><h2>Web and WiFi</h2><span class="sub">service reachability</span></header>${web.includes("<li>") ? web : `<div class="empty sm">No data yet.</div>`}</section>
+  </div></div>`;
+}
+
 function vWallBoard() {
   const conf = wbConf(curProfile());
   const cards = conf.cards.slice(0, WB_CARDS_MAX).map(k => { const w = widgetFind(k); try { return w && widgetOk(w) ? w.html() : ""; } catch (e) { console.error(e); return ""; } }).filter(Boolean);
@@ -94,5 +122,5 @@ function vWallBoard() {
     <div class="wb-bottom" style="grid-template-columns:${shown.map(k => "minmax(0," + parts[k][0] + ")").join(" ") || "1fr"}">${shown.map(k => parts[k][1]()).join("")}</div>
     ${conf.fresh ? wbFresh() : ""}
   </div>`;
-  return conf.mode === "showcase" ? main + wbMapBoard() : main;
+  return conf.mode === "showcase" ? main + wbMapBoard() + wbRelBoard() + wbCyberBoard() : main;
 }

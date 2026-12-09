@@ -116,11 +116,12 @@ function vTvView() {
   const profiles = CFG.profiles || [], b = tvBoard(TV.view);
   const cardList = VIZ_WIDGETS.filter(w => /^viz-(gauge|spark|donut)-/.test(w.key));
   const checks = (list, picked, attr) => `<div class="chkgrid">${list.map(([k, l]) => `<label class="chk"><input type="checkbox" ${attr}="${k}" ${picked.includes(k) ? "checked" : ""}${dis}> ${esc(l)}</label>`).join("")}</div>`;
-  const boardForm = b.mode === "layout" ? `<p class="sub">The TV shows the Overview exactly as this view lays it out (change it with <b>View → Customize this page</b> on the Overview), cut into screens.</p>` : `
+  const showHint = b.mode === "showcase" ? `<p class="sub">Executive showcase has four screens: 1 targets and live figures (set below), 2 branch health map, 3 service and network reliability, 4 security and web. Screens 2 to 4 are fixed.</p>` : "";
+  const boardForm = showHint + (b.mode === "layout" ? `<p class="sub">The TV shows the Overview exactly as this view lays it out (change it with <b>View → Customize this page</b> on the Overview), cut into screens.</p>` : `
       <div class="fld wide"><label>Top cards (up to ${WB_CARDS_MAX}, left to right)</label><div class="tvcards">${[...Array(WB_CARDS_MAX).keys()].map(i => `<select data-tv-card="${i}" aria-label="Card ${i + 1}"${dis}><option value="">– empty –</option>${cardList.map(w => `<option value="${w.key}" ${b.cards[i] === w.key ? "selected" : ""}>${esc(w.title)}</option>`).join("")}</select>`).join("")}</div></div>
       <div class="fld wide"><label>Live figures (middle row)</label>${checks(WB_TILES, b.tiles, "data-tv-tile")}</div>
       <div class="fld wide"><label>Bottom panels</label>${checks(WB_PANELS, b.panels, "data-tv-panel")}</div>
-      <div class="fld wide"><label class="chk"><input type="checkbox" id="tvFresh" ${b.fresh ? "checked" : ""}${dis}> Show when each data source last updated</label></div>`;
+      <div class="fld wide"><label class="chk"><input type="checkbox" id="tvFresh" ${b.fresh ? "checked" : ""}${dis}> Show when each data source last updated</label></div>`);
   return admTitle("TV View", "What the Monitoring Wall shows: the menus it rotates through, how long, and what the Overview looks like for each dashboard view.",
       can ? `<button type="button" class="btn" data-tv="save"${TV.busy ? " disabled" : ""}>Save</button> <button type="button" class="btn ghost" data-tv="reset">Discard changes</button>` : "") +
     (TV.msg ? `<div class="msg ${TV.msg.ok ? "ok" : "err"}">${esc(TV.msg.t)}</div>` : "") + `
