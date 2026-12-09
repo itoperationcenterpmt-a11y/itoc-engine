@@ -38,12 +38,12 @@ function nationalStatus() {
   if (items.some(a => String(a.id).startsWith("inc:") && a.sev === "crit")) return ["crit", "MAJOR INCIDENT"];
   if (critItems().length) return ["crit", "SERVICE DISRUPTION"];
   const n = items.filter(a => a.sev === "crit").length;
-  if (n) return ["warn", "ATTENTION · " + n];
+  if (n) return ["warn", n + (n === 1 ? " OPEN FINDING" : " OPEN FINDINGS")];   // the same list as "Active findings" on the board
   return ["good", "ALL NORMAL"];
 }
 function renderCritBanner() {
   const el = $("critBanner"), st = $("wallStatus");
-  if (st) { const [tone, txt] = nationalStatus(); st.className = "wstat " + tone; st.textContent = txt; }
+  if (st) { const [tone, txt] = nationalStatus(); st.className = "wstat " + tone; st.textContent = txt; st.title = tone === "warn" ? "Critical findings that are still open, listed under Active findings" : tone === "crit" ? "Needs action now" : "No open critical finding"; }
   if (!el) return;
   const rows = critItems();
   el.hidden = !rows.length;

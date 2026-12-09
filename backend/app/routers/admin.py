@@ -605,6 +605,16 @@ def admin_todo(db: Session = Depends(get_db)):
     since = cfg.now() - timedelta(days=90)
     unk = [(n, c) for n, c in db.execute(select(Ticket.site, func.count()).where(Ticket.created_at >= since, Ticket.site != "").group_by(Ticket.site).order_by(func.count().desc())).all() if n.strip().lower() not in known]
     add("ticket_site", "Unknown locations in tickets (last 90 days)", unk, "Add them as a location or location alias so the tickets are counted per location.", ["pemetaan", "site"], lambda r: f"{r[0]} ({r[1]} tiket)")
+    mine = {p["sys"].strip().lower() for p in cfg.people} | {(cfg.p("sd.unassigned") or "").lower(), ""}
+    techs = [(n, c) for n, c in db.execute(select(Ticket.technician, func.count()).where(Ticket.created_at >= since).group_by(Ticket.technician).order_by(func.count().desc())).all() if (n or "").strip().lower() not in mine]
+    add("ticket_tech", "Technician names in tickets that are not in Personnel (last 90 days)", techs, "Their tickets are left out of the Technician Ranking and group totals. Add the person, or fill in the system name exactly as ManageEngine writes it.", ["personel", ""], lambda r: f"{r[0]} ({r[1]} tickets)")
+    try:
+        from ..calc import cctv as CCTV
+        none = (CCTV.build(db, cfg, full=False).get("zbx") or {}).get("none") or 0
+    except Exception:
+        none = 0
+    if none:
+        out.append({"key": "cam_zbx", "title": "Cameras without a matching Zabbix device", "count": none, "hint": "Their online status cannot be shown. Match the camera IP or name with the Zabbix host (see Video Surveillance, filter on no status).", "go": ["pemetaan", ""], "examples": []})
     stale = []
     for s in db.scalars(select(DataSource).where(DataSource.enabled.is_(True), DataSource.mode == "api")):
         age = (cfg.now() - s.last_ok_at).total_seconds() / 60 if s.last_ok_at else None
@@ -661,7 +671,17 @@ def admin_status(db: Session = Depends(get_db)):
         rows.append({"key": s.key, "label": s.label, "mode": s.mode, "enabled": s.enabled, "interval": s.interval_min, "schedule": sched, "last_ok": s.last_ok_at.isoformat() if s.last_ok_at else None,
                      "age_min": age, "error": s.last_error, "state": state, "sync_pct": sync_pct, "sync_detail": sync_detail, "last_msg": last_msg, "last_rows": last.rows if last else 0})
     logs = [{"at": x.at.isoformat(), "source": x.source, "ok": x.ok, "partial": bool(x.ok and any(w in (x.message or "").lower() for w in ("fail", "error", "timeout", "gagal"))), "rows": x.rows, "ms": x.ms, "msg": x.message[:160]} for x in db.scalars(select(SyncLog).order_by(SyncLog.id.desc()).limit(30))]
-    return {"sources": rows, "log": logs}
+    # TERA's own health: database round trip, the last time the background worker ran a sync, failures in the last hour, and the biggest tables
+    import time as _t
+    from sqlalchemy import text
+    t0 = _t.perf_counter()
+    db.execute(text("select 1"))
+    db_ms = round((_t.perf_counter() - t0) * 1000, 1)
+    last_run = db.scalar(select(func.max(SyncLog.at)))
+    fails = db.scalar(select(func.count()).select_from(SyncLog).where(SyncLog.at >= now - timedelta(hours=1), SyncLog.ok.is_(False))) or 0
+    big = [{"table": r[0], "rows": int(r[1])} for r in db.execute(text("select c.relname, c.reltuples::bigint from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'r' order by c.reltuples desc limit 4"))]
+    system = {"db_ms": db_ms, "worker_min": int((now - last_run).total_seconds() / 60) if last_run else None, "fails_1h": fails, "big": big}
+    return {"sources": rows, "log": logs, "system": system}
 
 
 # ---------------- dashboard profiles ----------------

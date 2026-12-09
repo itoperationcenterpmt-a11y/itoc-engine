@@ -157,6 +157,17 @@ def _catch_up():
     for key in late:
         _sched.add_job(run_source, args=[key], id="catchup:" + key, replace_existing=True)
 
+def _housekeeping() -> None:
+    """Sync log rows older than 90 days are of no use any more (a failing source writes one per minute); everything else is kept."""
+    from datetime import timedelta
+    from sqlalchemy import delete
+    with session_scope() as db:
+        cutoff = load_config(db).now() - timedelta(days=90)
+        n = db.execute(delete(SyncLog).where(SyncLog.at < cutoff)).rowcount
+        if n:
+            log.info("housekeeping: %s old sync log rows removed", n)
+
+
 def start():
     global _sched
     _sched = BackgroundScheduler(timezone="UTC")
@@ -165,6 +176,7 @@ def start():
     _sched.add_job(run_insights, "interval", minutes=30, id="insights", max_instances=1, coalesce=True, next_run_time=datetime.now(timezone.utc) + timedelta(minutes=1))
     from .routers.ops import run_due_schedules
     _sched.add_job(run_due_schedules, "interval", minutes=1, id="report_schedules", max_instances=1, coalesce=True)
+    _sched.add_job(_housekeeping, "interval", days=1, id="housekeeping", max_instances=1, coalesce=True, next_run_time=datetime.now(timezone.utc) + timedelta(minutes=10))
     _sched.start()
     try:
         _refresh()

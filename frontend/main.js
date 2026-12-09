@@ -237,6 +237,16 @@ const SECTIONS = {
 };
 SECTIONS.devnet = SECTIONS.devcctv = SECTIONS.devops = SECTIONS.devices;
 const FLAT_SECTIONS = ["devices", "devnet", "devcctv", "devops", "servicedesk"];            /* these pages keep the headings and the Jump to bar, but every group is always open */
+/* A panel with nothing to show should not look like a broken box. Good news ("all reachable", "no findings") is shown as a green tick; a panel without data is made compact and muted. */
+const EMPTY_GOOD = /^(all \d+ |all .*(reachable|online|up)|no (active )?(findings|handovers|open|incidents|alerts|tickets)|nothing|no .* (right now|to follow))/i;
+function tidyEmpty() {
+  document.querySelectorAll("#view .panel").forEach(p => {
+    p.classList.remove("pgood", "pmin");
+    const e = p.querySelector(":scope > .empty:only-of-type, :scope > .empty");
+    if (!e || p.querySelector("table tbody tr, canvas, svg:not(.ficon), .kpi, .bars, .hb, .vz-gauge, .dmapbox, ul li")) return;
+    p.classList.add(EMPTY_GOOD.test((e.textContent || "").trim()) ? "pgood" : "pmin");
+  });
+}
 function groupSections() {
   const flat = FLAT_SECTIONS.includes(S.tab), cfg = SECTIONS[S.tab], grid = $("view").querySelector(":scope > .grid");
   if (!cfg || !grid || S.layEdit) return;
@@ -320,7 +330,7 @@ async function render(reload, silent) {
   try {
     await ensurePage(tab);
     if (S.tab !== tab) return;                                   // the user moved to another page while the script loaded
-    $("view").innerHTML = VIEWS[S.tab](); $("view").dataset.tab = S.tab; if (S.tab === "admin" && !CFG.me.is_admin) lockAdmin(); applyLayout(); markAllLoc(); kpiCols(); groupSections(); devMaps(); if (typeof hydrateCharts === "function") hydrateCharts($("view")); showWantedPanel(); if (S.tab === "jadwal") { const td = $("view").querySelector(".sched .h.today"); if (td && td.scrollIntoView) td.scrollIntoView({inline: "center", block: "nearest"}); } if (WALL.on) requestAnimationFrame(() => buildWallSlides(WALL._keepIdx)); WALL._keepIdx = false;
+    $("view").innerHTML = VIEWS[S.tab](); $("view").dataset.tab = S.tab; if (S.tab === "admin" && !CFG.me.is_admin) lockAdmin(); applyLayout(); markAllLoc(); kpiCols(); groupSections(); tidyEmpty(); devMaps(); if (typeof hydrateCharts === "function") hydrateCharts($("view")); showWantedPanel(); if (S.tab === "jadwal") { const td = $("view").querySelector(".sched .h.today"); if (td && td.scrollIntoView) td.scrollIntoView({inline: "center", block: "nearest"}); } if (WALL.on) requestAnimationFrame(() => buildWallSlides(WALL._keepIdx)); WALL._keepIdx = false;
   } catch (e) { console.error(e); $("view").innerHTML = `<div class="grid"><section class="panel c12">${failed("Could not display the page: " + e.message, "page")}</section></div>`; }
 }
 /* On the summary pages a location filter cannot split every source (NDR, XDR, surveillance inventory, the Wi-Fi 24-hour trend): those panels say so. */

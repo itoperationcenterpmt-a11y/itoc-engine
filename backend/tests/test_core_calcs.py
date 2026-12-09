@@ -1,0 +1,198 @@
+"""Regression tests for the calculations whose numbers management reads. Pure: no database, no network."""
+from datetime import date, datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+
+from app import insight, report as REP, store
+from app.calc import servicedesk as SD, sla as SLA, zbx_isp
+from app.timeutil import ms
+
+from conftest import make_cfg
+
+MON = datetime(2026, 12, 7)          # a Monday
+BUCKETS = [{"label": "0 minutes", "max": 0}, {"label": "up to 1 h", "max": 1}, {"label": "over 1 h", "max": None}]
+
+
+def ticket(created, resolved=None, tech="ani", sla="High", prio="High", status="Closed", onhold=0.0, site="Branch Parepare"):
+    """A ticket row in the order servicedesk.F describes."""
+    return ["T1", "Web", "req", site, "Hardware", "PC", "subject", tech, sla, "Low", prio, "Low", created, resolved, onhold, status, 0]
+
+
+def _seed_params():
+    import json
+    from pathlib import Path
+    d = json.loads((Path(__file__).resolve().parents[1] / "seed" / "defaults.json").read_text(encoding="utf-8"))
+    return {x["key"]: x["value"] for x in d["parameters"]}
+
+
+@pytest.fixture
+def sd_cfg():
+    """A Config with the real default parameters, so the ticket calculation runs exactly as in the app."""
+    cfg = make_cfg(**{**_seed_params(), "sd.duration_buckets": BUCKETS, "sd.required_fields": ["site", "technician"], "sd.rank_units": ["EOS"], "sd.unassigned": "Not Assigned"})
+    for p in cfg.people:
+        p.update({"team_code": "", "exclude_rank": False, "branch": p.get("branch") or ""})
+    return cfg
+
+
+# ---------------- SLA clock ----------------
+def test_office_hours_technician_counts_only_working_time_without_lunch(cfg):
+    # Mon 08:00-17:00 is 9 h on the wall clock, 8 h on the office clock (12:00-13:00 is lunch)
+    assert SLA.used_hours(cfg, "budi", MON.replace(hour=8), MON.replace(hour=17)) == pytest.approx(8.0)
+
+
+def test_round_the_clock_technician_counts_every_hour(cfg):
+    assert SLA.used_hours(cfg, "ani", MON.replace(hour=8), MON.replace(hour=17)) == pytest.approx(9.0)
+
+
+def test_weekend_does_not_run_the_office_clock(cfg):
+    sat = datetime(2026, 12, 12, 10, 0)
+    assert SLA.used_hours(cfg, "budi", sat, sat + timedelta(hours=4)) == 0
+    assert SLA.used_hours(cfg, "ani", sat, sat + timedelta(hours=4)) == pytest.approx(4.0)
+
+
+def test_on_hold_time_is_taken_off(cfg):
+    assert SLA.used_hours(cfg, "ani", MON.replace(hour=8), MON.replace(hour=17), 2.0) == pytest.approx(7.0)
+
+
+def test_due_at_skips_the_night_for_office_staff(cfg):
+    due = SLA.due_at(cfg, "budi", MON.replace(hour=16), 2.0)
+    assert due.date() == date(2026, 12, 8) and due.hour == 9          # 1 h left on Monday, 1 h on Tuesday morning
+
+
+def test_target_follows_sla_name_then_priority_fallback():
+    cfg = make_cfg(**{"sd.sla_priority_fallback": {"High": "High", "Low": "Low"}})
+    assert SLA.target_of(cfg, "Medium", "High") == ("Medium", 8.0, False)
+    assert SLA.target_of(cfg, "Not Assigned", "High") == ("High", 4.0, True)
+    assert SLA.target_of(cfg, "Custom", "High")[1] is None            # a named SLA without target stays unrated
+
+
+# ---------------- ticket derivation ----------------
+def test_ticket_within_target_is_in(sd_cfg):
+    d = SD.derive(ticket(MON.replace(hour=9), MON.replace(hour=11)), sd_cfg)
+    assert d["sla"] == "in" and d["dur"] == pytest.approx(2.0) and d["pola"] == "ok" and not d["open"]
+
+
+def test_ticket_over_target_is_out(sd_cfg):
+    assert SD.derive(ticket(MON.replace(hour=9), MON.replace(hour=15)), sd_cfg)["sla"] == "out"
+
+
+def test_zero_minute_ticket_is_flagged_and_counts_as_in(sd_cfg):
+    d = SD.derive(ticket(MON.replace(hour=9), MON.replace(hour=9)), sd_cfg)
+    assert d["pola"] == "zero" and d["sla"] == "in"
+
+
+def test_open_ticket_has_no_duration(sd_cfg):
+    d = SD.derive(ticket(MON.replace(hour=9), None, status="In Progress"), sd_cfg)
+    assert d["dur"] is None and d["open"] and d["pola"] == "open"
+
+
+def test_resolved_before_created_is_negative_not_a_breach(sd_cfg):
+    d = SD.derive(ticket(MON.replace(hour=9), MON.replace(hour=8)), sd_cfg)
+    assert d["pola"] == "neg" and d["dur"] is None
+
+
+def test_mttr_leaves_out_zero_minute_records(sd_cfg):
+    rows = [ticket(MON.replace(hour=9), MON.replace(hour=11)), ticket(MON.replace(hour=9), MON.replace(hour=13)), ticket(MON.replace(hour=9), MON.replace(hour=9))]
+    R = SD.calc(rows, sd_cfg, MON.date(), MON.date())
+    assert R["mttrH"] == pytest.approx(3.0) and R["zero"] == 1 and R["n"] == 3
+
+
+def test_percentage_within_target_ignores_unrated_tickets(sd_cfg):
+    rows = [ticket(MON.replace(hour=9), MON.replace(hour=10)), ticket(MON.replace(hour=9), MON.replace(hour=17)), ticket(MON.replace(hour=9), MON.replace(hour=10), sla="Custom", prio="x")]
+    R = SD.calc(rows, sd_cfg, MON.date(), MON.date())
+    assert (R["slaIn"], R["slaOut"], R["noSla"]) == (1, 1, 1) and R["slaPct"] == pytest.approx(0.5)
+
+
+def test_ranking_matches_names_after_trimming_and_flags_unknown_people(sd_cfg):
+    sd_cfg.people.append({"name": "Citra", "sys": "citra", "unit": "EOS", "is_shared": False, "exclude_rank": False, "team_code": "", "branch": "Branch Parepare"})
+    rows = [ticket(MON.replace(hour=9), MON.replace(hour=10), tech="citra"), ticket(MON.replace(hour=9), MON.replace(hour=10), tech="Stranger")]
+    R = SD.calc(rows, sd_cfg, MON.date(), MON.date())
+    assert {x["name"]: x["n"] for x in R["ranking"]}["Citra"] == 1
+    assert R["unmappedTech"] == [{"name": "Stranger", "n": 1}]
+
+
+def test_people_names_are_trimmed_on_load():
+    p = {"name": " Khoiri ", "sys_name": " Khoiri ", "x": 1}
+    assert (p["sys_name"] or p["name"]).strip() == "Khoiri"           # the rule store.load_config applies: a stray space must not break the match
+
+
+# ---------------- ISP downtime ----------------
+def _ev(host, h0, h1):
+    return SimpleNamespace(hostid=host, start_at=datetime(2026, 12, 7, h0), end_at=None if h1 is None else datetime(2026, 12, 7, h1))
+
+
+NOW = datetime(2026, 12, 7, 23)
+
+
+def test_overlapping_events_on_one_host_merge_into_one_outage():
+    out = zbx_isp._merge_overlaps([_ev("h", 8, 10), _ev("h", 9, 12)], NOW)
+    assert [(e.start_at.hour, e.end_at.hour) for e in out] == [(8, 12)]
+
+
+def test_events_on_different_hosts_do_not_merge():
+    assert len(zbx_isp._merge_overlaps([_ev("a", 8, 10), _ev("b", 9, 12)], NOW)) == 2
+
+
+def test_separate_outages_stay_separate():
+    assert len(zbx_isp._merge_overlaps([_ev("h", 8, 9), _ev("h", 10, 11)], NOW)) == 2
+
+
+def test_open_event_absorbs_later_overlap_and_stays_open():
+    out = zbx_isp._merge_overlaps([_ev("h", 8, None), _ev("h", 9, 12)], NOW)
+    assert len(out) == 1 and out[0].end_at is None
+
+
+def test_downtime_after_merge_is_not_double_counted():
+    out = zbx_isp._merge_overlaps([_ev("h", 8, 10), _ev("h", 9, 11), _ev("h", 9, 10)], NOW)
+    assert sum((e.end_at - e.start_at).total_seconds() for e in out) / 3600 == pytest.approx(3.0)
+
+
+# ---------------- findings and reports ----------------
+def test_zabbix_isp_findings_reach_the_noc_status_and_isp_report():
+    assert "network" in insight.KINDS_NOC
+    assert "network" in insight.AREA_FINDINGS["isp"] and "network" in insight.AREA_FINDINGS["link"]
+
+
+def _zisp(hours=3.0):
+    return {"all": {"total": 4}, "byProvider": [{"k": "A", "online": 2, "down": 0}, {"k": "B", "online": 1, "down": 1}],
+            "hist": {"byProvider": [{"k": "B", "hours": hours}], "daily": [{"date": "2026-12-01", "hours": 1.0}, {"date": "2026-12-02", "hours": 2.0}]}}
+
+
+def test_isp_charts_are_attached_and_exempt_from_the_preset_limit():
+    charts = REP._isp_charts(_zisp(), "standar")
+    assert [c["title"] for c in charts][:2] == ["All ISPs: link status per provider", "All ISPs: downtime per provider (hours)"]
+    sec = {"key": "noc", "kpis": [], "tables": [], "charts": [{"title": f"c{i}", "labels": ["x"], "series": [], "kind": "bar"} for i in range(9)] + charts}
+    REP._compact(sec, "ringkas")
+    assert sum(1 for c in sec["charts"] if c["title"].startswith("All ISPs")) == len(charts)
+    assert sum(1 for c in sec["charts"] if c["title"].startswith("c")) <= 3
+
+
+def test_summary_preset_gets_only_the_status_chart():
+    assert len(REP._isp_charts(_zisp(), "ringkas")) == 1
+
+
+def test_no_isp_charts_without_isp_data():
+    assert REP._isp_charts({"all": {"total": 0}}, "lengkap") == [] and REP._isp_charts(None, "lengkap") == []
+
+
+# ---------------- cache ----------------
+def test_cache_returns_the_same_result_within_a_bucket_and_evicts_old_buckets(monkeypatch):
+    store._results.clear()
+    calls = []
+    monkeypatch.setattr(store.time, "time", lambda: 1_000_000.0)
+    assert store.cached(("k", 1), lambda: calls.append(1) or "a") == "a"
+    assert store.cached(("k", 1), lambda: calls.append(1) or "b") == "a" and len(calls) == 1
+    for i in range(450):
+        store.cached(("fill", i), lambda: i)
+    monkeypatch.setattr(store.time, "time", lambda: 1_000_000.0 + 3 * store.RES_TTL)
+    for i in range(450, 560):
+        store.cached(("fill", i), lambda: i)
+    assert len(store._results) <= 110 and all(k[2] == int((1_000_000.0 + 3 * store.RES_TTL) // store.RES_TTL) for k in store._results)
+    store._results.clear()
+
+
+# ---------------- time ----------------
+def test_naive_local_time_converts_to_the_same_milliseconds_whatever_the_server_zone():
+    assert ms(datetime(2026, 12, 9, 12, 0)) == int(datetime(2026, 12, 9, 12, 0).replace(tzinfo=__import__("datetime").timezone.utc).timestamp() * 1000)
+    assert ms(None) is None

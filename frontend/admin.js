@@ -75,7 +75,7 @@ function vTodo() {
   const T = INT.todo, head = T.total ? `${fmt(T.total)} items need completing` : "Everything is complete";
   return admTitle("Needs Completion", "New data from the APIs is added automatically, but some of it must be mapped or completed here to be counted correctly.") + `<div class="todohead ${T.total ? "warn" : "good"}">${head}</div>
     <div class="todolist">${T.items.map(i => `<article class="todo"><header><b>${esc(i.title)}</b><span class="tag warn">${fmt(i.count)}</span></header><p class="sub">${esc(i.hint)}</p>
-      <div class="mchips">${i.examples.map(x => `<span class="mchip">${esc(x)}</span>`).join("")}${i.count > i.examples.length ? `<span class="sub">and ${fmt(i.count - i.examples.length)} more</span>` : ""}</div>
+      <div class="mchips">${i.examples.map(x => `<span class="mchip">${esc(x)}</span>`).join("")}${i.examples.length && i.count > i.examples.length ? `<span class="sub">and ${fmt(i.count - i.examples.length)} more</span>` : ""}</div>
       <button class="btn ghost sm" type="button" data-adm-go="${esc(i.go[0])}|${esc(i.go[1] || "")}">Open</button></article>`).join("") || `<div class="empty sm">Nothing to complete.</div>`}</div>`;
 }
 
@@ -90,7 +90,9 @@ function vSourceStatus() {
     const cls = s.state === "crit" ? "crit" : s.state === "partial" || s.sync_pct < 90 ? "warn" : "";
     return {h: `<span class="sprog" title="${esc(s.sync_detail || "")}"><span class="sprog-bar"><i class="${cls}" style="width:${Math.max(4, s.sync_pct)}%"></i></span><b class="num">${s.sync_pct}%</b><span class="sub">${esc(s.sync_detail || "")}</span></span>`};
   };
-  return admTitle("Source Status", "Sync state, completeness progress (%), and the last 30 sync records for each technical integrator.") + tbl(["Source", "Schedule", "Sync Progress", "Last success", "Last result", "Status"],
+  const sy = S_.system, wk = sy && sy.worker_min;
+  const health = !sy ? "" : `<div class="kpis k4">${kpi("Database", fx(sy.db_ms, 1) + " ms", "round trip", {cls: sy.db_ms > 200 ? "warnv" : ""})}${kpi("Background worker", wk == null ? "–" : ago(wk), wk != null && wk > 10 ? "no sync has run for a while: check the worker" : "last sync run", {cls: wk != null && wk > 10 ? "warnv" : ""})}${kpi("Failed syncs", fmt(sy.fails_1h), "in the last hour", {cls: sy.fails_1h ? "warnv" : ""})}${kpi("Largest tables", sy.big[0] ? fmt(sy.big[0].rows) : "–", sy.big.map(b => esc(b.table) + " " + fmt(b.rows)).join(" · "))}</div>`;
+  return admTitle("Source Status", "Sync state, completeness progress (%), and the last 30 sync records for each technical integrator.") + health + tbl(["Source", "Schedule", "Sync Progress", "Last success", "Last result", "Status"],
     S_.sources.map(s => [s.label, when(s), prog(s), ago(s.age_min), s.error ? {h: `<span class="errtx">${esc(String(s.error).slice(0, 140))}</span>`} : (s.last_msg || "–"), {h: pill((tone[s.state] || tone.off)[0], (tone[s.state] || tone.off)[1])}]), {empty: "No sources."})
     + `<h4 class="admsub">Sync Records</h4>` + tbl(["Time", "Source", "Result", "Rows", "Duration", "Message"], S_.log.map(l => [l.at.replace("T", " ").slice(0, 19), l.source, {h: !l.ok ? pill("crit", "Failed") : l.partial ? pill("warn", "Partial") : pill("good", "Success")}, l.rows, (l.ms / 1000).toFixed(1) + " s", l.msg]), {r: [3, 4], tall: true, empty: "No records."});
 }
