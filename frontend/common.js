@@ -366,3 +366,5 @@ function upCards() {
   return `<div class="uploads">${C.map(([, ttl, hint, id, acc, multi, btn, msg]) => `<div class="drop"><b>${ttl}</b><span class="sub">${hint}</span><label class="btn upbtn" for="${id}">${btn}</label><input type="file" id="${id}" accept="${acc}" ${multi ? "multiple" : ""} class="vh"><div id="${msg}"></div></div>`).join("")}</div>`;
 }
 const fk = (v, k) => v == null || v === "" ? "–" : k === "n" ? fmt(v) : /^f\d$/.test(k) ? fx(v, +k[1]) : /^p\d$/.test(k) ? pc(v, +k[1]) : esc(v);
+/* The management page names the area, not the product */
+const exSource = l => { const x = String(l).toLowerCase(), m = [["manageengine", "Ticketing"], ["prtg", "Network links"], ["zabbix", "Infrastructure"], ["ruckus", "Wireless"], ["milestone", "Surveillance"], ["panorama", "Network security"], ["trend", "Endpoint security"], ["kuma", "Web availability"]].find(([k]) => x.includes(k)); return m ? m[1] : l; };

@@ -3,8 +3,6 @@
    No follow-up list here on purpose (follow-up belongs to the ITOC team). */
 
 const exDur = h => h == null ? "–" : h < 1 ? Math.max(1, Math.round(h * 60)) + " min" : h < 48 ? fx(h, 1) + " h" : fx(h / 24, 0) + " days";
-/* The management page names the area, not the product */
-const exSource = l => { const x = String(l).toLowerCase(), m = [["manageengine", "Ticketing"], ["prtg", "Network links"], ["zabbix", "Infrastructure"], ["ruckus", "Wireless"], ["milestone", "Surveillance"], ["panorama", "Network security"], ["trend", "Endpoint security"], ["kuma", "Web availability"]].find(([k]) => x.includes(k)); return m ? m[1] : l; };
 const exDelta = (now, prev, o = {}) => {
   if (now == null || prev == null) return `<span class="sub">no earlier data to compare</span>`;
   const d = (now - prev) * 100, flat = Math.abs(d) < 0.05, better = o.down ? d < 0 : d > 0;

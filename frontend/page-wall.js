@@ -47,7 +47,7 @@ function wbFresh() {
   const today = iso(nowMs());
   const clock = at => dtime(at).split(", ").pop();
   const when = s => s.at == null ? "no data yet" : s.late ? "since " + (iso(s.at) === today ? clock(s.at) : dtime(s.at)) : clock(s.at);   // "since" only for a source that has stopped
-  return `<div class="wb-fresh"><span class="k">Data updated</span>${rows.map(s => `<span class="wb-src ${s.late ? "late" : ""}"><i>${s.late ? "!" : "✓"}</i>${esc(s.label)} <em>${esc(when(s))}</em></span>`).join("")}</div>`;
+  return `<div class="wb-fresh"><span class="k">Data updated</span>${rows.map(s => `<span class="wb-src ${s.late ? "late" : ""}"><i>${s.late ? "!" : "✓"}</i>${esc(curProfile() === "management" ? exSource(s.label) : s.label)} <em>${esc(when(s))}</em></span>`).join("")}</div>`;
 }
 
 /* What each dashboard view shows on the TV. An admin can change this under Admin > System > TV View (parameter ui.wall_boards).
