@@ -33,17 +33,16 @@ function critItems() {
   return (ALERTS.items || []).filter(a => (String(a.id).startsWith("inc:") && (a.sev === "crit" || a.sev === "warn")) || (String(a.id).startsWith("ins:") && /^All ISP links down at /.test(a.title || "")));
 }
 function nationalStatus() {
-  /* Red only for what stops the business: an open SEV-1 incident, or a major incident / site with every ISP link down. Findings and failed data syncs are not that, they are "attention". */
-  const items = (ALERTS.items || []).filter(a => !String(a.id).startsWith("src:") && !/data source/i.test(a.title || ""));
+  /* The wall bar badge says something only when action is needed now: an open SEV-1 incident, or a major incident / site with every ISP link down.
+     Findings and failed data syncs have their own places on the board (Active findings, Data updated), so there is no badge for them. */
+  const items = (ALERTS.items || []).filter(a => !String(a.id).startsWith("src:"));
   if (items.some(a => String(a.id).startsWith("inc:") && a.sev === "crit")) return ["crit", "MAJOR INCIDENT"];
   if (critItems().length) return ["crit", "SERVICE DISRUPTION"];
-  const n = items.filter(a => a.sev === "crit").length;
-  if (n) return ["warn", n + (n === 1 ? " OPEN FINDING" : " OPEN FINDINGS")];   // the same list as "Active findings" on the board
-  return ["good", "ALL NORMAL"];
+  return null;
 }
 function renderCritBanner() {
   const el = $("critBanner"), st = $("wallStatus");
-  if (st) { const [tone, txt] = nationalStatus(); st.className = "wstat " + tone; st.textContent = txt; st.title = tone === "warn" ? "Critical findings that are still open, listed under Active findings" : tone === "crit" ? "Needs action now" : "No open critical finding"; }
+  if (st) { const n = nationalStatus(); st.hidden = !n; if (n) { st.className = "wstat " + n[0]; st.textContent = n[1]; st.title = "Needs action now"; } }
   if (!el) return;
   const rows = critItems();
   el.hidden = !rows.length;

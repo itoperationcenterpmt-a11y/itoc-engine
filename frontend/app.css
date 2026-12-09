@@ -1108,3 +1108,8 @@ body.wall .wb-mapbox .dmapbox,.wb-mapbox .dmapbox{position:absolute;inset:0;heig
 .panel.pmin{align-self:start}
 .panel.pmin>.empty{padding:16px 14px;gap:2px;font-size:calc(12.5px*var(--fs))}
 .panel.pmin>.empty b{font-size:calc(13.5px*var(--fs))}
+
+.wallbar .wstat[hidden]{display:none}
+
+.ex-fresh{grid-column:1/-1}
+.stiles.ex-now{grid-template-columns:1fr}

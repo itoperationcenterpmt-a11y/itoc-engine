@@ -65,8 +65,8 @@ def _inc_sum(db, a: date, b: date, site: str) -> dict:
         base = base.where(or_(M.MajorIncident.site == site, M.MajorIncident.site.is_(None)))
     lo, hi = datetime.combine(a, datetime.min.time()), datetime.combine(b, datetime.min.time()) + timedelta(days=1)
     inc = list(db.scalars(base.where(M.MajorIncident.started_at >= lo, M.MajorIncident.started_at < hi)))
-    done = [i for i in inc if i.resolved_at]
-    hrs = [(i.resolved_at - i.started_at).total_seconds() / 3600 for i in done]
+    done = list(db.scalars(base.where(M.MajorIncident.resolved_at >= lo, M.MajorIncident.resolved_at < hi)))      # resolved inside the period, whenever it started
+    hrs = [max(0.0, (i.resolved_at - i.started_at).total_seconds() / 3600) for i in done]
     open_now = db.scalar(select(func.count()).select_from(base.where(M.MajorIncident.status != "resolved").subquery())) or 0
     return {"started": len(inc), "resolved": len(done), "openNow": open_now, "sev1": sum(1 for i in inc if i.severity == "sev1"), "avgH": sum(hrs) / len(hrs) if hrs else None}
 
@@ -214,6 +214,9 @@ def bundle(db: Session, cfg: Config, tab: str, f: Filt, user: M.User) -> dict:
             V["soc"], V["soc_prev"] = _soc(db, cfg, a, b)["R"], _soc(db, cfg, pa, pb)["R"]
         if ok("incidents"):
             V["inc_sum"] = _inc_sum(db, a, b, st)
+        if ok("kuma"):
+            V["kuma"] = _kuma(db, cfg, a, b, st)
+        V["freshness"] = freshness(cfg)
         if ok("devices"):
             V["dev"] = _dev(db, cfg, st, "", "", full=False)
         if ok("cctv"):
