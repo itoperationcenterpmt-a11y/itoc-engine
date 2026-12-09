@@ -33,10 +33,12 @@ function critItems() {
   return (ALERTS.items || []).filter(a => (String(a.id).startsWith("inc:") && (a.sev === "crit" || a.sev === "warn")) || (String(a.id).startsWith("ins:") && /^All ISP links down at /.test(a.title || "")));
 }
 function nationalStatus() {
-  const items = ALERTS.items || [], inc = items.some(a => String(a.id).startsWith("inc:") && a.sev === "crit");
-  if (inc) return ["crit", "MAJOR INCIDENT"];
-  if (critItems().length || items.some(a => a.sev === "crit")) return ["crit", "CRITICAL"];
-  if (items.length) return ["warn", "ATTENTION"];
+  /* Red only for what stops the business: an open SEV-1 incident, or a major incident / site with every ISP link down. Findings and failed data syncs are not that, they are "attention". */
+  const items = (ALERTS.items || []).filter(a => !String(a.id).startsWith("src:") && !/data source/i.test(a.title || ""));
+  if (items.some(a => String(a.id).startsWith("inc:") && a.sev === "crit")) return ["crit", "MAJOR INCIDENT"];
+  if (critItems().length) return ["crit", "SERVICE DISRUPTION"];
+  const n = items.filter(a => a.sev === "crit").length;
+  if (n) return ["warn", "ATTENTION · " + n];
   return ["good", "ALL NORMAL"];
 }
 function renderCritBanner() {
