@@ -355,6 +355,21 @@ def _noc_links(db, cfg, f):
     return s if s["charts"] else None
 
 
+def _isp_charts(Z, preset):
+    """Charts across all ISPs (Zabbix): link status and downtime per provider, outage hours per day. Attached to the ISP & Network report whatever the widget selection."""
+    if not Z or not Z["all"]["total"]:
+        return []
+    bp, hp = Z["byProvider"], (Z["hist"].get("byProvider") or [])
+    out = [_chart("All ISPs: link status per provider", [r["k"] for r in bp], [{"name": "Reachable", "values": [r["online"] for r in bp]}, {"name": "Down", "values": [r["down"] for r in bp]}], "stack")]
+    if any(r["hours"] for r in hp):
+        out.append(_top("All ISPs: downtime per provider (hours)", [(r["k"], round(r["hours"], 2)) for r in sorted(hp, key=lambda r: -r["hours"])], "Hours"))
+    dly = Z["hist"].get("daily") or []
+    if preset != "ringkas" and any(x["hours"] for x in dly):
+        out.append(_daily("All ISPs: outage hours", [x["date"] for x in dly], [{"name": "Outage hours", "values": [round(x["hours"], 2) for x in dly]}]))
+    out = [{**c, "keep": True} for c in out if c]
+    return out[:1] if preset == "ringkas" else out
+
+
 def _noc(db, cfg, f, preset="standar"):
     from .calc import zbx_isp as ZBXISP
     N = VW._net(db, cfg, f.d_from, f.d_to, f.shift, f.site)
@@ -376,6 +391,7 @@ def _noc(db, cfg, f, preset="standar"):
                                   [[r["k"], r["total"], r["online"], r["down"], r["avail"]] for r in Z["byProvider"]]))
         s["tables"].append(_table("Branch ISP Redundancy Matrix", ["Location", "Links", "Reachable", "Down", "Redundancy"], ["t", "n", "n", "n", "t"],
                                   [[r["k"], r["total"], r["online"], r["down"], r["redundancy"]] for r in Z["byLoc"]]))
+        s["charts"] = _isp_charts(Z, preset)
         return s
     P, st = N["P"], cfg.p("net.status_labels")
     w, lt = N.get("worst"), (N.get("lokasiTop") or [None])[0]
@@ -440,6 +456,7 @@ def _noc(db, cfg, f, preset="standar"):
         s["tables"].append(_table("Branch ISP Redundancy Matrix", ["Location", "ISP Providers", "Reachable", "Down", "Redundancy"],
                                   ["t", "t", "n", "n", "t"],
                                   [[r["k"], ", ".join(x["provider"] + (" (DOWN)" if not x["reachable"] else "") for x in r["links"]), r["online"], r["down"], r["redundancy"]] for r in _cap(Z["byLoc"], preset, 30)]))
+        s["charts"].extend(_isp_charts(Z, preset))
         if Za["down"]:
             s["attention"].append(f"{Za['down']} ISP link{'s' if Za['down'] != 1 else ''} currently down")
         if Za["singleRisk"]:
@@ -999,7 +1016,8 @@ def _compact(s, preset):
     k, c, t, r = lim
     if s["key"] == "performance":                                    # the tables are the report: keep both, shorter
         t, r = 2, 12 if preset == "ringkas" else 25
-    s["kpis"], s["charts"] = s["kpis"][:k], s["charts"][:c]
+    s["kpis"] = s["kpis"][:k]
+    s["charts"] = [x for x in s["charts"] if not x.get("keep")][:c] + [x for x in s["charts"] if x.get("keep")]      # charts marked keep (all ISPs) are not counted against the preset limit
     out, used = [], 0
     for tb in s["tables"][:t]:
         keep = min(len(tb["rows"]), r)

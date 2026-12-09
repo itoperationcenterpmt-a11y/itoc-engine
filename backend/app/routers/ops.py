@@ -22,6 +22,7 @@ from ..models import (
 )
 from ..security import can_see, current_user, effective_site, require_admin, require_admin_area, require_write
 from ..store import audit, bump_data, load_config
+from ..timeutil import ms
 from ..views import _tsite
 
 router = APIRouter(prefix="/api", tags=["ops"])
@@ -65,7 +66,7 @@ def alerts_list(db: Session = Depends(get_db), user: User = Depends(current_user
         items.append({
             "id": f"ins:{r.id}", "ins_id": r.id, "sev": r.severity, "unread": r.status == "new", "can_ack": full,   # acknowledging changes it for everyone
             "title": r.title, "detail": (r.detail or "")[:180], "tab": r.tab or "insight", "site": r.site or "",
-            "at": int(r.last_seen.timestamp() * 1000) if r.last_seen else None, "ack_by": r.ack_by or "",
+            "at": ms(r.last_seen) if r.last_seen else None, "ack_by": r.ack_by or "",
         })
     # Open Major Incidents
     iq = select(MajorIncident).where(MajorIncident.status != "resolved").order_by(MajorIncident.started_at.desc()).limit(10)
@@ -76,7 +77,7 @@ def alerts_list(db: Session = Depends(get_db), user: User = Depends(current_user
             "id": f"inc:{inc.id}", "inc_id": inc.id, "sev": "crit" if inc.severity == "sev1" else "warn", "unread": True,
             "title": f"[{inc.severity.upper()}] {inc.title}", "detail": (inc.summary or inc.site or "Active major incident")[:160],
             "tab": "incidents", "site": inc.site or "",
-            "at": int(inc.started_at.timestamp() * 1000) if inc.started_at else None, "ack_by": "",
+            "at": ms(inc.started_at) if inc.started_at else None, "ack_by": "",
         })
     # Failing data sources (visible to admins)
     if user.role.is_admin or user.role.admin_view:
@@ -84,7 +85,7 @@ def alerts_list(db: Session = Depends(get_db), user: User = Depends(current_user
             items.append({
                 "id": f"src:{ds.key}", "sev": "crit", "unread": True,
                 "title": f"Data source sync failed: {ds.label}", "detail": str(ds.last_error)[:150],
-                "tab": "admin", "site": "", "at": int(ds.last_ok_at.timestamp() * 1000) if ds.last_ok_at else None, "ack_by": "",
+                "tab": "admin", "site": "", "at": ms(ds.last_ok_at) if ds.last_ok_at else None, "ack_by": "",
             })
     unread = sum(1 for x in items if x["unread"])
     return {"unread": unread, "total": len(items), "items": items[:35]}
@@ -216,7 +217,7 @@ def sla_risk(site: str = "", db: Session = Depends(get_db), user: User = Depends
             "id": t.id, "subject": (t.subject or "")[:100], "site": t.site or "–", "tech": t.technician or "Unassigned",
             "priority": t.priority or t.sla_name or "Standard", "status": t.status or "Open",
             "sla_h": round(sla_h, 1), "rem_min": rem_min, "tone": tone,
-            "created": int(t.created_at.timestamp() * 1000), "due": int(due.timestamp() * 1000),
+            "created": ms(t.created_at), "due": ms(due),
         })
     rows.sort(key=lambda x: x["rem_min"])
     breached = sum(1 for r in rows if r["rem_min"] <= 0)
@@ -264,7 +265,7 @@ def incidents_list(status: str = "all", site: str = "", db: Session = Depends(ge
     if ids:
         for u in db.scalars(select(IncidentUpdate).where(IncidentUpdate.incident_id.in_(ids)).order_by(IncidentUpdate.at.desc())):
             upd_map.setdefault(u.incident_id, []).append({
-                "id": u.id, "at": int(u.at.timestamp() * 1000) if u.at else None, "author": u.author, "kind": u.kind, "message": u.message,
+                "id": u.id, "at": ms(u.at) if u.at else None, "author": u.author, "kind": u.kind, "message": u.message,
             })
     now = cfg.now()
     # Auto-detect suggested site outages (site with >=1 ISP down AND >=3 devices down, not already an open incident)
@@ -291,8 +292,8 @@ def incidents_list(status: str = "all", site: str = "", db: Session = Depends(ge
         "rows": [{
             "id": x.id, "title": x.title, "severity": x.severity, "status": x.status, "site": x.site or "",
             "summary": x.summary or "", "root_cause": x.root_cause or "", "commander": x.commander or "",
-            "started_at": int(x.started_at.timestamp() * 1000) if x.started_at else None,
-            "resolved_at": int(x.resolved_at.timestamp() * 1000) if x.resolved_at else None,
+            "started_at": ms(x.started_at) if x.started_at else None,
+            "resolved_at": ms(x.resolved_at) if x.resolved_at else None,
             "elapsed_min": int(((x.resolved_at or now) - x.started_at).total_seconds() // 60) if x.started_at else 0,
             "created_by": x.created_by, "updates": upd_map.get(x.id, []),
         } for x in incs],
@@ -587,7 +588,7 @@ def sched_list(db: Session = Depends(get_db)):
         "id": s.id, "name": s.name, "enabled": s.enabled, "frequency": s.frequency, "run_time": s.run_time,
         "day_of_week": s.day_of_week, "day_of_month": s.day_of_month, "report_kind": s.report_kind, "fmt": s.fmt,
         "site": s.site or "", "channel": s.channel, "recipients": s.recipients or "", "audience": s.audience or "ops", "attach": s.attach or [],
-        "last_period": s.last_period or "", "last_run_at": int(s.last_run_at.timestamp() * 1000) if s.last_run_at else None, "last_status": s.last_status or "",
+        "last_period": s.last_period or "", "last_run_at": ms(s.last_run_at) if s.last_run_at else None, "last_status": s.last_status or "",
     } for s in rows]}
 
 

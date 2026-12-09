@@ -81,7 +81,7 @@ def site_map(db, fws) -> dict:
 def build(db, cfg, a, b, site: str = "") -> dict:
     rows = db.scalars(select(SocFwDay).where(SocFwDay.day >= a, SocFwDay.day <= b)).all()
     first, last = db.execute(select(func.min(SocFwDay.day), func.max(SocFwDay.day))).one()
-    allfw = sorted({r.fw for r in db.scalars(select(SocFwDay))}) if rows or first else []
+    allfw = list(db.scalars(select(SocFwDay.fw).distinct().order_by(SocFwDay.fw))) if rows or first else []
     smap = {k: canon(cfg, v) if v else v for k, v in site_map(db, allfw).items()}
     want = canon(cfg, site) if site else ""
     fw: dict = {}

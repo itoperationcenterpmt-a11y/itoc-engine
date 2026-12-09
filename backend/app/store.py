@@ -34,9 +34,14 @@ def cached(key: tuple, fn):
     if k in _results:
         return _results[k]
     v = fn()
-    if len(_results) > 400:
-        _results.clear()
-    _results[k] = v
+    with _lock:
+        if len(_results) > 400:                      # drop results of past time buckets first, then the oldest, instead of emptying everything at once
+            now_b = k[2]
+            for old in [x for x in _results if x[2] < now_b]:
+                del _results[old]
+            for old in list(_results)[:max(0, len(_results) - 300)]:
+                del _results[old]
+        _results[k] = v
     return v
 
 
@@ -86,7 +91,8 @@ def load_config(db: Session) -> Config:
               for p in db.query(M.Person).filter_by(active=True).order_by(M.Person.id)]
     for p in people:  # bentuk yang dipakai frontend
         p["group"] = p["team_code"] or ""
-        p["sys"] = p["sys_name"] or p["name"]
+        p["name"] = (p["name"] or "").strip()
+        p["sys"] = (p["sys_name"] or p["name"]).strip()      # a stray space in the table must not stop tickets matching the person
     cfg = Config(
         params=params, shifts=shifts, teams=teams,
         sites=[s.name for s in db.query(M.Site).filter_by(active=True).order_by(M.Site.sort, M.Site.name)],

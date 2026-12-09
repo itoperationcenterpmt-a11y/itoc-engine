@@ -94,7 +94,7 @@ def calc(days: dict, cfg: Config, d_from: date, d_to: date) -> dict:
     for i in range(nd):
         k = iso(d_from + timedelta(days=i))
         x = days.get(k) or {"th": {}, "url": {}, "b": 0, "s": 0}
-        row = {"date": k, **{s: 0 for s in SEV}, "total": 0, "blk": 0, "url": 0, "urlBlk": 0, "tb": x["b"] / 1e12, "sess": x["s"]}
+        row = {"date": k, **{s: 0 for s in SEV}, "total": 0, "blk": 0, "chBlk": 0, "url": 0, "urlBlk": 0, "tb": x["b"] / 1e12, "sess": x["s"]}
         for key, c in x["th"].items():
             p = key.split("|")
             ch, blk = p[0] in chs, p[3] not in nonblk
@@ -103,7 +103,9 @@ def calc(days: dict, cfg: Config, d_from: date, d_to: date) -> dict:
                     unk[kind][val] = unk[kind].get(val, 0) + c
             if p[0] in row: row[p[0]] += c
             row["total"] += c
-            if blk: row["blk"] += c
+            if blk:
+                row["blk"] += c
+                if ch: row["chBlk"] += c
             tot += c
             put(sev, p[0], c, ch, blk); put(typ, p[1], c, ch, blk); put(act, p[3], c, ch, blk); put(cat, p[2] or "(blank)", c, ch, blk)
             put(dr, "int" if p[4] == "1" else "ext", c, ch, blk)
@@ -135,7 +137,7 @@ def calc(days: dict, cfg: Config, d_from: date, d_to: date) -> dict:
     chn = sum(sev.get(k, mk())["n"] for k in chs)
     chb = sum(sev.get(k, mk())["blk"] for k in chs)
     R["crit"] = sev.get(SEV[0], mk())["n"]
-    R["ch"], R["chBlkPct"], R["chAlert"] = chn, chb / chn if chn else 0, chn - chb
+    R["ch"], R["chBlkPct"], R["chAlert"] = chn, chb / chn if chn else None, chn - chb      # None, not 0 %, when there was nothing critical or high
     R["blkPct"] = R["sevTotal"]["blkPct"]
     keep = set(TTYPE[:3])
     R["type"] = [r for r in fixed(TTYPE, typ) if r["n"] > 0 or r["k"] in keep]

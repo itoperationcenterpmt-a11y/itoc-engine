@@ -603,12 +603,13 @@ def rankings(db: Session, cfg: Config) -> dict:
     today = cfg.now().date()
     name = _sensor_names(db)
     ser = _daily_down(db, today - timedelta(days=30), today + timedelta(days=1))
+    span30 = max(86400.0, (cfg.now() - _midnight(today - timedelta(days=30))).total_seconds())   # the window runs from 30 days ago midnight to now, not 30 days
     ev = {sid: n for sid, n in db.execute(select(M.PrtgEvent.sensor_id, func.count()).where(M.PrtgEvent.start_at >= _midnight(today - timedelta(days=30))).group_by(M.PrtgEvent.sensor_id))}
     links = []
     for sid, s in ser.items():
         mins, n = sum(s.values()), ev.get(sid, 0)
         if mins > 0 or n:
-            links.append({"name": name.get(sid, sid), "downMin": round(mins), "events": n, "avail": round(1 - mins * 60 / (30 * 86400), 5), "score": round(mins * (1 + 0.1 * n))})
+            links.append({"name": name.get(sid, sid), "downMin": round(mins), "events": n, "avail": round(max(0.0, 1 - mins * 60 / span30), 5), "score": round(mins * (1 + 0.1 * n))})
     links.sort(key=lambda r: -r["score"])
     maint = {h for (h,) in db.execute(select(M.ZbxHost.hostid).where(M.ZbxHost.status == "maintenance"))}
     now = cfg.now()
@@ -660,12 +661,13 @@ def site_health(db: Session, cfg: Config) -> list[dict]:
         t = SLA.target_of(cfg, sn, prio)[1]
         if ns and t and SLA.used_hours(cfg, tech, cre, now, hold) > t:
             over[ns] = over.get(ns, 0) + 1
+    span7 = max(86400.0, (cfg.now() - _midnight(today - timedelta(days=7))).total_seconds())    # 7 full days plus today so far, the same days the downtime was summed over
     clip = lambda v: max(0.0, min(100.0, v))
     out = []
     for s in sites:
         if s not in nsens and s not in zisp_avail and s not in tot and s not in over:
             continue
-        la = (1 - down.get(s, 0) * 60 / (nsens[s] * 7 * 86400)) if s in nsens else zisp_avail.get(s)
+        la = max(0.0, 1 - down.get(s, 0) * 60 / (nsens[s] * span7)) if s in nsens else zisp_avail.get(s)
         da = 1 - dn.get(s, 0) / tot[s] if tot.get(s) else None
         parts = [(clip((la - 0.95) / 0.05 * 100) if la is not None else None, 45), (clip((da - 0.7) / 0.3 * 100) if da is not None else None, 35), (clip(100 - over.get(s, 0) * 10), 20)]
         w = sum(p[1] for p in parts if p[0] is not None)
@@ -675,7 +677,7 @@ def site_health(db: Session, cfg: Config) -> list[dict]:
 
 
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"]
-KINDS_NOC = {"links", "capacity", "devices", "wifi", "cctv", "correlation"}
+KINDS_NOC = {"links", "capacity", "devices", "wifi", "cctv", "correlation", "network"}   # "network" = Zabbix ISP findings
 KINDS_SOC = {"security"}
 # Text of the shift summary: Indonesian, because it is pasted into WhatsApp where the team writes Indonesian.
 TXT = {
@@ -940,7 +942,7 @@ def _link_lines(cfg: Config, t: dict, scope: str, day: date | None, kind: str, s
 
 
 AREA_KINDS = ("cctv", "wifi", "device", "link", "isp")           # one area each: status, key figures, the worst items, findings; all branches or one branch
-AREA_FINDINGS = {"cctv": {"cctv"}, "wifi": {"wifi"}, "device": {"devices"}, "link": {"links", "capacity"}, "isp": {"links", "capacity"}}
+AREA_FINDINGS = {"cctv": {"cctv"}, "wifi": {"wifi"}, "device": {"devices"}, "link": {"links", "capacity", "network"}, "isp": {"links", "capacity", "network"}}
 
 
 def _findings_lines(db: Session, t: dict, a: datetime, end: datetime, kinds: set, site: str, f_max: int) -> list[str]:
