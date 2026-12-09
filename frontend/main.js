@@ -146,12 +146,13 @@ function wallStep(dir) {
 }
 /* The Overview board fills what is left under the wall bar. The bar can wrap to two rows (long view names, narrow screens), so measure it last. */
 function fitWallBoard() {
-  const board = WALL.on && $("view").querySelector(".wallboard");
-  if (board && window.innerWidth > 1100) board.style.height = Math.max(520, window.innerHeight - Math.round(board.getBoundingClientRect().top + window.scrollY) - 14) + "px";
+  const boards = WALL.on ? [...$("view").querySelectorAll(":scope > .wallboard")] : [], board = boards.find(b => b.getClientRects().length) || boards[0];   // measure the one on screen: a hidden screen has no position
+  if (board && window.innerWidth > 1100) { const h = Math.max(520, window.innerHeight - Math.round(board.getBoundingClientRect().top + window.scrollY) - 14) + "px"; boards.forEach(b => { b.style.height = h; }); }
   if (board && typeof wbTrim === "function") { fitCharts(); wbTrim(); }
 }
 function updateWallBar() {
   if (!WALL.on) return;
+  if (typeof renderCritBanner === "function") renderCritBanner();
   requestAnimationFrame(fitWallBoard);
   const t = $("wallTitle"), s = $("wallSub"), cd = $("wallCd"), sl = $("wallSl"), pl = $("wallPlay"), dots = $("wallDots"), prog = $("wallProg"), rb = $("wallRotBtn"), sel = $("wallSecSel");
   const n = WALL.slides.length || 1, curSec = wallCfgSlide(), rot = wallRotationList();
@@ -185,12 +186,13 @@ function setWall(on) {
     WALL.rotate = wallRotationList().length > 1;
     _wallW = window.innerWidth; _wallH = window.innerHeight;
     if (S.layEdit) set({layEdit: false});
-    renderDuty();
+    renderDuty(); wallWake();
     window.scrollTo({top: 0});
     if (document.documentElement.requestFullscreen && !document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {});
     if (S.tab === "ringkasan") render(false);                 // the Overview has its own one-screen wall board; render() then builds the slides
     else requestAnimationFrame(() => buildWallSlides(false));
   } else {
+    clearTimeout(_wallIdleT); document.body.classList.remove("wall-idle");
     wallCollectItems().forEach(el => el.classList.remove("wslide-hide", "wslide-in", "wslide-full"));
     if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(() => {});
     window.dispatchEvent(new Event("resize"));
@@ -198,6 +200,13 @@ function setWall(on) {
     else if (S.tab === "ringkasan") render(false);
   }
 }
+/* The controls of the wall bar fade out after 5 seconds without a mouse, key or touch, so the screen looks clean from a distance */
+let _wallIdleT = null;
+function wallWake() {
+  document.body.classList.remove("wall-idle"); clearTimeout(_wallIdleT);
+  if (WALL.on) _wallIdleT = setTimeout(() => document.body.classList.add("wall-idle"), 5000);
+}
+["mousemove", "mousedown", "keydown", "touchstart", "wheel"].forEach(ev => document.addEventListener(ev, () => { if (WALL.on) wallWake(); }, {passive: true}));
 let _wallResizeT = null, _wallW = 0, _wallH = 0;
 window.addEventListener("resize", () => {
   if (!WALL.on) return;

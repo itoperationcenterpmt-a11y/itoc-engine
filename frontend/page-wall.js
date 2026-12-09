@@ -31,7 +31,7 @@ function wbFindings() {
 
 /* The lists are drawn long and then cut to what fits, so the lower half is filled on any screen and nothing is clipped */
 function wbTrim() {
-  document.querySelectorAll(".wallboard .wb-bottom > .panel").forEach(p => {
+  document.querySelectorAll(".wallboard .wb-bottom > .panel, .wallboard .wb-mapgrid > .wb-sites").forEach(p => {
     const rows = [...p.querySelectorAll(".wb-tbl tbody tr, .wb-list li, .plist li")];
     rows.forEach(r => { r.hidden = false; });
     const limit = p.getBoundingClientRect().bottom - 8;
@@ -66,6 +66,17 @@ function wbConf(profile) {
   return {...(WB_DEFAULTS[profile] || WB_BASE), ...saved};
 }
 
+/* Executive showcase, second screen: every branch on the map (colour = availability) next to the branches that need attention */
+function wbMapBoard() {
+  const D = V.dev;
+  if (typeof mapSvg === "undefined") { if (!wbMapBoard.loading) { wbMapBoard.loading = true; ensurePage("devices").then(() => { wbMapBoard.loading = false; render(false); }); } return `<div class="wallboard wb-showmap"><section class="panel"><div class="empty sm">Loading map…</div></section></div>`; }
+  const map = D && D.map && D.map.length ? `<div class="wb-mapbox">${mapSvg(D)}</div>` : `<div class="empty sm">No locations with coordinates yet.</div>`;
+  return `<div class="wallboard wb-showmap"><div class="wb-mapgrid">
+    <section class="panel wb-mappanel"><header><h2>Branch health map</h2><span class="sub">${D && D.map ? fmt(D.map.length) + " locations" : ""}</span></header>${mapLegend()}${map}</section>
+    <section class="panel wb-sites"><header><h2>Locations that need attention</h2><span class="sub">lowest health first</span></header>${wbSites()}</section>
+  </div></div>`;
+}
+
 function vWallBoard() {
   const conf = wbConf(curProfile());
   const cards = conf.cards.slice(0, WB_CARDS_MAX).map(k => { const w = widgetFind(k); try { return w && widgetOk(w) ? w.html() : ""; } catch (e) { console.error(e); return ""; } }).filter(Boolean);
@@ -75,10 +86,11 @@ function vWallBoard() {
     findings: ["1.1fr", () => box("", "Active findings", "critical first", wbFindings())],
     duty: [".8fr", () => box("wb-duty", "On duty", shiftHours(now.shift), onDuty(now))]};
   const shown = conf.panels.filter(k => parts[k]);
-  return `<div class="wallboard">
+  const main = `<div class="wallboard">
     ${cards.length ? `<div class="wb-kpis" style="--n:${cards.length}">${cards.join("")}</div>` : ""}
     ${conf.tiles.length ? `<div class="wb-live">${wbLive(conf.tiles)}</div>` : ""}
     <div class="wb-bottom" style="grid-template-columns:${shown.map(k => "minmax(0," + parts[k][0] + ")").join(" ") || "1fr"}">${shown.map(k => parts[k][1]()).join("")}</div>
     ${conf.fresh ? wbFresh() : ""}
   </div>`;
+  return conf.mode === "showcase" ? main + wbMapBoard() : main;
 }

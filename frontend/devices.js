@@ -37,6 +37,7 @@ function initDevMaps() {
   const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim() || "#888";
   const colour = {g: css("--good"), w: css("--warn"), c: css("--crit"), n: css("--low")};
   document.querySelectorAll(".dmapbox:not([data-ready])").forEach(el => {
+    if (!el.getClientRects().length) return;                       // on a TV screen that is not showing: drawn when it appears, so the map fits its real size
     const pts = DMAPS[el.id] || []; el.dataset.ready = "1";
     const map = L.map(el, {scrollWheelZoom: false, worldCopyJump: true, minZoom: 3, maxZoom: 18}).setView([-2.5, 118], 5);
     const osm = L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {subdomains: "abc", maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'}).addTo(map);
@@ -86,7 +87,7 @@ function vDevices() {
   else if (D.stale) warns.push(`<li class="warn"><span><b>Data not updated</b> since ${esc(dtime(D.updated))}. Check Data Sources in Admin.</span></li>`);
   if (D.unmapped.length) warns.push(`<li class="warn"><span><b>${D.unmapped.length} location codes not mapped</b> (${esc(D.unmapped.slice(0, 6).map(u => u.code + " " + u.n).join(", "))}${D.unmapped.length > 6 ? ", …" : ""}). Set their locations in Admin → Data Sources → Mapping.</span></li>`);
   const oldest = D.down.find(x => x.ageH != null);
-  const kp = `<div class="kpis k6">${kpi("Devices", fmt(A.total), "")}${kpi("Online", fmt(A.up), A.avail != null ? pc(A.avail, 1) + " of the active ones" : "")}${kpi("Down", fmt(A.down), oldest ? "oldest " + durTxt(oldest.ageH) + " · " + fmt(D.chronic) + " over " + D.chronicDays + " days" : "none", {cls: A.down ? "warnv" : ""})}${kpi("Availability Now", A.avail != null ? pc(A.avail, 2) : "-", "")}${kpi("Interface Issue", fmt(A.deg || 0), "")}${kpi("Maintenance", fmt(A.maint), "disabled: " + fmt(A.off))}</div>`;
+  const kp = `<div class="kpis k6">${kpi("Devices", fmt(A.total), "")}${kpi("Online", fmt(A.up), A.avail != null ? pc(A.avail, 1) + " of the active ones" : "")}${kpi("Down", fmt(A.down), oldest ? fmt(A.down - D.chronic) + " recent · " + fmt(D.chronic) + " over " + D.chronicDays + " days · oldest " + durTxt(oldest.ageH) : "none", {cls: A.down ? "warnv" : ""})}${kpi("Availability Now", A.avail != null ? pc(A.avail, 2) : "-", "")}${kpi("Interface Issue", fmt(A.deg || 0), "")}${kpi("Maintenance", fmt(A.maint), "disabled: " + fmt(A.off))}</div>`;
   const kinds = D.byKind.map(r => `<div class="strow"><b>${esc(r.k)}</b>${stBar(r)}<span class="num">${fmt(r.up)} / ${fmt(r.total)} · <span class="${availTone(r.avail)}">${r.avail != null ? pc(r.avail, 1) : "-"}</span></span></div>`).join("");
   const locs = D.byLoc.map(r => [r.k, r.total, {h: r.down ? `<b class="crit-t">${r.down}</b>` : "0"}, r.deg || 0, r.maint, {h: `<span class="${availTone(r.avail)}">${r.avail != null ? pc(r.avail, 1) : "-"}</span>`}, {h: stBar(r)}]);
   const downByLoc = D.byLoc.filter(r => r.down).slice(0, 12).map(r => [r.k, r.down, 0, r.down + " / " + r.total]);

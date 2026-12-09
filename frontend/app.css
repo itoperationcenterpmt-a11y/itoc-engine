@@ -1063,3 +1063,39 @@ details.how{padding:12px 16px}details.how summary{cursor:pointer;font-weight:600
 .ec-box.ec-gauge{max-width:220px;margin:0 auto}
 .csum{display:flex;gap:14px;flex-wrap:wrap;font-size:calc(11.5px*var(--fs));color:var(--muted);padding:0 2px 2px}
 .csum b{color:var(--ink);font-family:var(--f-mono);margin-left:3px}
+
+/* ---- Critical strip: open major incidents and sites with every ISP link down (all pages and every TV screen) ---- */
+.critbanner{display:flex;align-items:center;gap:12px;margin:0 0 12px;padding:10px 14px;border-radius:12px;background:var(--crit);color:#fff;box-shadow:0 2px 10px rgba(0,0,0,.18)}
+.critbanner[hidden]{display:none}
+.cb-ico{flex:none;display:grid;place-items:center;width:30px;height:30px;border-radius:50%;background:rgba(255,255,255,.22);font-style:normal;font-weight:800;font-size:calc(17px*var(--fs))}
+.cb-list{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}
+.cb-item{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px;background:none;border:0;padding:2px 0;margin:0;color:inherit;font:inherit;text-align:left;cursor:pointer;min-height:24px}
+.cb-item b{font-size:max(var(--minfs),calc(12px*var(--fs)));letter-spacing:.08em;white-space:nowrap}
+.cb-item span{font-weight:600;font-size:calc(15px*var(--fs));min-width:0;overflow-wrap:anywhere}
+.cb-item em{font-style:normal;font-size:calc(12.5px*var(--fs));opacity:.9;white-space:nowrap}
+.cb-item:focus-visible{outline:2px solid #fff;outline-offset:2px;border-radius:6px}
+.cb-more{flex:none;font-weight:700;font-size:calc(13px*var(--fs));white-space:nowrap}
+body.wall .critbanner{margin:0 0 10px;padding:calc(1vh / var(--zoom, 1)) 18px}
+body.wall .cb-item span{font-size:calc(20px*var(--fs))}
+body.wall .cb-item b{font-size:calc(14px*var(--fs))}
+body.wall .cb-ico{width:38px;height:38px}
+@media (prefers-reduced-motion:no-preference){.critbanner:not([hidden]) .cb-ico{animation:cbpulse 2s ease-in-out infinite}@keyframes cbpulse{50%{box-shadow:0 0 0 6px rgba(255,255,255,.18)}}}
+@media (max-width:700px){.critbanner{align-items:flex-start;padding:10px 12px}.cb-item span{font-size:calc(14px*var(--fs))}}
+
+/* ---- National status in the wall bar, and controls that hide while nobody uses them ---- */
+.wallbar .wstat{flex:none;display:inline-flex;align-items:center;gap:7px;padding:5px 14px;border-radius:99px;font-weight:800;letter-spacing:.07em;font-size:max(var(--minfs),calc(12.5px*var(--fs)));white-space:nowrap;color:#fff;background:var(--good)}
+.wallbar .wstat::before{content:"";width:9px;height:9px;border-radius:50%;background:#fff;opacity:.9}
+.wallbar .wstat.warn{background:var(--warn);color:#10171e}.wallbar .wstat.warn::before{background:#10171e}
+.wallbar .wstat.crit{background:var(--crit)}
+.wallbar .wacts{transition:opacity .4s}
+body.wall.wall-idle .wallbar .wacts:not(:focus-within){opacity:0;pointer-events:none}
+body.wall.wall-idle{cursor:none}
+@media (prefers-reduced-motion:reduce){.wallbar .wacts{transition:none}}
+@media (max-width:1100px){.wallbar .wstat{padding:4px 10px}}
+
+/* ---- Executive showcase: second screen with the branch health map ---- */
+.wb-mapgrid{display:grid;grid-template-columns:minmax(0,1.8fr) minmax(0,1fr);gap:10px;flex:1 1 auto;min-height:0}
+.wb-mapgrid>.panel{display:flex;flex-direction:column;min-height:0;overflow:hidden}
+.wb-mapbox{position:relative;flex:1 1 auto;min-height:320px;margin-top:8px}
+body.wall .wb-mapbox .dmapbox,.wb-mapbox .dmapbox{position:absolute;inset:0;height:100%!important;min-height:0}
+@media (max-width:1100px){.wb-mapgrid{grid-template-columns:1fr}.wb-mapbox{min-height:340px}}

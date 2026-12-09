@@ -151,6 +151,8 @@ def calc(rows: list[list], cfg: Config, d_from: date, d_to: date, shift: int = 0
     R["doneRate"] = (n - R["open"]) / n if n else 0
     R["medMin"] = median(du) * 60 if du else 0
     R["avgH"] = avg(du) if du else 0
+    mt = [d["dur"] for d in D if d["dur"] is not None and d["pola"] != "zero"]       # mean time to resolve: closed tickets, without the ones logged after the fact (0 minutes)
+    R["mttrH"] = avg(mt) if mt else None
     R["p90"] = pctl(du, .9) if du else 0
     cin, cout = sum(1 for d in D if d["sla"] == "in"), sum(1 for d in D if d["sla"] == "out")
     R.update(slaIn=cin, slaOut=cout, slaPct=cin / (cin + cout) if cin + cout else None, noSla=sum(1 for d in D if d["sla"] == "none"),

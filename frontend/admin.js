@@ -129,7 +129,7 @@ function vTvView() {
     <h4 class="admsub">2. Overview on the TV, per dashboard view</h4>
     <div class="seg tvviews">${profiles.map(p => `<button type="button" data-tv="view" data-k="${esc(p.key)}" aria-pressed="${p.key === TV.view}">${esc(p.name)}</button>`).join("")}</div>
     <div class="form formbox">
-      <div class="fld wide"><label for="tvMode">Layout</label><select id="tvMode"${dis}><option value="board" ${b.mode !== "layout" ? "selected" : ""}>One-screen board (recommended for TV)</option><option value="layout" ${b.mode === "layout" ? "selected" : ""}>Follow this view's Overview layout (several screens)</option></select></div>
+      <div class="fld wide"><label for="tvMode">Layout</label><select id="tvMode"${dis}><option value="board" ${b.mode !== "layout" && b.mode !== "showcase" ? "selected" : ""}>One-screen board (recommended for TV)</option><option value="showcase" ${b.mode === "showcase" ? "selected" : ""}>Executive showcase (board + branch health map)</option><option value="layout" ${b.mode === "layout" ? "selected" : ""}>Follow this view's Overview layout (several screens)</option></select></div>
       ${boardForm}
       <div class="acts wide"><button type="button" class="btn ghost" data-tv="preview">Preview this view on TV</button>${TV.d.boards[TV.view] && can ? `<button type="button" class="btn ghost" data-tv="standard">Back to the standard setup</button>` : ""}<span class="sub">Preview uses the saved settings. Press Esc to leave it.</span></div>
     </div>`;

@@ -25,7 +25,29 @@ async function loadAlerts() {
     if (b) { b.textContent = ALERTS.unread > 99 ? "99+" : String(ALERTS.unread); b.hidden = !ALERTS.unread; }
     const pop = $("bellPop");
     if (pop && !pop.hidden) renderBellPop();
+    renderCritBanner();
   } catch (_) {}
+}
+/* Strip above every page (and every TV screen): major incidents that are open and sites whose ISP links are all down. Nothing is shown when there are none. */
+function critItems() {
+  return (ALERTS.items || []).filter(a => (String(a.id).startsWith("inc:") && (a.sev === "crit" || a.sev === "warn")) || (String(a.id).startsWith("ins:") && /^All ISP links down at /.test(a.title || "")));
+}
+function nationalStatus() {
+  const items = ALERTS.items || [], inc = items.some(a => String(a.id).startsWith("inc:") && a.sev === "crit");
+  if (inc) return ["crit", "MAJOR INCIDENT"];
+  if (critItems().length || items.some(a => a.sev === "crit")) return ["crit", "CRITICAL"];
+  if (items.length) return ["warn", "ATTENTION"];
+  return ["good", "ALL NORMAL"];
+}
+function renderCritBanner() {
+  const el = $("critBanner"), st = $("wallStatus");
+  if (st) { const [tone, txt] = nationalStatus(); st.className = "wstat " + tone; st.textContent = txt; }
+  if (!el) return;
+  const rows = critItems();
+  el.hidden = !rows.length;
+  if (!rows.length) { el.innerHTML = ""; return; }
+  const one = a => { const isInc = String(a.id).startsWith("inc:"), tab = isInc ? "incidents" : "noc"; return `<button type="button" class="cb-item ${a.sev}" data-bell-go="${tab}" data-bell-site="${esc(a.site || "")}"><b>${isInc ? "MAJOR INCIDENT" : "SITE OFFLINE"}</b><span>${esc((a.title || "").replace(/^\[SEV\d\]\s*/i, ""))}${a.site ? " · " + esc(a.site) : ""}</span>${a.at ? `<em>since ${dtime(a.at)}</em>` : ""}</button>`; };
+  el.innerHTML = `<i class="cb-ico" aria-hidden="true">!</i><div class="cb-list">${rows.slice(0, 2).map(one).join("")}</div>${rows.length > 2 ? `<span class="cb-more">+${rows.length - 2} more</span>` : ""}`;
 }
 function renderBellPop() {
   const pop = $("bellPop"); if (!pop) return;

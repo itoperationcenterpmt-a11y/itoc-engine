@@ -28,10 +28,10 @@ function vExecutive() {
     context: fmt(T.slaIn) + " within target, " + fmt(T.slaOut) + " over"});
   if (N) { const wait = prtgWaiting(N);
     cards.push({key: "Network availability", title: "Network availability", value: wait ? null : N.avail, target: N.P.target, dec: 1, fmt: v => pc(v, 2), tab: "noc",
-      trend: wait ? `<span class="sub">appears when PRTG data arrives</span>` : exDelta(N.avail, Np && !prtgWaiting(Np) ? Np.avail : null, {dec: 2}), context: wait ? "Source: PRTG" : "Source: PRTG · data coverage " + pc(N.cov, 0)}); }
-  if (D && D.all && D.all.total) cards.push({key: "Device availability", title: "Device availability", value: D.all.avail, target: devTarget(), tab: "devices", trend: `<span class="sub">current status, from Zabbix</span>`,
+      trend: wait ? `<span class="sub">appears when network monitoring data arrives</span>` : exDelta(N.avail, Np && !prtgWaiting(Np) ? Np.avail : null, {dec: 2}), context: wait ? "Source: network monitoring" : "Source: network monitoring · data coverage " + pc(N.cov, 0)}); }
+  if (D && D.all && D.all.total) cards.push({key: "Device availability", title: "Device availability", value: D.all.avail, target: devTarget(), tab: "devices", trend: `<span class="sub">current status, from infrastructure monitoring</span>`,
     context: fmt(D.all.up) + " online, " + fmt(D.all.down) + " down (" + fmt(D.chronic || 0) + " over " + fmt(D.chronicDays || 30) + " days)"});
-  if (R && !R.ch) cards.push({key: "Threats blocked", title: "Critical + high blocked", value: null, noTarget: "Firewall protection", tab: "cyber", trend: `<span class="sub">no critical or high firewall events in this period</span>`, context: "Source: NDR (Panorama)"});
+  if (R && !R.ch) cards.push({key: "Threats blocked", title: "Critical + high blocked", value: null, noTarget: "Firewall protection", tab: "cyber", trend: `<span class="sub">no critical or high firewall events in this period</span>`, context: "Source: network security"});
   if (R && R.ch) { const blocked = (R.ch - R.chAlert) / R.ch, pb = Rp && Rp.ch ? (Rp.ch - Rp.chAlert) / Rp.ch : null, crit = (R.sev || []).find(x => x.k === "critical");
     cards.push({key: "Threats blocked", title: "Critical + high blocked", value: blocked, noTarget: "Firewall protection", tab: "cyber", trend: exDelta(blocked, pb),
       context: (crit && crit.n ? "Critical " + pc(crit.blkPct, 0) + " blocked · " : "") + fmt(R.chAlert) + " events alert only" + (S.site ? " · all locations" : "")}); }
@@ -50,7 +50,7 @@ function vExecutive() {
     : `<div class="empty sm">Not enough weeks with rated tickets yet.</div>`);
 
   const fact = (k, v, s) => `<li><span>${k}</span><b class="num">${v}</b><small>${s || ""}</small></li>`;
-  const service = !T ? "" : panel("c4", "Service Desk", ctxTxt(), `<ul class="ex-facts">${fact("Tickets received", fmt(T.n), Tp ? "previous period " + fmt(Tp.n) : "")}${fact("Completion rate", pc(T.doneRate), fmt(T.open) + " still open")}${fact("Median resolution", fx(T.medMin, 0) + " min", "average " + fx(T.avgH, 1) + " h")}${fact("0-minute tickets", fmt(T.zero), "recording anomaly, never an SLA breach")}</ul>${goTo("servicedesk", "Anomaly", "Anomaly list")}`);
+  const service = !T ? "" : panel("c4", "Service Desk", ctxTxt(), `<ul class="ex-facts">${fact("Tickets received", fmt(T.n), Tp ? "previous period " + fmt(Tp.n) : "")}${fact("Completion rate", pc(T.doneRate), fmt(T.open) + " still open")}${fact("Median resolution", fx(T.medMin, 0) + " min", "average " + fx(T.avgH, 1) + " h")}${fact("Mean time to resolve", T.mttrH == null ? "–" : fx(T.mttrH, 1) + " h", "closed tickets, 0-minute records excluded")}</ul>${goTo("servicedesk", "Anomaly", "Anomaly list")}`);
 
   const now = [];
   if (Z && Z.all && Z.all.total) now.push(stile("noc", "ISP links", Z.all.down ? "warn" : "good", fmt(Z.all.online) + " / " + fmt(Z.all.total) + " reachable", Z.all.down ? pl(Z.all.down, "link") + " down" : "all reachable"));

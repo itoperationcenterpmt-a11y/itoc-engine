@@ -44,6 +44,7 @@
     <div class="wallbar" id="wallBar" role="region" aria-label="TV Wall Slideshow">
       <span class="wbrand"><img class="wb-ico" src="assets/tera-icon-rev.png" alt=""><span class="wb-id"><img class="wm wm-r wb-wm" src="assets/tera-wordmark-rev.svg" alt="TERA"><small>Monitoring Wall</small></span></span>
       <span class="wpage" id="wallTitle">Overview</span>
+      <span class="wstat good" id="wallStatus" role="status" aria-live="polite">ALL NORMAL</span>
       <span id="dutyW" class="dutychip"></span>
       <span class="wacts">
         <span class="wctrl" role="group" aria-label="Slideshow controls"><button id="wallPrev" type="button" title="Previous screen (←)" aria-label="Previous screen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button><button id="wallPlay" type="button" title="Pause (Space)" aria-label="Pause"></button><button id="wallNext" type="button" title="Next screen (→)" aria-label="Next screen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button><span class="wdots" id="wallDots"></span><span class="wsl" id="wallSl" hidden></span></span>
@@ -55,6 +56,7 @@
       </span>
       <span class="wprog"><i id="wallProg"></i></span>
     </div>
+    <div class="critbanner" id="critBanner" role="alert" hidden></div>
     <div class="pagehead">
       <div class="ph-left"><span class="ph-crumb" id="pcrumb">TERA › OVERVIEW</span><h2 id="ptitle"></h2><span class="sub" id="psub"></span><span class="pstamp" id="pstamp" hidden></span></div>
       <div class="ph-right">
