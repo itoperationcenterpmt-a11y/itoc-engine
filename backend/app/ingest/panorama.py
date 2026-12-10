@@ -13,6 +13,19 @@ g1 = lambda x: round(x * 100) / 100
 p1 = lambda x: round(x * 1000) / 10
 
 
+def overlap_issues(rows: list[tuple]) -> list[dict]:
+    """rows: (day, threats, uploaded_by) of the days an upload shares with earlier batches. Replacing automatic Panorama data is what an upload is for, so it is a note;
+    only days that an earlier UPLOAD already filled with threat data are a warning (the same file twice). Either way the latest batch is used and nothing is counted twice."""
+    again = sorted({d for d, th, by in rows if by != "Panorama API" and th})
+    auto = sorted({d for d, th, by in rows if by == "Panorama API"} - set(again))
+    out = []
+    if again:
+        out.append({"k": "warn", "t": f"Dates {', '.join(again)} are also in an earlier upload. The latest batch is used so nothing is counted twice."})
+    if auto:
+        out.append({"k": "info", "t": f"This file replaces the automatic Panorama data of {len(auto)} day{'s' if len(auto) != 1 else ''} ({auto[0]}{' to ' + auto[-1] if len(auto) > 1 else ''}). The file is used."})
+    return out
+
+
 def parse(data: bytes, cfg: Config) -> dict:
     xc = cfg.sources["panorama"]["config"]["excel"]
     wb = Workbook(data)
@@ -239,11 +252,10 @@ def import_file(db: Session, cfg: Config, data: bytes, file_name: str, username:
     f, t = P["from"], P["to"]
     f = date.fromisoformat(f) if f else d_from or date.today()
     t = date.fromisoformat(t) if t else d_to or f
-    overlap = [iso(x.day) for x in db.scalars(select(SocDay).join(SocBatch).where(SocBatch.status != "failed", SocDay.day.in_([date.fromisoformat(k) for k in P["days"]])))]
-    if overlap:
-        issues.append({"k": "warn", "t": f"Dates {', '.join(sorted(set(overlap)))} are also in an earlier batch. The latest batch is used so nothing is counted twice."})
+    older = db.execute(select(SocDay.day, SocDay.threats, SocBatch.uploaded_by).join(SocBatch).where(SocBatch.status != "failed", SocDay.day.in_([date.fromisoformat(k) for k in P["days"]]))).all()
+    issues += overlap_issues([(iso(d), th, by) for d, th, by in older])
     issues += _compare_api(db, P)
-    status = "failed" if any(i["k"] == "crit" for i in issues) else "warn" if issues else "valid"
+    status = "failed" if any(i["k"] == "crit" for i in issues) else "warn" if any(i["k"] == "warn" for i in issues) else "valid"
     b = SocBatch(file_name=file_name, uploaded_by=username, uploaded_at=cfg.now(), date_from=f, date_to=t, rows_read=P["read"], rows_skipped=P["skipped"],
                  status=status, issues=issues, tables=P["tables"], kpi=P["K"])
     for k, v in P["days"].items():

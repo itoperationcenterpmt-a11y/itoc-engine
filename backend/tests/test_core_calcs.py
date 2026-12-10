@@ -313,3 +313,15 @@ def test_empty_later_report_never_overwrites_real_data():
     from app.calc.soc import combine
     days, _, dup, repl = combine([_soc_row("2026-11-12", {"critical|x": 5}, 1), _soc_row("2026-11-12", {}, 2)])
     assert days["2026-11-12"]["th"] == {"critical|x": 5} and not dup and not repl
+
+
+def test_upload_over_automatic_days_is_a_note_not_a_warning():
+    from app.ingest.panorama import overlap_issues
+    out = overlap_issues([("2026-11-12", {}, "Panorama API"), ("2026-11-13", {"x": 1}, "Panorama API")])
+    assert [i["k"] for i in out] == ["info"] and "2 days" in out[0]["t"]
+
+
+def test_upload_over_an_earlier_upload_with_data_is_a_warning():
+    from app.ingest.panorama import overlap_issues
+    out = overlap_issues([("2026-11-12", {"x": 1}, "Sandy"), ("2026-11-13", {}, "Panorama API")])
+    assert [i["k"] for i in out] == ["warn", "info"] and "2026-11-12" in out[0]["t"]
