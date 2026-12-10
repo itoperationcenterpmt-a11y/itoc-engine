@@ -1131,3 +1131,6 @@ body.wall .wb-relgrid .ex-facts li b{font-size:calc(20px*var(--fs))}
 .wb-relgrid .ex-col{flex:1 1 auto;height:auto;min-height:0}
 .wb-relgrid>.panel>.hb{flex:1 1 auto;align-content:space-evenly}
 .wb-relgrid>.panel>.empty{margin:auto}
+
+.wb-sites .wb-tbl th{white-space:normal;line-height:1.15}
+.wb-sites .wb-tbl{table-layout:auto}
