@@ -6,6 +6,10 @@ import xml.etree.ElementTree as ET
 import httpx
 
 
+class ReportFailed(RuntimeError):
+    """Panorama finished the report job but not with OK: the reason is Panorama's own text. Before this, such a job came back as "no rows" and was stored as a quiet day."""
+
+
 def api_url(base: str) -> str:
     b = (base or "").strip().rstrip("/")
     if not re.match(r"^https?://", b, re.I):
@@ -134,6 +138,10 @@ def run_dynamic(cl: httpx.Client, base: str, key: str, typ: str, aggs: list[str]
         if time.time() - t0 > wait_s:
             raise RuntimeError("Dynamic report %s not finished within %d seconds" % (typ, wait_s))
         time.sleep(2)
+    res = (y.findtext(".//job/result") or "OK").strip().upper()
+    if res not in ("OK", ""):
+        why = " ".join((ln.text or "").strip() for ln in y.findall(".//job/details/line")) or (y.findtext(".//msg") or "").strip() or "no reason given"
+        raise ReportFailed(f"{typ} report {res}: {why[:240]}")
     rep = y.find(".//report")
     return [{c.tag: (c.text or "").strip() for c in e} for e in (rep if rep is not None else []) if e.tag == "entry"]
 

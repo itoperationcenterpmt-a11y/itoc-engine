@@ -135,7 +135,11 @@ def sync_api(db: Session, cfg: Config, src: DataSource) -> tuple[int, str]:
                 reports = {}
                 rng = (d.strftime("%Y/%m/%d 00:00:00"), d.strftime("%Y/%m/%d 23:59:59"))
                 for k, typ, aggs, vals, q, topn, fmt in DAILY:
-                    recs = PA.run_dynamic(cl, c["base_url"], key, typ, aggs, vals, "", "", topn, rng=rng)
+                    try:
+                        recs = PA.run_dynamic(cl, c["base_url"], key, typ, aggs, vals, "", "", topn, rng=rng)
+                    except PA.ReportFailed as e:                       # the rest of the day is still stored; the reason shows in the sync message and Source Status
+                        notes.append(f"{k} {d.isoformat()}: {e}")
+                        recs = []
                     reports[k] = _numeric(k, [fmt(r, d.strftime("%Y-%m-%d 00:00:00")) for r in recs])
                 b = _model(db, cfg, d, reports, f"Panorama API · {d.isoformat()}", True)
                 if b is not None:
@@ -149,7 +153,11 @@ def sync_api(db: Session, cfg: Config, src: DataSource) -> tuple[int, str]:
             try:                                                      # hari ini sampai saat ini (sementara): diganti tiap sinkron, lalu digantikan data harian lengkap esok hari
                 reports, rng = {}, (today.strftime("%Y/%m/%d 00:00:00"), now.strftime("%Y/%m/%d %H:%M:%S"))
                 for k, typ, aggs, vals, q, topn, fmt in DAILY:
-                    recs = PA.run_dynamic(cl, c["base_url"], key, typ, aggs, vals, "", "", topn, rng=rng)
+                    try:
+                        recs = PA.run_dynamic(cl, c["base_url"], key, typ, aggs, vals, "", "", topn, rng=rng)
+                    except PA.ReportFailed as e:
+                        notes.append(f"{k} today: {e}")
+                        recs = []
                     reports[k] = _numeric(k, [fmt(r, today.strftime("%Y-%m-%d 00:00:00")) for r in recs])
                 if any(reports.values()):
                     for old in db.scalars(select(SocBatch).where(SocBatch.file_name == PARTIAL)):

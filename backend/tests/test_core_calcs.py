@@ -261,3 +261,32 @@ def test_module_access_follows_the_role_list():
     from app.security import can_see
     assert can_see(_user("own", "x", ("servicedesk", "noc")), "noc") and not can_see(_user("own", "x", ("servicedesk",)), "soc")
     assert can_see(_user("all", None, ("*",)), "anything")
+
+
+# ---------------- Panorama: a failed report job is a failure, not a quiet day ----------------
+def _pano_client(second_xml):
+    import httpx
+
+    class _Cl:
+        def __init__(self):
+            self.n = 0
+
+        def post(self, url, **kw):
+            self.n += 1
+            xml = '<response status="success"><result><job>7</job></result></response>' if self.n == 1 else second_xml
+            return httpx.Response(200, text=xml, request=httpx.Request("POST", "https://x/api/"))
+    return _Cl()
+
+
+def test_panorama_report_job_that_failed_raises_with_the_reason():
+    from app.ingest import panorama_api as PA
+    cl = _pano_client('<response status="success"><result><job><status>FIN</status><result>FAIL</result><details><line>Log query error: field thr_category is not valid</line></details></job></result></response>')
+    with pytest.raises(PA.ReportFailed) as e:
+        PA.run_dynamic(cl, "10.0.0.1", "k", "threat", ["severity"], ["repeatcnt"], "", "", 10, rng=("2026/11/13 00:00:00", "2026/11/13 23:59:59"))
+    assert "thr_category" in str(e.value) and "threat report FAIL" in str(e.value)
+
+
+def test_panorama_report_job_that_finished_ok_with_no_rows_is_an_empty_list():
+    from app.ingest import panorama_api as PA
+    cl = _pano_client('<response status="success"><result><job><status>FIN</status><result>OK</result></job><report></report></result></response>')
+    assert PA.run_dynamic(cl, "10.0.0.1", "k", "threat", ["severity"], ["repeatcnt"], "", "", 10, rng=("a", "b")) == []
