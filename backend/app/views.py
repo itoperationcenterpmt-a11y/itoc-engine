@@ -102,7 +102,7 @@ def _soc(db, cfg, a, b):
     def run():
         m = SOC.merged(db, a, b)
         return {"R": SOC.calc(m[0], cfg, a, b), "chk": SOC.check(db, cfg, a, b, m), "dup": {k: v for k, v in m[2].items() if a.isoformat() <= k <= b.isoformat()},
-                "batches": m[3]}
+                "repl": {k: v for k, v in m[4].items() if a.isoformat() <= k <= b.isoformat()}, "batches": m[3]}
     return cached(("soc", a, b), run)
 
 
@@ -292,7 +292,7 @@ def bundle(db: Session, cfg: Config, tab: str, f: Filt, user: M.User) -> dict:
     if tab in ("soc", "kelengkapan"):
         S = _soc(db, cfg, a, b)
         V["batches"] = [SOC.batch_json(x, slim=True) for x in S["batches"]]
-        V["soc_dup"] = S["dup"]
+        V["soc_dup"], V["soc_repl"] = S["dup"], S["repl"]
         bt = SOC.batch_for(S["batches"], a, b)
         V["soc_batch"] = SOC.batch_json(bt) if bt else None
     if tab == "jadwal" and can_see(user, "serahterima"):                # Handover is shown below the ITOC group: the last 14 days and everything still open

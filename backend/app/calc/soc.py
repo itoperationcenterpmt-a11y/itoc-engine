@@ -9,8 +9,28 @@ from ..timeutil import ms
 from .common import iso
 
 
+def combine(rows) -> tuple[dict, dict, dict, dict]:
+    """rows: SocDay rows oldest batch first. Returns days, day_batch, dup, repl (see merged)."""
+    days, day_batch, dup, repl = {}, {}, {}, {}
+    for r in rows:
+        k = iso(r.day)
+        if k in days:
+            old, new = bool(days[k]["th"]), bool(r.threats)
+            if old and not new:                      # hari kosong dari laporan Top yang rentangnya melebar tidak boleh menimpa data nyata
+                continue
+            if old and new:
+                dup[k] = dup.get(k, 1) + 1
+            elif new:
+                repl[k] = repl.get(k, 0) + 1
+        days[k] = {"th": r.threats, "url": r.urls, "b": r.bytes, "s": r.sessions}
+        day_batch[k] = r.batch_id
+    return days, day_batch, dup, repl
+
+
 def merged(db: Session, d_from: date | None = None, d_to: date | None = None):
-    """Kembalikan (days, day_batch, dup, batches). Hari dari batch berstatus failed tidak dipakai."""
+    """Kembalikan (days, day_batch, dup, batches, repl). Hari dari batch berstatus failed tidak dipakai.
+    One day is never counted twice: the latest batch with threat data is the one used. dup = days with real threat data in two or more batches (the same file uploaded twice);
+    repl = days whose earlier batch had no threat data (the automatic report came back empty) and that an upload now fills."""
     batches = list(db.scalars(select(SocBatch).order_by(SocBatch.uploaded_at)))
     q = select(SocDay).join(SocBatch).where(SocBatch.status != "failed")
     if d_from:
@@ -19,16 +39,8 @@ def merged(db: Session, d_from: date | None = None, d_to: date | None = None):
         q = q.where(SocDay.day <= d_to)
     order = {b.id: i for i, b in enumerate(batches)}
     rows = sorted(db.scalars(q), key=lambda r: order.get(r.batch_id, 0))
-    days, day_batch, dup = {}, {}, {}
-    for r in rows:
-        k = iso(r.day)
-        if k in days:
-            if days[k]["th"] and not r.threats:      # hari kosong dari laporan Top yang rentangnya melebar tidak boleh menimpa data nyata
-                continue
-            dup[k] = dup.get(k, 1) + 1
-        days[k] = {"th": r.threats, "url": r.urls, "b": r.bytes, "s": r.sessions}
-        day_batch[k] = r.batch_id
-    return days, day_batch, dup, batches
+    days, day_batch, dup, repl = combine(rows)
+    return days, day_batch, dup, batches, repl
 
 
 def batch_json(b: SocBatch, slim: bool = False) -> dict:
@@ -40,7 +52,7 @@ def batch_json(b: SocBatch, slim: bool = False) -> dict:
 
 
 def check(db: Session, cfg: Config, d_from: date, d_to: date, merged_=None):
-    days, day_batch, dup, batches = merged_ or merged(db, d_from, d_to)
+    days, day_batch, dup, batches, _repl = merged_ or merged(db, d_from, d_to)
     today = cfg.now().date()
     out = []
     x = d_from

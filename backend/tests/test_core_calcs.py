@@ -290,3 +290,26 @@ def test_panorama_report_job_that_finished_ok_with_no_rows_is_an_empty_list():
     from app.ingest import panorama_api as PA
     cl = _pano_client('<response status="success"><result><job><status>FIN</status><result>OK</result></job><report></report></result></response>')
     assert PA.run_dynamic(cl, "10.0.0.1", "k", "threat", ["severity"], ["repeatcnt"], "", "", 10, rng=("a", "b")) == []
+
+
+# ---------------- SOC days: an upload that fills an empty automatic day is not a duplicate ----------------
+def _soc_row(day, threats, batch):
+    return SimpleNamespace(day=date.fromisoformat(day), threats=threats, urls={}, bytes=1, sessions=1, batch_id=batch)
+
+
+def test_upload_filling_an_empty_automatic_day_is_a_replacement_not_a_duplicate():
+    from app.calc.soc import combine
+    days, day_batch, dup, repl = combine([_soc_row("2026-11-12", {}, 1), _soc_row("2026-11-12", {"critical|x": 5}, 2)])
+    assert days["2026-11-12"]["th"] and day_batch["2026-11-12"] == 2 and not dup and repl == {"2026-11-12": 1}
+
+
+def test_same_day_with_data_in_two_files_is_a_duplicate_and_counted_once():
+    from app.calc.soc import combine
+    days, _, dup, repl = combine([_soc_row("2026-11-12", {"critical|x": 5}, 1), _soc_row("2026-11-12", {"critical|x": 7}, 2)])
+    assert dup == {"2026-11-12": 2} and not repl and days["2026-11-12"]["th"] == {"critical|x": 7}
+
+
+def test_empty_later_report_never_overwrites_real_data():
+    from app.calc.soc import combine
+    days, _, dup, repl = combine([_soc_row("2026-11-12", {"critical|x": 5}, 1), _soc_row("2026-11-12", {}, 2)])
+    assert days["2026-11-12"]["th"] == {"critical|x": 5} and not dup and not repl
