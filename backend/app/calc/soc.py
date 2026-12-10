@@ -9,14 +9,19 @@ from ..timeutil import ms
 from .common import iso
 
 
-def combine(rows) -> tuple[dict, dict, dict, dict]:
-    """rows: SocDay rows oldest batch first. Returns days, day_batch, dup, repl (see merged)."""
+def combine(rows, who: dict | None = None) -> tuple[dict, dict, dict, dict]:
+    """rows: SocDay rows oldest batch first. Returns days, day_batch, dup, repl (see merged).
+    who = batch id -> uploader. A later UPLOAD never replaces an earlier upload's day with a day that holds under 15 % of its threat events: that is the next file's first hours
+    spilling over, not the day (a Panorama export that runs past midnight)."""
     days, day_batch, dup, repl = {}, {}, {}, {}
     for r in rows:
         k = iso(r.day)
         if k in days:
             old, new = bool(days[k]["th"]), bool(r.threats)
             if old and not new:                      # hari kosong dari laporan Top yang rentangnya melebar tidak boleh menimpa data nyata
+                continue
+            if old and new and who and who.get(day_batch[k], "Panorama API") != "Panorama API" and who.get(r.batch_id, "Panorama API") != "Panorama API" \
+                    and sum(r.threats.values()) < 0.15 * sum(days[k]["th"].values()):
                 continue
             if old and new:
                 dup[k] = dup.get(k, 1) + 1
@@ -39,7 +44,7 @@ def merged(db: Session, d_from: date | None = None, d_to: date | None = None):
         q = q.where(SocDay.day <= d_to)
     order = {b.id: i for i, b in enumerate(batches)}
     rows = sorted(db.scalars(q), key=lambda r: order.get(r.batch_id, 0))
-    days, day_batch, dup, repl = combine(rows)
+    days, day_batch, dup, repl = combine(rows, {b.id: b.uploaded_by for b in batches})
     return days, day_batch, dup, batches, repl
 
 

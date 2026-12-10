@@ -239,12 +239,22 @@ def require_admin(user: User = Depends(current_user)) -> User:
     return user
 
 
+def may_upload(user, source: str, only: dict | None = None) -> bool:
+    """Who may upload one kind of file (soc | tickets | prtg): a role that is an admin role or lists it under uploads, and, when parameter ingest.uploaders names accounts for it,
+    only those accounts (a role with "*" is never locked out)."""
+    up = user.role.uploads or []
+    if not (user.role.is_admin or "*" in up or source in up):
+        return False
+    names = [str(x).strip().lower() for x in ((only or {}).get(source) or []) if str(x).strip()]
+    return not names or "*" in up or (user.username or "").lower() in names
+
+
 def require_upload(source: str):
-    """Hak unggah RAW per sumber (soc | tickets | prtg) menurut kolom role.uploads; admin boleh semua."""
-    def dep(user: User = Depends(current_user)) -> User:
-        up = user.role.uploads or []
-        if not (user.role.is_admin or "*" in up or source in up):
-            raise HTTPException(403, f"Role {user.role.label} may not upload this data")
+    """Upload right per source (soc | tickets | prtg): the uploads column of the role (an admin role may upload all), narrowed to named accounts by ingest.uploaders."""
+    def dep(user: User = Depends(current_user), db: Session = Depends(get_db)) -> User:
+        from .store import load_config
+        if not may_upload(user, source, load_config(db).p("ingest.uploaders")):
+            raise HTTPException(403, f"{user.full_name} may not upload this data. Ask an administrator for the upload right.")
         return user
     return dep
 

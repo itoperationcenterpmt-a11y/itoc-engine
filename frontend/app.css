@@ -1134,3 +1134,7 @@ body.wall .wb-relgrid .ex-facts li b{font-size:calc(20px*var(--fs))}
 
 .wb-sites .wb-tbl th{white-space:normal;line-height:1.15}
 .wb-sites .wb-tbl{table-layout:auto}
+
+.socchk{margin-top:10px;display:grid;gap:10px;text-align:left}.socchk p{margin:0}
+.socchk .att{margin:0}
+#upwho{display:block;margin-top:6px;font-size:calc(12px*var(--fs));line-height:1.4}

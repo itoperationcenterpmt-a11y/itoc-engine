@@ -672,6 +672,14 @@ document.addEventListener("click", async e => {
   if (b.tagName === "A") { if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.button) return; e.preventDefault(); }       // menu entries are real links: right-click and Ctrl-click open a new tab
   const d = b.dataset;
   try {
+    if (d.socCancel !== undefined) { window.SOCUP = null; const m = $("upmsg"); if (m) m.innerHTML = ""; return; }
+    if (d.socConfirm !== undefined) {
+      if (!window.SOCUP) return;
+      const fd = new FormData(); SOCUP.files.forEach(f => fd.append("files", f)); b.disabled = true; b.textContent = "Saving…";
+      try { const x = await send("/api/ingest/soc", fd); window.SOCUP = null; refresh({msg: ""}); setTimeout(() => { const m = $("upmsg"); if (m) m.innerHTML = `<div class="msg ok">Saved: ${esc(x.file)} · ${fmt(x.rows)} rows read.${(x.issues || []).filter(i => i.k !== "info").map(i => `<div class="sub">${esc(i.t)}</div>`).join("")}</div>`; }, 400); }
+      catch (err) { const m = $("upmsg"); if (m) m.innerHTML = `<div class="msg err">${esc(err.message)}</div>`; }
+      return;
+    }
     if (b.id === "profBtn") { const open = $("profPop").hidden; closePops(); $("profPop").hidden = !open; b.setAttribute("aria-expanded", String(open)); return; }
     else if (b.id === "userBtn") { const open = $("userPop").hidden; closePops(); $("userPop").hidden = !open; b.setAttribute("aria-expanded", String(open)); return; }
     else if (d.pickProf) { closePops(); await send("/api/me/profile", {profile: d.pickProf}, "PUT"); CFG.me.profile = d.pickProf; $("profSel").value = d.pickProf; render(false); return; }
@@ -773,9 +781,11 @@ document.addEventListener("change", async e => {
   else if (t.id === "sensor") set({sensor: t.value});
   else if (t.id === "mkey") set({mkey: t.value, mdata: null, medit: null});
   else if (t.id === "upf" && t.files.length) {
-    const fd = new FormData(); [...t.files].forEach(f => fd.append("files", f));
-    $("upmsg").innerHTML = `<div class="msg">Memeriksa ${t.files.length} file…</div>`;
-    try { const b = await send("/api/ingest/soc", fd); refresh({msg: ""}); setTimeout(() => { const m = $("upmsg"); if (m) m.innerHTML = `<div class="msg ${b.status === "failed" ? "err" : "ok"}">${esc(b.file)}: ${b.status === "failed" ? "validation failed, not used in KPIs" : "saved"} · ${fmt(b.rows)} rows read${b.skipped ? ", " + fmt(b.skipped) + " skipped" : ""}.${(b.issues || []).map(i => `<div class="sub">${esc(i.t)}</div>`).join("")}</div>`; }, 400); }
+    window.SOCUP = {files: [...t.files]};
+    const fd = new FormData(); SOCUP.files.forEach(f => fd.append("files", f));
+    $("upmsg").innerHTML = `<div class="msg">Checking ${t.files.length} file${t.files.length > 1 ? "s" : ""} first. Nothing is saved yet…</div>`;
+    t.value = "";
+    try { $("upmsg").innerHTML = socPreview(await send("/api/ingest/soc/check", fd)); }
     catch (err) { $("upmsg").innerHTML = `<div class="msg err">${esc(err.message)}</div>`; }
   }
   else if (t.id === "upn" && t.files.length) {

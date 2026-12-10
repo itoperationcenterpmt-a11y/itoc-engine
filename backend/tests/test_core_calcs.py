@@ -325,3 +325,56 @@ def test_upload_over_an_earlier_upload_with_data_is_a_warning():
     from app.ingest.panorama import overlap_issues
     out = overlap_issues([("2026-11-12", {"x": 1}, "Sandy"), ("2026-11-13", {}, "Panorama API")])
     assert [i["k"] for i in out] == ["warn", "info"] and "2026-11-12" in out[0]["t"]
+
+
+def test_a_later_upload_with_a_cut_off_day_does_not_replace_a_complete_upload_day():
+    from app.calc.soc import combine
+    full, cut = _soc_row("2026-11-06", {"critical|x": 109423}, 1), _soc_row("2026-11-06", {"critical|x": 4003}, 2)
+    days, day_batch, dup, _ = combine([full, cut], {1: "Sandy", 2: "Sandy"})
+    assert sum(days["2026-11-06"]["th"].values()) == 109423 and day_batch["2026-11-06"] == 1 and not dup
+
+
+def test_a_smaller_upload_day_still_replaces_automatic_data_that_was_too_big():
+    from app.calc.soc import combine
+    api, up = _soc_row("2026-11-06", {"critical|x": 193321}, 1), _soc_row("2026-11-06", {"critical|x": 109423}, 2)
+    days, day_batch, dup, _ = combine([api, up], {1: "Panorama API", 2: "Sandy"})
+    assert sum(days["2026-11-06"]["th"].values()) == 109423 and day_batch["2026-11-06"] == 2
+
+
+def test_cut_off_day_in_an_upload_is_detected_and_left_out(monkeypatch):
+    from app.ingest import panorama as PN
+    P = {"days": {f"2026-11-{d:02d}": {"th": {"a": 100000}, "url": {}, "b": 3e12, "s": 1} for d in (1, 2, 3, 4)} | {"2026-11-06": {"th": {"a": 4003}, "url": {}, "b": 87e9, "s": 1}},
+         "top_present": [], "skipped": 0, "read": 5, "from": "2026-11-01", "to": "2026-11-06", "tables": [], "K": None, "notes": [], "found": []}
+    monkeypatch.setattr(PN, "parse_csv", lambda files, cfg: P)
+
+    class _R(list):
+        def all(self):
+            return list(self)
+
+    class _Db:
+        def execute(self, *_):
+            return _R()
+    cfg = SimpleNamespace(sources={"panorama": {"config": {"excel": {"top_reports": []}}}})
+    A = PN.analyse(_Db(), cfg, [("a.csv", b"")])
+    assert A["dropped"] == ["2026-11-06"] and not A["crit"] and any("cut off" in i["t"] for i in A["issues"])
+    assert [r["status"] for r in A["rows"]][-1] == "cut" and A["to"].isoformat() == "2026-11-04"
+
+
+# ---------------- who may upload ----------------
+def _up_user(username, uploads=(), is_admin=False):
+    return SimpleNamespace(username=username, role=SimpleNamespace(uploads=list(uploads), is_admin=is_admin))
+
+
+def test_upload_needs_an_admin_role_or_the_upload_right():
+    from app.security import may_upload
+    assert may_upload(_up_user("a", ["soc"]), "soc") and not may_upload(_up_user("a", ["tickets"]), "soc") and not may_upload(_up_user("a"), "soc")
+    assert may_upload(_up_user("a", is_admin=True), "prtg") and may_upload(_up_user("a", ["*"]), "tickets")
+
+
+def test_named_accounts_narrow_the_upload_right():
+    from app.security import may_upload
+    only = {"soc": ["Sandy", "fitra"]}
+    assert may_upload(_up_user("sandy", ["soc"]), "soc", only) and may_upload(_up_user("FITRA", is_admin=True), "soc", only)
+    assert not may_upload(_up_user("itoc-team1", is_admin=True), "soc", only)             # an admin role is not enough once accounts are named
+    assert may_upload(_up_user("itoc-team1", is_admin=True), "tickets", only)             # other sources are not narrowed
+    assert may_upload(_up_user("root", ["*"]), "soc", only)                               # the all-rights role is never locked out

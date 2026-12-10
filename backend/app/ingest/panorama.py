@@ -1,6 +1,6 @@
 """Impor data SOC Panorama dengan validasi sebelum dipakai di KPI. RAW = CSV custom report (utama); workbook 'Impor SOC' tetap terbaca (lama).
 Alamat sel, nama laporan, rentang internal, zone internet, dan daftar aplikasi diawasi dari Config."""
-from datetime import date
+from datetime import date, timedelta
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from ..models import SocBatch, SocDay
@@ -230,16 +230,32 @@ def _compare_api(db: Session, P: dict, tol: float = 0.03) -> list[dict]:
         if diff:
             bad += 1
             if len(out) < 6:
-                out.append({"k": "warn", "t": f"{sd.day.isoformat()}: " + "; ".join(f"{lbl} API {a:,.0f} vs CSV {b:,.0f}".replace(",", ".") for lbl, a, b in diff)})
+                out.append({"k": "info", "t": f"{sd.day.isoformat()}: " + "; ".join(f"{lbl} API {a:,.0f} vs CSV {b:,.0f}".replace(",", ".") for lbl, a, b in diff)})
     if bad:
-        out.insert(0, {"k": "warn", "t": f"Validation against Panorama API data: {bad} of {len(rows)} overlapping days differ by more than {tol * 100:.0f}%. The manual CSV is used."})
+        out.insert(0, {"k": "info", "t": f"Compared with the automatic Panorama data: {bad} of {len(rows)} overlapping days differ by more than {tol * 100:.0f}%. The manual CSV is used."})
     return out
 
 
-def import_file(db: Session, cfg: Config, data: bytes, file_name: str, username: str, d_from: date | None = None, d_to: date | None = None,
-                files: list[tuple[str, bytes]] | None = None) -> SocBatch:
-    """Validasi lalu simpan. Batch gagal tetap tersimpan (untuk riwayat), tetapi tidak dipakai di KPI.
-    `files` = CSV RAW Panorama (beberapa laporan sekaligus); tanpa itu, `data` dibaca sebagai workbook 3_Dashboard_SOC.xlsx."""
+PARTIAL_BELOW = 0.15                  # a day with less than 15 % of the usual threat events or traffic is a day cut off at midnight, not a quiet day
+
+
+def _typical(db: Session, P: dict) -> tuple[float | None, float | None]:
+    """The usual threat events and traffic (bytes) of a day: the median of the days that earlier UPLOADS filled around these dates; without them, of the other days in this file."""
+    keys = sorted(P["days"])
+    lo, hi = date.fromisoformat(keys[0]) - timedelta(days=30), date.fromisoformat(keys[-1]) + timedelta(days=30)
+    rows = db.execute(select(SocDay.threats, SocDay.bytes).join(SocBatch).where(SocBatch.status != "failed", SocBatch.uploaded_by != "Panorama API", SocDay.day >= lo, SocDay.day <= hi)).all()
+    th = [sum((t or {}).values()) for t, _ in rows if t]
+    by = [x for t, x in rows if t and x]
+    if len(th) < 3:                                              # nothing to compare with yet: the other days of this file
+        th = [sum(v["th"].values()) for v in P["days"].values() if v["th"]]
+        by = [v["b"] for v in P["days"].values() if v["b"]]
+    med = lambda xs: sorted(xs)[len(xs) // 2] if len(xs) >= 3 else None
+    return med(th), med(by)
+
+
+def analyse(db: Session, cfg: Config, files: list[tuple[str, bytes]] | None = None, data: bytes = b"", d_from: date | None = None, d_to: date | None = None) -> dict:
+    """Everything an upload is checked for, without saving: what the file holds per day, what it would replace, and what is wrong with it.
+    A critical issue means the upload is refused; days that look cut off are left out and the data already stored for them stays."""
     P = parse_csv(files, cfg) if files is not None else parse(data, cfg)
     issues = [{"k": "warn", "t": "Files skipped: " + n} for n in P.get("notes", [])]
     if P["skipped"]:
@@ -248,17 +264,57 @@ def import_file(db: Session, cfg: Config, data: bytes, file_name: str, username:
         issues.append({"k": "crit", "t": "No daily summary rows with a readable date."})
     missing = [k for k in cfg.sources["panorama"]["config"]["excel"]["top_reports"] if k not in P["top_present"]]
     if missing:
-        issues.append({"k": "warn", "t": "Top report not uploaded: " + ", ".join(missing) + ". Period tables are not available."})
-    f, t = P["from"], P["to"]
-    f = date.fromisoformat(f) if f else d_from or date.today()
-    t = date.fromisoformat(t) if t else d_to or f
-    older = db.execute(select(SocDay.day, SocDay.threats, SocBatch.uploaded_by).join(SocBatch).where(SocBatch.status != "failed", SocDay.day.in_([date.fromisoformat(k) for k in P["days"]]))).all()
-    issues += overlap_issues([(iso(d), th, by) for d, th, by in older])
-    issues += _compare_api(db, P)
+        issues.append({"k": "info", "t": "Top report not provided: " + ", ".join(missing) + " (an empty report cannot be exported). The period tables leave it out."})
+    rows, dropped = [], []
+    if P["days"]:
+        th_ref, by_ref = _typical(db, P)
+        has_th, has_by = any(v["th"] for v in P["days"].values()), any(v["b"] for v in P["days"].values())
+        old = {}
+        for d, th, by_, who in db.execute(select(SocDay.day, SocDay.threats, SocDay.bytes, SocBatch.uploaded_by).join(SocBatch).where(SocBatch.status != "failed", SocDay.day.in_([date.fromisoformat(k) for k in P["days"]]))):
+            old[iso(d)] = (who, sum((th or {}).values()), by_ or 0)                 # the batch order is the upload order: the last one wins
+        for k in sorted(P["days"]):
+            v = P["days"][k]
+            n_th, n_url, n_by = sum(v["th"].values()), sum(v["url"].values()), v["b"]
+            cut = bool((has_th and th_ref and n_th < th_ref * PARTIAL_BELOW) or (has_by and by_ref and n_by < by_ref * PARTIAL_BELOW))     # only what the file carries at all: a report that could not be exported is not a cut-off day
+            o = old.get(k)
+            status = "cut" if cut else "new" if not o else "replaces automatic" if o[0] == "Panorama API" else "replaces upload"
+            if cut:
+                dropped.append(k)
+                nf = lambda x: f"{x:,.0f}".replace(",", ".")
+                issues.append({"k": "warn", "t": f"{k} looks cut off ({nf(n_th)} threat events and {nf(n_by / 1e9)} GB; a normal day is about {nf(th_ref or 0)} events and {nf((by_ref or 0) / 1e9)} GB). "
+                               "It is left out and what is already stored for that day stays. Upload that day again from its own complete file."})
+            rows.append({"day": k, "threats": n_th, "urls": n_url, "gb": round(n_by / 1e9, 1), "status": status, "old": ({"by": o[0], "threats": o[1], "gb": round(o[2] / 1e9, 1)} if o else None)})
+        keep = [k for k in P["days"] if k not in dropped]
+        if not keep:
+            issues.append({"k": "crit", "t": "Every day in this upload looks cut off or empty, so nothing would be saved."})
+        else:
+            older = db.execute(select(SocDay.day, SocDay.threats, SocBatch.uploaded_by).join(SocBatch).where(SocBatch.status != "failed", SocDay.day.in_([date.fromisoformat(k) for k in keep]))).all()
+            issues += overlap_issues([(iso(d), th, by_) for d, th, by_ in older])
+            issues += _compare_api(db, {**P, "days": {k: P["days"][k] for k in keep}})
+    kept = [k for k in sorted(P["days"]) if k not in dropped]
+    f = date.fromisoformat(kept[0]) if kept else (date.fromisoformat(P["from"]) if P["from"] else d_from or date.today())
+    t = date.fromisoformat(kept[-1]) if kept else (date.fromisoformat(P["to"]) if P["to"] else d_to or f)
+    return {"P": P, "issues": issues, "rows": rows, "dropped": dropped, "from": f, "to": t, "crit": [i["t"] for i in issues if i["k"] == "crit"]}
+
+
+class UploadRejected(ValueError):
+    """The upload failed its check; nothing was saved."""
+
+
+def import_file(db: Session, cfg: Config, data: bytes, file_name: str, username: str, d_from: date | None = None, d_to: date | None = None,
+                files: list[tuple[str, bytes]] | None = None) -> SocBatch:
+    """Validate, then save. `files` = Panorama RAW CSVs (several reports at once): checked first, and an upload with a critical problem is refused without saving anything.
+    Without `files`, `data` is read as the 3_Dashboard_SOC.xlsx workbook (kept as before: a failed batch is stored for the history)."""
+    A = analyse(db, cfg, files, data, d_from, d_to)
+    P, issues = A["P"], A["issues"]
+    if files is not None and A["crit"]:
+        raise UploadRejected("Not saved: " + " ".join(A["crit"]))
     status = "failed" if any(i["k"] == "crit" for i in issues) else "warn" if any(i["k"] == "warn" for i in issues) else "valid"
-    b = SocBatch(file_name=file_name, uploaded_by=username, uploaded_at=cfg.now(), date_from=f, date_to=t, rows_read=P["read"], rows_skipped=P["skipped"],
+    b = SocBatch(file_name=file_name, uploaded_by=username, uploaded_at=cfg.now(), date_from=A["from"], date_to=A["to"], rows_read=P["read"], rows_skipped=P["skipped"],
                  status=status, issues=issues, tables=P["tables"], kpi=P["K"])
     for k, v in P["days"].items():
+        if k in A["dropped"]:
+            continue
         b.days.append(SocDay(day=date.fromisoformat(k), threats=v["th"], urls=v["url"], bytes=int(v["b"]), sessions=int(v["s"])))
     db.add(b)
     return b

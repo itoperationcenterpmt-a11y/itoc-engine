@@ -362,9 +362,29 @@ function upCards() {
     ["tickets", "Ticketing · ManageEngine", "Ekspor ManageEngine .xls / .xlsx", "upt", ".xls,.xlsx", false, "Choose XLS / XLSX", "upmsg2"],
     ["prtg", "Networking · PRTG", "PRTG daily report PDF, multiple files or .zip", "upn", ".pdf,.zip", true, "Choose PDF / ZIP", "upmsg3"]
   ].filter(c => canUp(c[0]));
-  if (!C.length) return `<div class="empty sm">No upload permission.</div>`;
-  return `<div class="uploads">${C.map(([, ttl, hint, id, acc, multi, btn, msg]) => `<div class="drop"><b>${ttl}</b><span class="sub">${hint}</span><label class="btn upbtn" for="${id}">${btn}</label><input type="file" id="${id}" accept="${acc}" ${multi ? "multiple" : ""} class="vh"><div id="${msg}"></div></div>`).join("")}</div>`;
+  if (!C.length) return `<div class="empty sm">No upload permission. Only roles with the upload right (Admin → Access) can add data files.</div>`;
+  setTimeout(upWho, 0);
+  return `<div class="uploads">${C.map(([, ttl, hint, id, acc, multi, btn, msg]) => `<div class="drop"><b>${ttl}</b><span class="sub">${hint}</span><label class="btn upbtn" for="${id}">${btn}</label><input type="file" id="${id}" accept="${acc}" ${multi ? "multiple" : ""} class="vh">${id === "upf" ? `<span class="sub" id="upwho"></span>` : ""}<div id="${msg}"></div></div>`).join("")}</div>`;
 }
 const fk = (v, k) => v == null || v === "" ? "–" : k === "n" ? fmt(v) : /^f\d$/.test(k) ? fx(v, +k[1]) : /^p\d$/.test(k) ? pc(v, +k[1]) : esc(v);
 /* The management page names the area, not the product */
 const exSource = l => { const x = String(l).toLowerCase(), m = [["manageengine", "Ticketing"], ["prtg", "Network links"], ["zabbix", "Infrastructure"], ["ruckus", "Wireless"], ["milestone", "Surveillance"], ["panorama", "Network security"], ["trend", "Endpoint security"], ["kuma", "Web availability"]].find(([k]) => x.includes(k)); return m ? m[1] : l; };
+
+/* Upload check: what the files hold day by day, what each day would replace, and what is wrong, before anything is saved */
+const SOC_ST = {new: ["good", "New day"], "replaces automatic": ["good", "Replaces automatic data"], "replaces upload": ["warn", "Replaces an earlier upload"], cut: ["crit", "Looks cut off, left out"]};
+function socPreview(r) {
+  const bad = r.issues.some(i => i.k === "crit"), noun = n => n + " day" + (n === 1 ? "" : "s");
+  const rows = r.days.map(x => [dlong(x.day), fmt(x.threats), fmt(x.urls), fx(x.gb, 1) + " GB", {h: pill(...(SOC_ST[x.status] || ["idle", x.status]))}, x.old ? (x.old.by === "Panorama API" ? "automatic" : esc(x.old.by)) + ": " + fmt(x.old.threats) + " events, " + fx(x.old.gb, 1) + " GB" : "–"]);
+  const iss = r.issues.map(i => `<li class="${i.k === "crit" ? "crit" : i.k === "warn" ? "warn" : "good"}"><span>${esc(i.t)}</span></li>`).join("");
+  return `<div class="socchk"><p><b>${r.files} file${r.files > 1 ? "s" : ""} read</b> · ${r.reports.length} report type${r.reports.length === 1 ? "" : "s"} found · ${fmt(r.rows_read)} rows. ${bad ? "<b class=\"crit-t\">This upload would be refused.</b>" : `Ready to save <b>${noun(r.saves)}</b> as ${esc(r.as)}.`}</p>
+    ${tbl(["Day", "Threat events", "URL events", "Traffic", "What happens", "Stored now"], rows, {empty: "No days."})}
+    ${iss ? `<ul class="att">${iss}</ul>` : ""}
+    <div class="acts"><button class="btn" type="button" data-soc-confirm ${bad || !r.saves ? "disabled" : ""}>Save ${noun(r.saves)}</button><button class="btn ghost" type="button" data-soc-cancel>Cancel</button></div></div>`;
+}
+async function upWho() {
+  const el = $("upwho"); if (!el) return;
+  try {
+    window.SOCWHO = window.SOCWHO || await api("/api/ingest/who/soc");
+    const w = SOCWHO; el.innerHTML = `Who may upload this: ${w.named ? "only the accounts an administrator named" : "roles <b>" + w.roles.map(esc).join(", ") + "</b>"}${w.accounts ? " · accounts: <b>" + w.accounts.map(esc).join(", ") + "</b>" : ""}. You are ${esc(w.as)}${w.you ? "" : " (not allowed)"}.`;
+  } catch (_) { el.textContent = ""; }
+}
