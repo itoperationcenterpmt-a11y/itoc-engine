@@ -2,7 +2,7 @@
 
 - Target: the ticket's SLA name. A ticket without one may take the SLA of its priority (sd.sla_priority_fallback, e.g. Normal -> Low SLA).
 - Clock: units listed in sd.office_hours (EOS, IT Care) count office hours on working days, without the break. Everyone else counts 24/7.
-- On-hold time recorded by ManageEngine is subtracted.
+- On-hold time recorded by ManageEngine is subtracted (on an office-hours clock only its office-hours share, see _hold_office).
 - Times are compared to the minute: ManageEngine creation times often carry no seconds while resolve times do.
 """
 from datetime import datetime, date, time, timedelta
@@ -107,19 +107,32 @@ def calendar(cfg: Config) -> Calendar:
     return c
 
 
+def _hold_office(cal: Calendar, a: datetime, b: datetime, onhold_h) -> float:
+    """ManageEngine gives on-hold time as one wall-clock total without the moments it started and ended. On an office-hours clock only the share
+    of it that fell in office hours may be removed, so it is scaled by office hours / wall hours of the same span (16 hours on hold overnight
+    no longer wipes out two working days)."""
+    wall = (b - a).total_seconds() / 3600
+    if not onhold_h or wall <= 0:
+        return 0.0
+    return min(float(onhold_h), wall) * cal.hours(a, b) / wall
+
+
 def used_hours(cfg: Config, technician, start: datetime, end: datetime, onhold_h=0.0) -> float:
     """SLA time used between start and end on this technician's clock, on-hold time removed."""
     a, b = minute(start), minute(end)
     cal = calendar(cfg)
-    h = cal.hours(a, b) if cal.applies(technician) else (b - a).total_seconds() / 3600
-    return max(0.0, h - (onhold_h or 0))
+    if cal.applies(technician):
+        return max(0.0, cal.hours(a, b) - _hold_office(cal, a, b, onhold_h))
+    return max(0.0, (b - a).total_seconds() / 3600 - (onhold_h or 0))
 
 
-def due_at(cfg: Config, technician, created: datetime, target_h: float, onhold_h=0.0) -> datetime:
-    """Deadline on the wall clock."""
-    total = target_h + (onhold_h or 0)
+def due_at(cfg: Config, technician, created: datetime, target_h: float, onhold_h=0.0, now: datetime | None = None) -> datetime:
+    """Deadline on the wall clock (on-hold time so far, measured up to now, moves it later)."""
     cal = calendar(cfg)
-    return cal.add(minute(created), total) if cal.applies(technician) else minute(created) + timedelta(hours=total)
+    if cal.applies(technician):
+        a = minute(created)
+        return cal.add(a, target_h + _hold_office(cal, a, minute(now or cfg.now()), onhold_h))
+    return minute(created) + timedelta(hours=target_h + (onhold_h or 0))
 
 
 def basis_text(cfg: Config) -> str:

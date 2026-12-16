@@ -112,7 +112,8 @@ function buildWallSlides(keepIdx) {
   if (cur.length) slides.push(cur);
   const rotating = WALL.rotate && wallRotationList().length > 1;
   const maxScreens = Math.max(1, +(CFG.params["ui.wall_max_screens"] || 2));
-  WALL.slides = slides.length ? (rotating ? slides.slice(0, maxScreens) : slides) : [items];   // rotating: only the first screens of a menu; "Loop this page" shows them all
+  const showcase = S.tab === "ringkasan" && typeof wbConf === "function" && wbConf(curProfile()).mode === "showcase";
+  WALL.slides = slides.length ? (rotating ? slides.slice(0, showcase ? Math.max(maxScreens, slides.length) : maxScreens) : slides) : [items];   // rotating: only the first screens of a menu; "Loop this page" shows them all
   WALL.idx = keepIdx ? Math.min(WALL.idx, WALL.slides.length - 1) : 0;
   showWallSlide(WALL.idx, false);
 }
@@ -146,12 +147,13 @@ function wallStep(dir) {
 }
 /* The Overview board fills what is left under the wall bar. The bar can wrap to two rows (long view names, narrow screens), so measure it last. */
 function fitWallBoard() {
-  const board = WALL.on && $("view").querySelector(".wallboard");
-  if (board && window.innerWidth > 1100) board.style.height = Math.max(520, window.innerHeight - Math.round(board.getBoundingClientRect().top + window.scrollY) - 14) + "px";
+  const boards = WALL.on ? [...$("view").querySelectorAll(":scope > .wallboard")] : [], board = boards.find(b => b.getClientRects().length) || boards[0];   // measure the one on screen: a hidden screen has no position
+  if (board && window.innerWidth > 1100) { const h = Math.max(520, window.innerHeight - Math.round(board.getBoundingClientRect().top + window.scrollY) - 14) + "px"; boards.forEach(b => { b.style.height = h; }); }
   if (board && typeof wbTrim === "function") { fitCharts(); wbTrim(); }
 }
 function updateWallBar() {
   if (!WALL.on) return;
+  if (typeof renderCritBanner === "function") renderCritBanner();
   requestAnimationFrame(fitWallBoard);
   const t = $("wallTitle"), s = $("wallSub"), cd = $("wallCd"), sl = $("wallSl"), pl = $("wallPlay"), dots = $("wallDots"), prog = $("wallProg"), rb = $("wallRotBtn"), sel = $("wallSecSel");
   const n = WALL.slides.length || 1, curSec = wallCfgSlide(), rot = wallRotationList();
@@ -185,12 +187,13 @@ function setWall(on) {
     WALL.rotate = wallRotationList().length > 1;
     _wallW = window.innerWidth; _wallH = window.innerHeight;
     if (S.layEdit) set({layEdit: false});
-    renderDuty();
+    renderDuty(); wallWake();
     window.scrollTo({top: 0});
     if (document.documentElement.requestFullscreen && !document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {});
     if (S.tab === "ringkasan") render(false);                 // the Overview has its own one-screen wall board; render() then builds the slides
     else requestAnimationFrame(() => buildWallSlides(false));
   } else {
+    clearTimeout(_wallIdleT); document.body.classList.remove("wall-idle");
     wallCollectItems().forEach(el => el.classList.remove("wslide-hide", "wslide-in", "wslide-full"));
     if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(() => {});
     window.dispatchEvent(new Event("resize"));
@@ -198,6 +201,13 @@ function setWall(on) {
     else if (S.tab === "ringkasan") render(false);
   }
 }
+/* The controls of the wall bar fade out after 5 seconds without a mouse, key or touch, so the screen looks clean from a distance */
+let _wallIdleT = null;
+function wallWake() {
+  document.body.classList.remove("wall-idle"); clearTimeout(_wallIdleT);
+  if (WALL.on) _wallIdleT = setTimeout(() => document.body.classList.add("wall-idle"), 5000);
+}
+["mousemove", "mousedown", "keydown", "touchstart", "wheel"].forEach(ev => document.addEventListener(ev, () => { if (WALL.on) wallWake(); }, {passive: true}));
 let _wallResizeT = null, _wallW = 0, _wallH = 0;
 window.addEventListener("resize", () => {
   if (!WALL.on) return;
@@ -224,10 +234,20 @@ document.addEventListener("keydown", e => {
 /* Long pages: the panels are grouped under a heading that folds, with a "Jump to" bar on top. To move a widget to another group, edit the lists below. The names are widget titles (a title only has to start with the name); the first group is open until the user opens another. Pages in FLAT_SECTIONS keep the headings and the Jump to bar but never fold. */
 const SECTIONS = {
   devices: [["Overview", ["Site Map", "Status by Category"], true], ["Downtime analysis", ["Down Duration", "Down by Location", "Down History", "Down Incidents per Day", "Downtime per Day", "Downtime per Location", "Downtime per Device Type"]], ["Inventory", ["By Device Type", "Per Location", "Device List"]], ["Problem devices", ["Most Frequently Down", "Dominant Problems"]]],
-  servicedesk: [["Overview", ["Insights", "Daily Trend", "Resolution Duration Distribution"], true], ["Patterns", ["Tickets per Hour", "Per Weekday", "Breakdown by SLA level"]], ["Rankings", ["Group Ranking", "Technician Ranking", "Top Requesters"]], ["Ticket lists", ["Open Tickets", "25 Longest-Duration Tickets", "Data Quality Notes"]]]
+  servicedesk: [["Overview", ["Insights", "Daily Trend", "Resolution Duration Distribution"], true], ["SLA watch", ["SLA Breach Countdown", "Over SLA Target", "Anomaly: 0-Minute"]], ["Patterns", ["Tickets per Hour", "Per Weekday", "Breakdown by"]], ["Rankings", ["Group Ranking", "Technician Ranking", "Top Requesters"]], ["Ticket lists", ["Open Tickets", "25 Longest-Duration Tickets", "Data Quality Notes"]]]
 };
 SECTIONS.devnet = SECTIONS.devcctv = SECTIONS.devops = SECTIONS.devices;
 const FLAT_SECTIONS = ["devices", "devnet", "devcctv", "devops", "servicedesk"];            /* these pages keep the headings and the Jump to bar, but every group is always open */
+/* A panel with nothing to show should not look like a broken box. Good news ("all reachable", "no findings") is shown as a green tick; a panel without data is made compact and muted. */
+const EMPTY_GOOD = /^(all \d+ |all .*(reachable|online|up)|no (active )?(findings|handovers|open|incidents|alerts|tickets)|nothing|no .* (right now|to follow))/i;
+function tidyEmpty() {
+  document.querySelectorAll("#view .panel").forEach(p => {
+    p.classList.remove("pgood", "pmin");
+    const e = p.querySelector(":scope > .empty:only-of-type, :scope > .empty");
+    if (!e || p.querySelector("table tbody tr, canvas, svg:not(.ficon), .kpi, .bars, .hb, .vz-gauge, .dmapbox, ul li")) return;
+    p.classList.add(EMPTY_GOOD.test((e.textContent || "").trim()) ? "pgood" : "pmin");
+  });
+}
 function groupSections() {
   const flat = FLAT_SECTIONS.includes(S.tab), cfg = SECTIONS[S.tab], grid = $("view").querySelector(":scope > .grid");
   if (!cfg || !grid || S.layEdit) return;
@@ -261,22 +281,58 @@ function toggleSec(i, force) {
 }
 const RELOAD = ["tab", "preset", "from", "to", "sf", "site", "cmp", "sensor", "rpreset", "rkind", "rsecs", "kind", "dstat", "grp", "dtype", "rgrp", "rtech", "risp"];
 let seq = 0;
-async function render(reload) {
-  writeHash(); renderShell(!!reload);
+/* Background refresh of the page in view: every ui.auto_refresh_sec seconds (0 = off), silent (no dimming), kept old content on failure.
+   The "Updated HH:MM" stamp in the page header shows the last good load and turns amber when it failed or is older than 3 intervals. */
+const AUTO = {left: 90, ok: 0, at: "", fail: false, err: ""}, AUTO_SKIP = ["admin", "report", "insight", "jadwal"];
+const autoSec = () => { const v = CFG && CFG.params["ui.auto_refresh_sec"]; return v == null || v === "" || isNaN(+v) ? 90 : +v > 0 ? Math.max(30, +v) : 0; };
+function stampUpd() {
+  const el = $("pstamp"); if (!el) return;
+  const iv = autoSec(), skip = AUTO_SKIP.includes(S.tab), old = !skip && AUTO.ok && Date.now() - AUTO.ok > 3e3 * (iv || 90), bad = !!AUTO.ok && (AUTO.fail || old);
+  const txt = !AUTO.ok || S.tab === "admin" ? "" : "Updated " + AUTO.at + (AUTO.fail ? " · refresh failed" : old ? " · may be out of date" : iv && !skip ? " · auto " + iv + "s" : "");
+  const tip = !txt ? "" : AUTO.fail ? "The last automatic refresh failed (" + AUTO.err + "). The figures shown are from " + AUTO.at + "." : old ? "These figures have not been refreshed for a while." : "Time of the last successful load." + (iv && !skip ? " Refreshes every " + iv + " s while this tab is open." : "");
+  if (el.textContent !== txt) el.textContent = txt;
+  if (el.title !== tip) el.title = tip;
+  if (el.hidden !== !txt) el.hidden = !txt;
+  if (el.classList.contains("stale") !== bad) el.classList.toggle("stale", bad);
+}
+function autoTick() {
+  const iv = autoSec(); if (!iv || --AUTO.left > 0) return;
+  const a = document.activeElement, v = $("view");
+  const busy = AUTO_SKIP.includes(S.tab) || S.layEdit || S.hoForm || S.closing || v.classList.contains("loading") || document.querySelector("dialog[open]") || !$("sheet").hidden || document.querySelector(".ph-pop:not([hidden])")
+    || (a && (a.isContentEditable || ["INPUT", "SELECT", "TEXTAREA"].includes(a.tagName))) || String(window.getSelection() || "");
+  if (busy) { AUTO.left = 5; return; }                       // try again shortly, once the user is done
+  AUTO.left = iv; render(true, true);
+}
+/* Client-side Stale-While-Revalidate (SWR) cache: makes tab switching instant (<30ms) while refreshing stale data silently in background. */
+const VIEW_CACHE = new Map(), SWR_TTL = 60000;
+function clearViewCache() { VIEW_CACHE.clear(); }
+async function render(reload, silent) {
+  writeHash(); if (!silent) renderShell(!!reload);
   const tab = S.tab;
   if (reload) {
     const q = new URLSearchParams({from: S.from, to: S.to, shift: S.sf, site: S.site, cmp: S.cmp, sensor: S.sensor, preset: S.rpreset, rkind: S.rkind === "custom" ? ((S.rsecs || []).length ? "custom:" + S.rsecs.join(",") : "summary") : (S.rkind || "summary"), kind: S.kind, dstat: S.dstat, grp: S.grp, dtype: S.dtype, ...ticketQ()}), my = ++seq;
-    $("view").classList.add("loading"); $("view").setAttribute("aria-busy", "true");
-    try { const v = await api(`/api/view/${S.tab}?${q}`); if (my !== seq) return; V = v; }
-    catch (e) { if (my === seq) { $("view").innerHTML = `<div class="grid"><section class="panel c12">${empty(esc(e.message))}</section></div>`; } return; }
-    finally { if (my === seq) { $("view").classList.remove("loading"); $("view").removeAttribute("aria-busy"); } }
-    renderShell();
+    const ckey = tab + "?" + q.toString(), hit = !silent && tab !== "admin" ? VIEW_CACHE.get(ckey) : null;
+    if (hit && Date.now() - hit.at < SWR_TTL) {
+      V = hit.v;
+      Object.assign(AUTO, {ok: hit.at, at: hm(nowMs()), fail: false, err: "", left: autoSec() || 90});
+      renderShell(); stampUpd();
+      if (Date.now() - hit.at > 15000) api(`/api/view/${tab}?${q}`).then(fresh => { VIEW_CACHE.set(ckey, {at: Date.now(), v: fresh}); if (S.tab === tab && my === seq) { V = fresh; render(false, true); } }).catch(() => {});
+    } else {
+      if (!silent) { $("view").classList.add("loading"); $("view").setAttribute("aria-busy", "true"); }
+      try { const v = await api(`/api/view/${S.tab}?${q}`); if (my !== seq) return; V = v; if (tab !== "admin") { VIEW_CACHE.set(ckey, {at: Date.now(), v}); if (VIEW_CACHE.size > 24) VIEW_CACHE.delete(VIEW_CACHE.keys().next().value); } Object.assign(AUTO, {ok: Date.now(), at: hm(nowMs()), fail: false, err: "", left: autoSec() || 90}); }
+      catch (e) {
+        if (my === seq) { AUTO.fail = true; AUTO.err = e.message; if (!silent) { AUTO.ok = 0; $("view").innerHTML = `<div class="grid"><section class="panel c12">${failed(e.message, "page")}</section></div>`; } stampUpd(); }
+        return;
+      }
+      finally { if (my === seq && !silent) { $("view").classList.remove("loading"); $("view").removeAttribute("aria-busy"); } }
+      renderShell(); stampUpd();
+    }
   }
   try {
     await ensurePage(tab);
     if (S.tab !== tab) return;                                   // the user moved to another page while the script loaded
-    $("view").innerHTML = VIEWS[S.tab](); $("view").dataset.tab = S.tab; if (S.tab === "admin" && !CFG.me.is_admin) lockAdmin(); applyLayout(); markAllLoc(); kpiCols(); groupSections(); devMaps(); showWantedPanel(); if (S.tab === "jadwal") { const td = $("view").querySelector(".sched .h.today"); if (td && td.scrollIntoView) td.scrollIntoView({inline: "center", block: "nearest"}); } if (WALL.on) requestAnimationFrame(() => buildWallSlides(WALL._keepIdx)); WALL._keepIdx = false;
-  } catch (e) { console.error(e); $("view").innerHTML = `<div class="grid"><section class="panel c12">${empty("Could not display the page: " + esc(e.message))}</section></div>`; }
+    $("view").innerHTML = VIEWS[S.tab](); $("view").dataset.tab = S.tab; if (S.tab === "admin" && !CFG.me.is_admin) lockAdmin(); applyLayout(); markAllLoc(); kpiCols(); groupSections(); tidyEmpty(); devMaps(); if (typeof hydrateCharts === "function") hydrateCharts($("view")); showWantedPanel(); if (S.tab === "jadwal") { const td = $("view").querySelector(".sched .h.today"); if (td && td.scrollIntoView) td.scrollIntoView({inline: "center", block: "nearest"}); } if (WALL.on) requestAnimationFrame(() => buildWallSlides(WALL._keepIdx)); WALL._keepIdx = false;
+  } catch (e) { console.error(e); $("view").innerHTML = `<div class="grid"><section class="panel c12">${failed("Could not display the page: " + e.message, "page")}</section></div>`; }
 }
 /* On the summary pages a location filter cannot split every source (NDR, XDR, surveillance inventory, the Wi-Fi 24-hour trend): those panels say so. */
 const ALL_LOC_PANELS = /\b(NDR|XDR|CCTV)\b|cameras?\b|surveillance|threat|firewall|client trend|clients · 24/i;
@@ -301,7 +357,7 @@ async function downloadReport(kind, btn) {
   btn.disabled = true; btn.textContent = "Preparing…";
   try {
     const r = await fetch(`/api/report/${kind}?${q}`, {credentials: "same-origin"});
-    if (!r.ok) { let msg = r.statusText; try { const j = await r.json(); if (typeof j.detail === "string") msg = j.detail; } catch (_) {} throw new Error(msg); }
+    if (!r.ok) { let msg = r.statusText || "Server error (HTTP " + r.status + ")"; try { const j = await r.json(); if (typeof j.detail === "string") msg = j.detail; } catch (_) {} throw new Error(msg); }
     const blob = await r.blob(), a = document.createElement("a"), cd = r.headers.get("content-disposition") || "", nm = (cd.match(/filename="([^"]+)"/) || [])[1];
     a.href = URL.createObjectURL(blob); a.download = nm || "laporan." + kind; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   } finally { btn.innerHTML = old; btn.disabled = false; }
@@ -355,10 +411,17 @@ function applyLayout() {
     return {key, blk, h2, i, s: byKey[key] ? byKey[key].sort : 1e6 + i};
   }).sort((a, b) => a.s - b.s || a.i - b.i);
   Object.keys(byKey).filter(k => k.startsWith("w-")).forEach((k, j) => {         // catalog widgets installed in this layout
-    try {                                                  // a catalog widget that fails to render is skipped and does not break the page
-      const w = widgetFind(k.slice(2)); if (!w || !widgetOk(w)) return;
+    let w;
+    try {                                                  // a catalog widget that fails to render shows an error card and does not break the page
+      w = widgetFind(k.slice(2)); if (!w || !widgetOk(w)) return;
       const {el, h2} = widgetBlock(w); blocks.push({key: k, blk: el, h2, i: 1e5 + j, s: byKey[k].sort});
-    } catch (e) { console.error("widget " + k, e); }
+    } catch (e) {
+      console.error("widget " + k, e);
+      const el = document.createElement("section"), sz = (w && w.size) || "c4", t = (w && w.title) || decodeURIComponent(k.slice(2));
+      el.className = "panel wblock " + sz; el.dataset.wkey = k; el.dataset.added = "1"; el.dataset.dsize = sz; el.dataset.dtitle = t;
+      el.innerHTML = `<header><h2>${esc(t)}</h2></header>${failed(e.message, "page")}`;
+      blocks.push({key: k, blk: el, h2: el.querySelector("h2"), i: 1e5 + j, s: byKey[k].sort});
+    }
   });
   blocks.sort((a, b) => a.s - b.s || a.i - b.i);
   blocks.forEach(({key, blk, h2}) => {
@@ -476,7 +539,7 @@ async function resetLayout() {
 }
 document.addEventListener("input", e => { const t = e.target; if (t.id === "mq") { const q = t.value.trim().toLowerCase(); document.querySelectorAll(".mcard,.pcard").forEach(c => { c.hidden = !!q && !c.dataset.q.includes(q); }); return; } if (t.dataset && t.dataset.layTitle !== undefined) t.closest(".wblock").dataset.title = t.value; });
 const set = (o, keepMsg) => { if (o.tab !== undefined && o.tab !== S.tab) o = {kind: "", grp: "", dtype: "", dstat: "", ...o}; const re = Object.keys(o).some(k => RELOAD.includes(k) && o[k] !== S[k]); Object.assign(S, o); if (!keepMsg) S.msg = ""; render(re); };
-const refresh = (o, keepMsg) => { Object.assign(S, o || {}); if (!keepMsg) S.msg = ""; render(true); };
+const refresh = (o, keepMsg) => { clearViewCache(); Object.assign(S, o || {}); if (!keepMsg) S.msg = ""; render(true); };
 async function reloadConfig() { applyConfig(await api("/api/config")); }
 
 /* ---------- Admin: parameter generik ---------- */
@@ -609,6 +672,14 @@ document.addEventListener("click", async e => {
   if (b.tagName === "A") { if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.button) return; e.preventDefault(); }       // menu entries are real links: right-click and Ctrl-click open a new tab
   const d = b.dataset;
   try {
+    if (d.socCancel !== undefined) { window.SOCUP = null; const m = $("upmsg"); if (m) m.innerHTML = ""; return; }
+    if (d.socConfirm !== undefined) {
+      if (!window.SOCUP) return;
+      const fd = new FormData(); SOCUP.files.forEach(f => fd.append("files", f)); b.disabled = true; b.textContent = "Saving…";
+      try { const x = await send("/api/ingest/soc", fd); window.SOCUP = null; refresh({msg: ""}); setTimeout(() => { const m = $("upmsg"); if (m) m.innerHTML = `<div class="msg ok">Saved: ${esc(x.file)} · ${fmt(x.rows)} rows read.${(x.issues || []).filter(i => i.k !== "info").map(i => `<div class="sub">${esc(i.t)}</div>`).join("")}</div>`; }, 400); }
+      catch (err) { const m = $("upmsg"); if (m) m.innerHTML = `<div class="msg err">${esc(err.message)}</div>`; }
+      return;
+    }
     if (b.id === "profBtn") { const open = $("profPop").hidden; closePops(); $("profPop").hidden = !open; b.setAttribute("aria-expanded", String(open)); return; }
     else if (b.id === "userBtn") { const open = $("userPop").hidden; closePops(); $("userPop").hidden = !open; b.setAttribute("aria-expanded", String(open)); return; }
     else if (d.pickProf) { closePops(); await send("/api/me/profile", {profile: d.pickProf}, "PUT"); CFG.me.profile = d.pickProf; $("profSel").value = d.pickProf; render(false); return; }
@@ -619,6 +690,7 @@ document.addEventListener("click", async e => {
     else if (b.id === "wallPlay") { WALL.paused = !WALL.paused; updateWallBar(); return; }
     else if (b.id === "wallRotBtn") { WALL.rotate = !WALL.rotate; updateWallBar(); return; }
     else if (d.wdot !== undefined) { showWallSlide(+d.wdot); return; }
+    else if (d.retry) { render(d.retry === "page"); return; }
     else if (b.id === "layBtn" || d.layopen !== undefined) { closePops(); set({layEdit: !S.layEdit, layRole: "", layProfile: curProfile()}); }
     else if (d.tvopen !== undefined) { closePops(); set({tab: "admin"}); admGoWhenReady("tvview"); }
     else if (b.id === "profNew") await profileNew();
@@ -676,7 +748,7 @@ document.addEventListener("click", async e => {
     else if (b.id === "logout" || b.id === "logoutM" || b.id === "logoutS" || b.id === "logoutH") { closePops(); logout(); }
     else if (b.id === "pwOpen" || b.id === "pwOpenS" || b.id === "pwOpenH") { closePops(); openPw(); }
     else if (b.hasAttribute("data-pwclose")) $("dlgPw").close();
-    else if (b.id === "theme" || b.id === "themeM" || b.id === "themeS" || b.id === "themeL" || b.id === "themeH") { const r = document.documentElement, dark = (r.dataset.theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")) === "dark"; r.dataset.theme = dark ? "light" : "dark"; try { localStorage.setItem("itoc.theme", r.dataset.theme); } catch (_) {} }
+    else if (b.id === "theme" || b.id === "themeM" || b.id === "themeS" || b.id === "themeL" || b.id === "themeH") { const r = document.documentElement, dark = (r.dataset.theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")) === "dark"; r.dataset.theme = dark ? "light" : "dark"; try { localStorage.setItem("itoc.theme", r.dataset.theme); } catch (_) {} if (typeof rethemeCharts === "function") setTimeout(rethemeCharts, 20); }
   } catch (err) { if (err) alert(err.message); }
 });
 document.addEventListener("change", async e => {
@@ -709,9 +781,11 @@ document.addEventListener("change", async e => {
   else if (t.id === "sensor") set({sensor: t.value});
   else if (t.id === "mkey") set({mkey: t.value, mdata: null, medit: null});
   else if (t.id === "upf" && t.files.length) {
-    const fd = new FormData(); [...t.files].forEach(f => fd.append("files", f));
-    $("upmsg").innerHTML = `<div class="msg">Memeriksa ${t.files.length} file…</div>`;
-    try { const b = await send("/api/ingest/soc", fd); refresh({msg: ""}); setTimeout(() => { const m = $("upmsg"); if (m) m.innerHTML = `<div class="msg ${b.status === "failed" ? "err" : "ok"}">${esc(b.file)}: ${b.status === "failed" ? "validation failed, not used in KPIs" : "saved"} · ${fmt(b.rows)} rows read${b.skipped ? ", " + fmt(b.skipped) + " skipped" : ""}.${(b.issues || []).map(i => `<div class="sub">${esc(i.t)}</div>`).join("")}</div>`; }, 400); }
+    window.SOCUP = {files: [...t.files]};
+    const fd = new FormData(); SOCUP.files.forEach(f => fd.append("files", f));
+    $("upmsg").innerHTML = `<div class="msg">Checking ${t.files.length} file${t.files.length > 1 ? "s" : ""} first. Nothing is saved yet…</div>`;
+    t.value = "";
+    try { $("upmsg").innerHTML = socPreview(await send("/api/ingest/soc/check", fd)); }
     catch (err) { $("upmsg").innerHTML = `<div class="msg err">${esc(err.message)}</div>`; }
   }
   else if (t.id === "upn" && t.files.length) {
@@ -813,14 +887,15 @@ setInterval(() => {
       if (WALL.slideLeft <= 0) wallStep(1);
     }
     updateWallBar();
-  }
+  } else autoTick();                                             // TV View has its own refresh countdown above
+  stampUpd();
 }, 1000);
 
 /* ---------- login & boot ---------- */
 function showLogin(msg, change) {
   $("app").hidden = true; $("login").hidden = false;
   const ssoErr = new URLSearchParams(location.search).get("sso_err");
-  const ssoErrMap = {not_registered: "Your SSO account is not registered yet. Contact an administrator.", domain_denied: "Your email domain is not permitted for SSO sign-in.", inactive: "Your account is currently disabled.", no_email: "Your SSO account did not send an email address. Contact an administrator.", email_unverified: "Your SSO email address is not verified.", expired_state: "SSO session expired. Please try again.", invalid_state: "Invalid SSO state. Please try again.", token_failed: "SSO authentication failed with identity provider."};
+  const ssoErrMap = {no_allowed_domains: "SSO is not set up completely (no allowed email domains). Contact an administrator.", no_id_token: "The identity provider did not return an ID token.", invalid_token: "The SSO sign-in could not be verified. Try again or contact an administrator.", not_registered: "Your SSO account is not registered yet. Contact an administrator.", domain_denied: "Your email domain is not permitted for SSO sign-in.", inactive: "Your account is currently disabled.", no_email: "Your SSO account did not send an email address. Contact an administrator.", email_unverified: "Your SSO email address is not verified.", expired_state: "SSO session expired. Please try again.", invalid_state: "Invalid SSO state. Please try again.", token_failed: "SSO authentication failed with identity provider."};
   const errTxt = msg || (ssoErr ? (ssoErrMap[ssoErr] || ("SSO sign-in error: " + ssoErr)) : "");
   const ssoBlock = LOGIN.sso_enabled ? `<div class="sso-sep"><span>or</span></div><a class="sso-btn" href="/api/auth/sso/login"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>Sign in with ${esc(LOGIN.sso_label || "Corporate SSO")}</a>` : "";
   const form = change
@@ -891,7 +966,7 @@ async function checkBuild() {
   } catch (e) { /* offline or logged out: try again later */ }
 }
 checkBuild(); setInterval(checkBuild, 120000);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) checkBuild(); });
+document.addEventListener("visibilitychange", () => { if (document.hidden) return; checkBuild(); const iv = autoSec(); if (iv && AUTO.ok && Date.now() - AUTO.ok > iv * 1000) AUTO.left = Math.min(AUTO.left, 2); });   // back on the tab: catch up soon
 
 /* Dashboard profiles: create (copy of the selected one), rename, delete. Only Super Admin sees these in Customize. */
 const profName = k => ((CFG.profiles || []).find(p => p.key === k) || {}).name || k;

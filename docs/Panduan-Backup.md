@@ -39,6 +39,14 @@ docker compose --profile backup run --rm backup once
 
 Salin folder `backups/` secara berkala ke penyimpanan lain (server lain atau NAS). Backup di disk yang sama tidak melindungi dari kerusakan disk.
 
+### Backup & Restore dari menu Admin → System
+
+- **Unduh backup** menghasilkan berkas `itoc-AAAAMMHH-JJMM.dump` (format custom `pg_dump -Fc`), tidak lagi `.sql`. Berkas ini **tidak terenkripsi**; simpan di tempat aman.
+- **Restore** hanya menerima berkas `.dump` format custom (diawali tanda `PGDMP`) dan menjalankannya dengan `pg_restore --clean --if-exists --single-transaction --no-owner`. Berkas `.sql` teks ditolak, karena `psql` bisa menjalankan perintah shell (`\!`) dari dalam berkas. Backup `.sql` lama bisa diubah dulu: muat ke database uji dengan `psql`, lalu `pg_dump -Fc`.
+- Backup harian terenkripsi bisa dipakai: buka dulu dengan `age -d -i kunci.txt -o itoc.dump itoc-....dump.age`, lalu unggah `itoc.dump`.
+- Sebelum restore, server membuat cadangan pengaman `pre-restore-*.dump` di `backups/manual/`. Bila `BACKUP_AGE_RECIPIENT` diisi **dan** program `age` ada di container api, berkas itu dienkripsi menjadi `pre-restore-*.dump.age` dan berkas asli dihapus. Image api saat ini belum memasang `age`, jadi berkas masih polos; batasi akses folder `backups/manual/`.
+- Opsional `ITOC_RESTORE_DATABASE_URL`: koneksi khusus untuk restore dengan role non-superuser pemilik tabel, supaya isi dump tidak bisa memakai hak superuser (misalnya `COPY ... PROGRAM`). Kosong = koneksi aplikasi biasa.
+
 ### Memulihkan
 
 Lakukan di mesin yang memiliki kunci privat (simpan sementara sebagai `kunci.txt`, hapus setelah selesai):

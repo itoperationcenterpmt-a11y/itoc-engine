@@ -4,10 +4,21 @@
 function nice(v) { if (v <= 0) return 1; const p = Math.pow(10, Math.floor(Math.log10(v))), f = v / p; return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p; }
 function xl(labels, x, y) { const n = labels.length, sparse = labels.some(t => t === ""), k = sparse ? 1 : Math.ceil(n / 12); return labels.map((t, i) => (i % k === 0) ? `<text x="${x(i)}" y="${y}" text-anchor="middle">${esc(t)}</text>` : "").join(""); }
 const empty = (t) => `<div class="empty"><b>No data yet</b><span>${t || "No data for this filter. Try changing the period, shift, or location."}</span></div>`;
+/* a load that failed, kept apart from "no data": msg is raw text (escaped here); retry "page" fetches again, "view" redraws from the data in hand */
+const failed = (msg, retry) => `<div class="empty failed" role="alert"><svg class="ficon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg><b>Couldn't load this data</b><span class="fmsg">${esc(msg || "Something went wrong.")}</span>${retry ? `<button type="button" class="btn ghost sm" data-retry="${esc(retry)}">Try again</button>` : ""}</div>`;
 function axisFmt(v, unit) { return unit === "mbps" ? fx(v, v < 10 && v ? 1 : 0) : fmt(v); }
 function barsRaw(B, series, o = {}) {
-  const W = o.w || 720, Hh = o.h || 220, L = 52, R = 16, T = 10, Bm = 26, pw = W - L - R, ph = Hh - T - Bm, n = B.length, k = series.length, dec = o.dec || 0, ff = v => dec ? fx(v, dec) : fmt(v);
+  const n = B.length, dec = o.dec || 0, ff = v => dec ? fx(v, dec) : fmt(v);
   if (!n || !series.some(s => s.v.some(v => v > 0))) return empty(o.empty);
+  /* Several separate series (tickets in, tickets closed) are not one count: each gets its own total. Stacked parts of one count (critical + high) are summed, a line (a percentage) is left out. */
+  const parts = series.filter(s => !s.line), sepr = parts.length > 1 && !o.stack;
+  const totals = B.map((_, i) => parts.reduce((a, s) => a + (s.v[i] || 0), 0)), sumAll = totals.reduce((a, b) => a + b, 0), peakV = Math.max(...totals), peakI = totals.indexOf(peakV);
+  const one = s => s.v.reduce((a, v) => a + (v || 0), 0), sepBar = `<div class="csum">${parts.slice(0, 3).map(s => `<span>${esc(s.name)} <b>${ff(one(s))}${esc(o.unit || "")}</b></span>`).join("")}<span>Peak <b>${ff(Math.max(...parts.map(s => Math.max(...s.v.map(v => v || 0)))))}${esc(o.unit || "")}</b></span></div>`;
+  const sumBar = n > 1 ? (sepr ? sepBar : `<div class="csum"><span>Total <b>${ff(sumAll)}${esc(o.unit || "")}</b></span><span>Avg <b>${ff(sumAll / n)}${esc(o.unit || "")}</b></span><span>Peak <b>${ff(peakV)}${esc(o.unit || "")}</b>${B[peakI] && B[peakI].label ? " (" + esc(B[peakI].label) + ")" : ""}</span></div>`) : "";
+  if (typeof ecBox === "function" && typeof echarts !== "undefined") {
+    return sumBar + ecBox({type: "bars", labels: B.map(b => b.label), fulls: B.map(b => b.full), series, stack: !!o.stack, unit: o.unit || "", dec, ref: o.ref}, o.h || 225);
+  }
+  const W = o.w || 720, Hh = o.h || 220, L = 52, R = 16, T = 10, Bm = 26, pw = W - L - R, ph = Hh - T - Bm, k = series.length;
   const refV = o.ref && o.ref.v > 0 ? o.ref.v : 0;
   const top = Math.max(refV, ...B.map((b, i) => o.stack ? series.reduce((a, s) => a + s.v[i], 0) : Math.max(...series.map(s => s.v[i])))), mx = nice(top), steps = [4, 5, 2].find(s => mx / s >= 1 ? Number.isInteger(mx / s) : true) || 4, gw = pw / n, y = v => T + ph - v / mx * ph;
   let g = ""; for (let i = 0; i <= steps; i++) { const v = mx / steps * i; g += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(${i ? "--line" : "--axis"})"/><text x="${L - 6}" y="${y(v) + 3.5}" text-anchor="end">${mx / steps < 1 ? fx(v, 1) : fmt(v)}</text>`; }
@@ -17,13 +28,15 @@ function barsRaw(B, series, o = {}) {
     else series.forEach((s, j) => { const v = s.v[i], x = cx - (k * bw + (k - 1) * 2) / 2 + j * (bw + 2); if (v) m += `<rect x="${x}" y="${y(v)}" width="${bw}" height="${Math.max(v / mx * ph, 1)}" rx="2" fill="var(${s.c})"/>`; });
     m += `<rect x="${L + gw * i}" y="${T}" width="${gw}" height="${ph}" fill="transparent" data-tip="${tip}"/>`; });
   if (refV) { const ry = y(refV), rc = o.ref.c || "--warn"; m += `<line x1="${L}" x2="${W - R}" y1="${ry}" y2="${ry}" stroke="var(${rc})" stroke-width="1.5" stroke-dasharray="5 4"/>${o.ref.label ? `<text x="${W - R}" y="${Math.max(T + 10, ry - 4)}" text-anchor="end" fill="var(${rc})" font-weight="600">${esc(o.ref.label)}</text>` : ""}`; }
-  const totals = B.map((_, i) => series.reduce((a, s) => a + (s.v[i] || 0), 0)), sumAll = totals.reduce((a, b) => a + b, 0), peakV = Math.max(...totals), peakI = totals.indexOf(peakV);
-  const sumBar = n > 1 ? `<div class="csum"><span>Total <b>${ff(sumAll)}${esc(o.unit || "")}</b></span><span>Avg <b>${ff(sumAll / n)}${esc(o.unit || "")}</b></span><span>Peak <b>${ff(peakV)}${esc(o.unit || "")}</b>${B[peakI] && B[peakI].label ? " (" + esc(B[peakI].label) + ")" : ""}</span></div>` : "";
   return sumBar + `<svg class="chart" viewBox="0 0 ${W} ${Hh}" role="img" aria-label="${esc(o.label || "")}">${g}${m}${xl(B.map(b => b.label), i => L + gw * i + gw / 2, Hh - 8)}</svg>`;
 }
 function linesRaw(B, series, o = {}) {
-  const W = o.w || 720, Hh = o.h || 230, L = 52, R = 26, T = 10, Bm = 26, pw = W - L - R, ph = Hh - T - Bm, n = B.length;
-  const vals = series.flatMap(s => s.v.filter(v => v != null)); if (!n || !vals.some(v => v > 0)) return empty(o.empty);
+  const n = B.length, vals = series.flatMap(s => s.v.filter(v => v != null));
+  if (!n || !vals.some(v => v > 0)) return empty(o.empty);
+  if (typeof ecBox === "function" && typeof echarts !== "undefined") {
+    return ecBox({type: "lines", labels: B.map(b => b.label), fulls: B.map(b => b.full), series, unit: o.unit || "", dec: o.dec, ref: o.ref, marks: o.marks}, o.h || 230);
+  }
+  const W = o.w || 720, Hh = o.h || 230, L = 52, R = 26, T = 10, Bm = 26, pw = W - L - R, ph = Hh - T - Bm;
   const refV = o.ref && o.ref.v > 0 ? o.ref.v : 0;
   const mx = nice(Math.max(refV, ...vals)), x = i => L + (n < 2 ? pw / 2 : pw * i / (n - 1)), y = v => T + ph - v / mx * ph;
   let g = ""; for (let i = 0; i <= 4; i++) { const v = mx / 4 * i; g += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(${i ? "--line" : "--axis"})"/><text x="${L - 6}" y="${y(v) + 3.5}" text-anchor="end">${mx / 4 < 1 ? fx(v, 1) : fmt(v)}</text>`; }
@@ -349,7 +362,29 @@ function upCards() {
     ["tickets", "Ticketing · ManageEngine", "Ekspor ManageEngine .xls / .xlsx", "upt", ".xls,.xlsx", false, "Choose XLS / XLSX", "upmsg2"],
     ["prtg", "Networking · PRTG", "PRTG daily report PDF, multiple files or .zip", "upn", ".pdf,.zip", true, "Choose PDF / ZIP", "upmsg3"]
   ].filter(c => canUp(c[0]));
-  if (!C.length) return `<div class="empty sm">No upload permission.</div>`;
-  return `<div class="uploads">${C.map(([, ttl, hint, id, acc, multi, btn, msg]) => `<div class="drop"><b>${ttl}</b><span class="sub">${hint}</span><label class="btn upbtn" for="${id}">${btn}</label><input type="file" id="${id}" accept="${acc}" ${multi ? "multiple" : ""} class="vh"><div id="${msg}"></div></div>`).join("")}</div>`;
+  if (!C.length) return `<div class="empty sm">No upload permission. Only roles with the upload right (Admin → Access) can add data files.</div>`;
+  setTimeout(upWho, 0);
+  return `<div class="uploads">${C.map(([, ttl, hint, id, acc, multi, btn, msg]) => `<div class="drop"><b>${ttl}</b><span class="sub">${hint}</span><label class="btn upbtn" for="${id}">${btn}</label><input type="file" id="${id}" accept="${acc}" ${multi ? "multiple" : ""} class="vh">${id === "upf" ? `<span class="sub" id="upwho"></span>` : ""}<div id="${msg}"></div></div>`).join("")}</div>`;
 }
 const fk = (v, k) => v == null || v === "" ? "–" : k === "n" ? fmt(v) : /^f\d$/.test(k) ? fx(v, +k[1]) : /^p\d$/.test(k) ? pc(v, +k[1]) : esc(v);
+/* The management page names the area, not the product */
+const exSource = l => { const x = String(l).toLowerCase(), m = [["manageengine", "Ticketing"], ["prtg", "Network links"], ["zabbix", "Infrastructure"], ["ruckus", "Wireless"], ["milestone", "Surveillance"], ["panorama", "Network security"], ["trend", "Endpoint security"], ["kuma", "Web availability"]].find(([k]) => x.includes(k)); return m ? m[1] : l; };
+
+/* Upload check: what the files hold day by day, what each day would replace, and what is wrong, before anything is saved */
+const SOC_ST = {new: ["good", "New day"], "replaces automatic": ["good", "Replaces automatic data"], "replaces upload": ["warn", "Replaces an earlier upload"], cut: ["crit", "Looks cut off, left out"]};
+function socPreview(r) {
+  const bad = r.issues.some(i => i.k === "crit"), noun = n => n + " day" + (n === 1 ? "" : "s");
+  const rows = r.days.map(x => [dlong(x.day), fmt(x.threats), fmt(x.urls), fx(x.gb, 1) + " GB", {h: pill(...(SOC_ST[x.status] || ["idle", x.status]))}, x.old ? (x.old.by === "Panorama API" ? "automatic" : esc(x.old.by)) + ": " + fmt(x.old.threats) + " events, " + fx(x.old.gb, 1) + " GB" : "–"]);
+  const iss = r.issues.map(i => `<li class="${i.k === "crit" ? "crit" : i.k === "warn" ? "warn" : "good"}"><span>${esc(i.t)}</span></li>`).join("");
+  return `<div class="socchk"><p><b>${r.files} file${r.files > 1 ? "s" : ""} read</b> · ${r.reports.length} report type${r.reports.length === 1 ? "" : "s"} found · ${fmt(r.rows_read)} rows. ${bad ? "<b class=\"crit-t\">This upload would be refused.</b>" : `Ready to save <b>${noun(r.saves)}</b> as ${esc(r.as)}.`}</p>
+    ${tbl(["Day", "Threat events", "URL events", "Traffic", "What happens", "Stored now"], rows, {empty: "No days."})}
+    ${iss ? `<ul class="att">${iss}</ul>` : ""}
+    <div class="acts"><button class="btn" type="button" data-soc-confirm ${bad || !r.saves ? "disabled" : ""}>Save ${noun(r.saves)}</button><button class="btn ghost" type="button" data-soc-cancel>Cancel</button></div></div>`;
+}
+async function upWho() {
+  const el = $("upwho"); if (!el) return;
+  try {
+    window.SOCWHO = window.SOCWHO || await api("/api/ingest/who/soc");
+    const w = SOCWHO; el.innerHTML = `Who may upload this: ${w.named ? "only the accounts an administrator named" : "roles <b>" + w.roles.map(esc).join(", ") + "</b>"}${w.accounts ? " · accounts: <b>" + w.accounts.map(esc).join(", ") + "</b>" : ""}. You are ${esc(w.as)}${w.you ? "" : " (not allowed)"}.`;
+  } catch (_) { el.textContent = ""; }
+}

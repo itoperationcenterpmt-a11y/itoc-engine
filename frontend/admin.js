@@ -75,7 +75,7 @@ function vTodo() {
   const T = INT.todo, head = T.total ? `${fmt(T.total)} items need completing` : "Everything is complete";
   return admTitle("Needs Completion", "New data from the APIs is added automatically, but some of it must be mapped or completed here to be counted correctly.") + `<div class="todohead ${T.total ? "warn" : "good"}">${head}</div>
     <div class="todolist">${T.items.map(i => `<article class="todo"><header><b>${esc(i.title)}</b><span class="tag warn">${fmt(i.count)}</span></header><p class="sub">${esc(i.hint)}</p>
-      <div class="mchips">${i.examples.map(x => `<span class="mchip">${esc(x)}</span>`).join("")}${i.count > i.examples.length ? `<span class="sub">and ${fmt(i.count - i.examples.length)} more</span>` : ""}</div>
+      <div class="mchips">${i.examples.map(x => `<span class="mchip">${esc(x)}</span>`).join("")}${i.examples.length && i.count > i.examples.length ? `<span class="sub">and ${fmt(i.count - i.examples.length)} more</span>` : ""}</div>
       <button class="btn ghost sm" type="button" data-adm-go="${esc(i.go[0])}|${esc(i.go[1] || "")}">Open</button></article>`).join("") || `<div class="empty sm">Nothing to complete.</div>`}</div>`;
 }
 
@@ -90,7 +90,9 @@ function vSourceStatus() {
     const cls = s.state === "crit" ? "crit" : s.state === "partial" || s.sync_pct < 90 ? "warn" : "";
     return {h: `<span class="sprog" title="${esc(s.sync_detail || "")}"><span class="sprog-bar"><i class="${cls}" style="width:${Math.max(4, s.sync_pct)}%"></i></span><b class="num">${s.sync_pct}%</b><span class="sub">${esc(s.sync_detail || "")}</span></span>`};
   };
-  return admTitle("Source Status", "Sync state, completeness progress (%), and the last 30 sync records for each technical integrator.") + tbl(["Source", "Schedule", "Sync Progress", "Last success", "Last result", "Status"],
+  const sy = S_.system, wk = sy && sy.worker_min;
+  const health = !sy ? "" : `<div class="kpis k4">${kpi("Database", fx(sy.db_ms, 1) + " ms", "round trip", {cls: sy.db_ms > 200 ? "warnv" : ""})}${kpi("Background worker", wk == null ? "–" : ago(wk), wk != null && wk > 10 ? "no sync has run for a while: check the worker" : "last sync run", {cls: wk != null && wk > 10 ? "warnv" : ""})}${kpi("Failed syncs", fmt(sy.fails_1h), "in the last hour", {cls: sy.fails_1h ? "warnv" : ""})}${kpi("Largest tables", sy.big[0] ? fmt(sy.big[0].rows) : "–", sy.big.map(b => esc(b.table) + " " + fmt(b.rows)).join(" · "))}</div>`;
+  return admTitle("Source Status", "Sync state, completeness progress (%), and the last 30 sync records for each technical integrator.") + health + tbl(["Source", "Schedule", "Sync Progress", "Last success", "Last result", "Status"],
     S_.sources.map(s => [s.label, when(s), prog(s), ago(s.age_min), s.error ? {h: `<span class="errtx">${esc(String(s.error).slice(0, 140))}</span>`} : (s.last_msg || "–"), {h: pill((tone[s.state] || tone.off)[0], (tone[s.state] || tone.off)[1])}]), {empty: "No sources."})
     + `<h4 class="admsub">Sync Records</h4>` + tbl(["Time", "Source", "Result", "Rows", "Duration", "Message"], S_.log.map(l => [l.at.replace("T", " ").slice(0, 19), l.source, {h: !l.ok ? pill("crit", "Failed") : l.partial ? pill("warn", "Partial") : pill("good", "Success")}, l.rows, (l.ms / 1000).toFixed(1) + " s", l.msg]), {r: [3, 4], tall: true, empty: "No records."});
 }
@@ -114,11 +116,12 @@ function vTvView() {
   const profiles = CFG.profiles || [], b = tvBoard(TV.view);
   const cardList = VIZ_WIDGETS.filter(w => /^viz-(gauge|spark|donut)-/.test(w.key));
   const checks = (list, picked, attr) => `<div class="chkgrid">${list.map(([k, l]) => `<label class="chk"><input type="checkbox" ${attr}="${k}" ${picked.includes(k) ? "checked" : ""}${dis}> ${esc(l)}</label>`).join("")}</div>`;
-  const boardForm = b.mode === "layout" ? `<p class="sub">The TV shows the Overview exactly as this view lays it out (change it with <b>View → Customize this page</b> on the Overview), cut into screens.</p>` : `
+  const showHint = b.mode === "showcase" ? `<p class="sub">Executive showcase has four screens: 1 targets and live figures (set below), 2 branch health map, 3 service and network reliability, 4 security and web. Screens 2 to 4 are fixed.</p>` : "";
+  const boardForm = showHint + (b.mode === "layout" ? `<p class="sub">The TV shows the Overview exactly as this view lays it out (change it with <b>View → Customize this page</b> on the Overview), cut into screens.</p>` : `
       <div class="fld wide"><label>Top cards (up to ${WB_CARDS_MAX}, left to right)</label><div class="tvcards">${[...Array(WB_CARDS_MAX).keys()].map(i => `<select data-tv-card="${i}" aria-label="Card ${i + 1}"${dis}><option value="">– empty –</option>${cardList.map(w => `<option value="${w.key}" ${b.cards[i] === w.key ? "selected" : ""}>${esc(w.title)}</option>`).join("")}</select>`).join("")}</div></div>
       <div class="fld wide"><label>Live figures (middle row)</label>${checks(WB_TILES, b.tiles, "data-tv-tile")}</div>
       <div class="fld wide"><label>Bottom panels</label>${checks(WB_PANELS, b.panels, "data-tv-panel")}</div>
-      <div class="fld wide"><label class="chk"><input type="checkbox" id="tvFresh" ${b.fresh ? "checked" : ""}${dis}> Show when each data source last updated</label></div>`;
+      <div class="fld wide"><label class="chk"><input type="checkbox" id="tvFresh" ${b.fresh ? "checked" : ""}${dis}> Show when each data source last updated</label></div>`);
   return admTitle("TV View", "What the Monitoring Wall shows: the menus it rotates through, how long, and what the Overview looks like for each dashboard view.",
       can ? `<button type="button" class="btn" data-tv="save"${TV.busy ? " disabled" : ""}>Save</button> <button type="button" class="btn ghost" data-tv="reset">Discard changes</button>` : "") +
     (TV.msg ? `<div class="msg ${TV.msg.ok ? "ok" : "err"}">${esc(TV.msg.t)}</div>` : "") + `
@@ -129,7 +132,7 @@ function vTvView() {
     <h4 class="admsub">2. Overview on the TV, per dashboard view</h4>
     <div class="seg tvviews">${profiles.map(p => `<button type="button" data-tv="view" data-k="${esc(p.key)}" aria-pressed="${p.key === TV.view}">${esc(p.name)}</button>`).join("")}</div>
     <div class="form formbox">
-      <div class="fld wide"><label for="tvMode">Layout</label><select id="tvMode"${dis}><option value="board" ${b.mode !== "layout" ? "selected" : ""}>One-screen board (recommended for TV)</option><option value="layout" ${b.mode === "layout" ? "selected" : ""}>Follow this view's Overview layout (several screens)</option></select></div>
+      <div class="fld wide"><label for="tvMode">Layout</label><select id="tvMode"${dis}><option value="board" ${b.mode !== "layout" && b.mode !== "showcase" ? "selected" : ""}>One-screen board (recommended for TV)</option><option value="showcase" ${b.mode === "showcase" ? "selected" : ""}>Executive showcase (board + branch health map)</option><option value="layout" ${b.mode === "layout" ? "selected" : ""}>Follow this view's Overview layout (several screens)</option></select></div>
       ${boardForm}
       <div class="acts wide"><button type="button" class="btn ghost" data-tv="preview">Preview this view on TV</button>${TV.d.boards[TV.view] && can ? `<button type="button" class="btn ghost" data-tv="standard">Back to the standard setup</button>` : ""}<span class="sub">Preview uses the saved settings. Press Esc to leave it.</span></div>
     </div>`;
@@ -218,19 +221,19 @@ document.addEventListener("submit", async e => {
   catch (er) { $("rMsg").textContent = er.message; }
 }, true);
 
-/* Admin → System → Backup & Restore: download a .sql backup and restore from one (Super Admin only). */
+/* Admin → System → Backup & Restore: download a .dump backup (pg_dump custom format) and restore from one (Super Admin only). */
 const BK = {msg: null, busy: false};
 function vBackup() {
   if (!CFG.me.is_admin) return admTitle("Backup & Restore", "Database backup and restore (Super Admin only).") + `<div class="empty"><b>Super Admin only</b><span>Database backup and restore are only for the Super Admin.</span></div>`;
   const m = BK.msg ? `<div class="msg ${BK.msg.ok ? "ok" : "err"}">${esc(BK.msg.t)}</div>` : "";
-  return admTitle("Backup & Restore", "Download a plain-text PostgreSQL .sql backup or restore the database from a previous backup.") + m +
+  return admTitle("Backup & Restore", "Download a PostgreSQL backup (.dump, custom format) or restore the database from a previous backup.") + m +
     `<div class="grid" style="margin-top:4px">
-      <form class="panel c6 intform"><header><h2>Download Backup (.sql)</h2></header>
-        <p class="sub" style="margin:0">Generates a full pg_dump .sql file containing configuration, operational data, personnel, and password hashes. Keep it in a secure location.</p>
-        <div class="acts" style="margin-top:auto"><button class="btn" type="button" data-bk="backup" ${BK.busy ? "disabled" : ""}>Download backup .sql</button></div></form>
+      <form class="panel c6 intform"><header><h2>Download Backup (.dump)</h2></header>
+        <p class="sub" style="margin:0">Generates a full pg_dump file (custom format, .dump) containing configuration, operational data, personnel, and password hashes. Keep it in a secure location.</p>
+        <div class="acts" style="margin-top:auto"><button class="btn" type="button" data-bk="backup" ${BK.busy ? "disabled" : ""}>Download backup .dump</button></div></form>
       <form class="panel c6 intform" data-bk-form="restore"><header><h2>Restore Database</h2></header>
-        <p class="sub" style="margin:0">Replaces the <b>entire</b> database with the uploaded .sql file. A safety backup is created automatically on the server first. Restart api and worker after restore.</p>
-        <div class="fld"><label for="bkFile">Backup file (.sql)</label><input id="bkFile" type="file" accept=".sql" required></div>
+        <p class="sub" style="margin:0">Replaces the <b>entire</b> database with the uploaded .dump file. Older plain .sql backups are no longer accepted here; restore those with psql on the server. A safety backup is created automatically on the server first. Restart api and worker after restore.</p>
+        <div class="fld"><label for="bkFile">Backup file (.dump)</label><input id="bkFile" type="file" accept=".dump,.backup" required></div>
         <div class="fld"><label for="bkConfirm">Type RESTORE to confirm</label><input id="bkConfirm" type="text" autocomplete="off" placeholder="RESTORE" required></div>
         <div class="acts"><button class="btn" type="submit" ${BK.busy ? "disabled" : ""}>Restore database</button></div></form>
     </div>`;
@@ -241,7 +244,7 @@ document.addEventListener("click", async e => {
   try {
     const r = await fetch("/api/admin/system/backup", {credentials: "same-origin", headers: {"X-Requested-With": "itoc"}});
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || "HTTP " + r.status);
-    const name = (r.headers.get("content-disposition") || "").match(/filename="([^"]+)"/)?.[1] || "itoc-backup.sql";
+    const name = (r.headers.get("content-disposition") || "").match(/filename="([^"]+)"/)?.[1] || "itoc-backup.dump";
     const url = URL.createObjectURL(await r.blob()), a = document.createElement("a");
     a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 10000);
@@ -252,7 +255,7 @@ document.addEventListener("click", async e => {
 document.addEventListener("submit", async e => {
   const f = e.target.closest("[data-bk-form]"); if (!f) return; e.preventDefault();
   const file = document.getElementById("bkFile").files[0], conf = document.getElementById("bkConfirm").value;
-  if (!file) { BK.msg = {ok: false, t: "Choose a .sql file first."}; render(false); return; }
+  if (!file) { BK.msg = {ok: false, t: "Choose a .dump file first."}; render(false); return; }
   if (conf.trim() !== "RESTORE") { BK.msg = {ok: false, t: "Type RESTORE to confirm."}; render(false); return; }
   if (!window.confirm("The restore will REPLACE the entire database with the content of " + file.name + ". Continue?")) return;
   const fd = new FormData(); fd.append("file", file); fd.append("confirm", conf);

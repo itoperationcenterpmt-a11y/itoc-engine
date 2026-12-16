@@ -172,14 +172,14 @@ def _kpi_cards(slide, y, kpis, cols=CARD_COLS):
             ty += 13 * n
 
 
-def _notes(slide, y, notes, max_h=110):
+def _notes(slide, y, notes, max_h=110, size=12):
     """Notes under the title, each as tall as its text needs; what does not fit is left for the Excel and PDF files."""
     used, shown = 0, 0
     for n in notes:
-        h = 15 * _est_lines(n, W0, 12) + 5
+        h = (size + 3) * _est_lines(n, W0, size) + 4
         if used + h > max_h:
             break
-        _tb(slide, X0, y + used, W0, h, n, 12, False, GRAY, PP_ALIGN.LEFT)
+        _tb(slide, X0, y + used, W0, h, n, size, False, GRAY, PP_ALIGN.LEFT)
         used += h
         shown += 1
     if shown < len(notes):
@@ -243,52 +243,57 @@ def _chart(slide, ch, x, y, w, h, fs=11):
 
 
 TBL_FS, TBL_HFS, TBL_ROW, TBL_TOP = 13, 14, 30, 110
+SM_FS, SM_HFS, SM_ROW = 11, 11.5, 20          # small tables that share a slide with charts
+CAP_H = 18                                    # height of a table's caption
 
 
-def _table_widths(t, rows):
+def _table_widths(t, rows, total=W0, fs=TBL_FS, hfs=TBL_HFS, pad=26, natural=False):
     """Column widths in points from the content: numbers as wide as they need, text shares the rest and wraps. Short tables stay compact."""
     cw = lambda s, size, bold=False: len(str(s)) * size * (0.56 if bold else 0.5)
     nat, low = [], []
     for c, k in enumerate(t["kinds"]):
         cells = [fmt(r[c], k) for r in rows if c < len(r)]
-        words = max([cw(w, TBL_FS) for x in cells for w in str(x).split()] + [0])
-        hw = max([cw(w, TBL_HFS, True) for w in str(t["heads"][c]).split()] + [0])
-        body = max([cw(x, TBL_FS) for x in cells] + [0])
+        words = max([cw(w, fs) for x in cells for w in str(x).split()] + [0])
+        hw = max([cw(w, hfs, True) for w in str(t["heads"][c]).split()] + [0])
+        body = max([cw(x, fs) for x in cells] + [0])
         if k == "t":
-            nat.append(min(max(body, cw(t["heads"][c], TBL_HFS, True)) + 26, W0 * .5))
-            low.append(min(max(words, hw), W0 * .25) + 26)
+            nat.append(min(max(body, cw(t["heads"][c], hfs, True)) + pad, total * .5))
+            low.append(min(max(words, hw), total * .25) + pad)
         else:
-            nat.append(max(body, hw) + 26)
+            nat.append(max(body, hw) + pad)
             low.append(nat[-1])
+    if natural:
+        return nat
     tot = sum(nat)
     texts = [i for i, k in enumerate(t["kinds"]) if k == "t"] or list(range(len(nat)))
-    if tot <= W0:
-        goal = min(W0, max(tot * 1.4, 620))
+    if tot <= total:
+        goal = min(total, max(tot * 1.4, min(620, total)))
         return [w * goal / tot for w in nat]
     room = sum(nat[i] - low[i] for i in texts)
-    if room >= tot - W0:
-        return [w - (tot - W0) * ((w - low[i]) / room if i in texts else 0) for i, w in enumerate(nat)]
-    return [low[i] * W0 / sum(low) for i in range(len(low))]
+    if room >= tot - total:
+        return [w - (tot - total) * ((w - low[i]) / room if i in texts else 0) for i, w in enumerate(nat)]
+    return [low[i] * total / sum(low) for i in range(len(low))]
 
 
-def _row_h(t, row, widths):
+def _row_h(t, row, widths, fs=TBL_FS, base=TBL_ROW):
     n = 1
     for c, k in enumerate(t["kinds"]):
         if k == "t" and c < len(row):
-            n = max(n, _est_lines(fmt(row[c], k), widths[c] - 4, TBL_FS))
-    return TBL_ROW + 17 * (n - 1)
+            n = max(n, _est_lines(fmt(row[c], k), widths[c] - 4, fs))
+    return base + (fs + 4) * (n - 1)
 
 
-def _table(slide, t, rows, y, widths=None):
+def _table(slide, t, rows, y, widths=None, x=X0, fs=TBL_FS, hfs=TBL_HFS, base=TBL_ROW, total=W0):
     nr, nc = len(rows) + 1, len(t["heads"])
-    widths = widths or _table_widths(t, rows)
-    shape = slide.shapes.add_table(nr, nc, Pt(X0), Pt(y), Pt(sum(widths)), Pt(TBL_ROW * nr))
+    widths = widths or _table_widths(t, rows, total, fs, hfs)
+    shape = slide.shapes.add_table(nr, nc, Pt(x), Pt(y), Pt(sum(widths)), Pt(base * nr))
     tbl = shape.table
     for c in range(nc):
         tbl.columns[c].width = Pt(widths[c])
-    tbl.rows[0].height = Pt(TBL_ROW + (17 if any(_est_lines(h, widths[c] - 4, TBL_HFS, True) > 1 for c, h in enumerate(t["heads"])) else 0))
+    two = any(_est_lines(h, widths[c] - 4, hfs, True) > 1 for c, h in enumerate(t["heads"]))
+    tbl.rows[0].height = Pt(base + ((hfs + 4) if two else 0))
     for r, row in enumerate(rows, 1):
-        tbl.rows[r].height = Pt(_row_h(t, row, widths))
+        tbl.rows[r].height = Pt(_row_h(t, row, widths, fs, base))
 
     def put(r, c, text, size, bold, color, fill, align):
         cell = tbl.cell(r, c)
@@ -296,15 +301,16 @@ def _table(slide, t, rows, y, widths=None):
         cell.fill.fore_color.rgb = rgb(fill)
         cell.vertical_anchor = MSO_ANCHOR.MIDDLE
         cell.margin_left = cell.margin_right = Pt(6)
+        cell.margin_top = cell.margin_bottom = Pt(1)
         cell.text = text
         p = cell.text_frame.paragraphs[0]
         p.alignment = align
         _style(p, size, bold, color)
     for c, h in enumerate(t["heads"]):
-        put(0, c, str(h), TBL_HFS, True, "FFFFFF", NAVY, PP_ALIGN.LEFT if t["kinds"][c] == "t" else PP_ALIGN.RIGHT)
+        put(0, c, str(h), hfs, True, "FFFFFF", NAVY, PP_ALIGN.LEFT if t["kinds"][c] == "t" else PP_ALIGN.RIGHT)
     for r, row in enumerate(rows, 1):
         for c, v in enumerate(row):
-            put(r, c, fmt(v, t["kinds"][c]), TBL_FS, False, "10171E", ZEBRA if r % 2 == 0 else "FFFFFF", PP_ALIGN.LEFT if t["kinds"][c] == "t" else PP_ALIGN.RIGHT)
+            put(r, c, fmt(v, t["kinds"][c]), fs, False, "10171E", ZEBRA if r % 2 == 0 else "FFFFFF", PP_ALIGN.LEFT if t["kinds"][c] == "t" else PP_ALIGN.RIGHT)
     return widths
 
 
@@ -321,6 +327,10 @@ def _chunks(t, rows, widths, room):
     if cur:
         out.append(cur)
     return out
+
+
+def _small_table_h(t, rows, widths):
+    return CAP_H + SM_ROW + sum(_row_h(t, r, widths, SM_FS, SM_ROW) for r in rows)
 
 
 def _ppt_rows(t):
@@ -396,26 +406,75 @@ def build_from_template(m: dict) -> bytes:
         chart_pages(ov, "Summary", 0)
         if ov["tables"]:
             tables_of(ov, "Summary")
-    for sec in secs:
-        pre = sec.get("prefix") or sec["title"]
-        s = page(f"{pre} · Overview")
-        y = _notes(s, Y0, sec["notes"], 110)
-        used = 0
+    def is_small(tb):
+        return not tb.get("bulk") and len(tb["heads"]) <= 7 and len(tb["rows"]) <= 14
+
+    def fill(s, y, charts, tables):
+        """Put charts (up to four across) and up to two small tables side by side on this slide, as far as they fit. Returns what is left."""
+        room = Y1 - y - 6
+        nat = [sum(_table_widths(tb, tb["rows"], W0, SM_FS, SM_HFS, 20, True)) for tb in tables[:3]]
+        k = 3 if len(nat) == 3 and sum(nat) + 24 <= W0 * 1.12 else 2          # three narrow tables share one row
+        pair = tables[:k]
+        half = (W0 - 12 * (k - 1)) / k
+        wd = [_table_widths(tb, tb["rows"], half, SM_FS, SM_HFS, 20) for tb in pair]
+        avail_t = room - 185                                                 # what the tables may take when charts (at least 150 high) share the slide
+        shown = []
+        for tb, w in zip(pair, wd):                                          # rows that fit; a table is cut to its top rows, but not below six
+            used, n = CAP_H + SM_ROW, 0
+            for r_ in tb["rows"]:
+                h_ = _row_h(tb, r_, w, SM_FS, SM_ROW)
+                if used + h_ > avail_t and charts:
+                    break
+                used += h_
+                n += 1
+            shown.append(n)
+        fits = all(n >= min(6, len(tb["rows"])) for n, tb in zip(shown, pair))
+        th = max([CAP_H + SM_ROW + sum(_row_h(tb, r_, w, SM_FS, SM_ROW) for r_ in tb["rows"][:n]) for tb, w, n in zip(pair, wd, shown)] or [0])
+        with_tables = bool(pair) and (not charts or (fits and room - th - 10 >= 175))
+        charts_were = bool(charts)
+        if charts:
+            ch = min(230, room - th - 10) if with_tables else min(250, room)
+            while charts and ch >= 150:
+                row, charts = charts[:4], charts[4:]
+                w = (W0 - 8 * (len(row) - 1)) / len(row) if len(row) >= 3 else (W0 - 8) / 2      # one or two charts keep a sensible width
+                for i, c in enumerate(row):
+                    _chart(s, c, X0 + i * (w + 8), y, w, ch, fs=9 if len(row) >= 3 else 10)
+                y += ch + 8
+                room = Y1 - y - 6
+                if with_tables or not charts:
+                    break
+                ch = min(250, room)
+        if with_tables:
+            for i, (tb, w) in enumerate(zip(pair, wd)):
+                rows = tb["rows"][:shown[i]] if charts_were else tb["rows"][:max(3, int((Y1 - y - 6 - CAP_H - SM_ROW) / SM_ROW))]
+                cap = tb["title"] + (f" · top {len(rows)} of {len(tb['rows'])}" if len(rows) < len(tb["rows"]) else "")
+                x = X0 + i * (half + 12)
+                _tb(s, x, y, half, CAP_H, cap, 11, True, NAVY, PP_ALIGN.LEFT)
+                _table(s, tb, rows, y + CAP_H, w, x, SM_FS, SM_HFS, SM_ROW, half)
+            tables = tables[k:]
+        return charts, tables
+
+    def section_slides(sec, pre):
+        small = [tb for tb in sec["tables"] if is_small(tb)]
+        big = [tb for tb in sec["tables"] if not is_small(tb) and not tb.get("bulk")]
+        s = page(pre)
+        y = _notes(s, Y0, sec["notes"], 72, 11)
         if sec["kpis"]:
-            col = BAND.get(sec["key"], NAVY)
-            y = _kpi_strip(s, y, [(sec["title"], col, sec["kpis"][:6])], min(len(sec["kpis"]), 6))
-            if len(sec["kpis"]) > 6:
-                y = _kpi_strip(s, y, [("", col, sec["kpis"][6:12])], min(len(sec["kpis"]) - 6, 6), band=False)
-        if sec["charts"]:
-            first = sec["charts"][:2] if Y1 - y >= 150 else []                      # no room left on this slide: the charts go to the next one
-            wts = [0.42, 0.58] if len(first) == 2 else [1]
-            x = X0
-            for ch, wt in zip(first, wts):
-                _chart(s, ch, x, y, W0 * wt - 8, max(150, Y1 - y))
-                x += W0 * wt
-            used = len(first)
-        chart_pages(sec, pre, used)
-        tables_of(sec, pre)
+            col, ks = BAND.get(sec["key"], NAVY), sec["kpis"][:16]
+            per = len(ks) if len(ks) <= 8 else -(-len(ks) // 2)
+            for i in range(0, len(ks), per):
+                y = _kpi_strip(s, y, [("", col, ks[i:i + per])], per, band=False)
+        charts, small = fill(s, y, list(sec["charts"]), small)
+        guard = 0
+        while (charts or small) and guard < 20:
+            guard += 1
+            s = page(pre + " (cont.)")
+            charts, small = fill(s, Y0, charts, small)
+        for tb in big:
+            tables_of({**sec, "tables": [tb]}, pre)
+
+    for sec in secs:
+        section_slides(sec, sec.get("prefix") or sec["title"])
 
     # --- penutup (slide Thank You dari template): kontak dari parameter
     c = m.get("contact") or {}

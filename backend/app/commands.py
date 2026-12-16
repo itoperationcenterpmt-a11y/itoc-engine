@@ -179,10 +179,12 @@ def run(db, cfg: Config, text: str, locked_site: str = "", can=None) -> str:
             return "Pakai satu tanggal, atau dua tanggal untuk rentang hari (hanya perintah harian).\n" + HINT
     if can is not None and not kind_allowed(c["kind"], can):
         return f"Akun yang dipakai untuk perintah ini tidak punya akses ke bidang itu.\n" + HINT
-    site = ""
-    if c["kind"] in SITE_KINDS:
+    site, kind = "", c["kind"]
+    if locked_site and kind not in SITE_KINDS:                 # a location-locked key (EOS, IT Care) gets its own location's view, never the all-locations summary
+        kind = "eos"
+    if kind in SITE_KINDS:
         site, err = _site(cfg, [str(c["site"]).lower().replace("branch ", "")] if c.get("site") else (words if c.get("branch_arg") else []))
         if site is None:
             return err + "\n" + HINT
         site = locked_site or site
-    return shift_summary(db, cfg, None, scope, day, c["kind"], site, MAX_CHARS)
+    return shift_summary(db, cfg, None, scope, day, kind, site, MAX_CHARS)

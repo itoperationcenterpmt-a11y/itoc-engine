@@ -1,6 +1,7 @@
 """Alert XDR (Trend Micro Vision One) dari tabel xdr_alert: ringkasan menurut periode dan severity, termasuk host/akun terdampak, teknik MITRE, insiden, dan umur backlog."""
 from datetime import datetime, time as dtime, timedelta
 from sqlalchemy import func
+from sqlalchemy.orm import defer
 from ..models import DataSource, XdrAlert
 from ..store import Config
 from ..timeutil import ms
@@ -37,8 +38,9 @@ def build(db, cfg: Config, a, b, severity: str = "") -> dict:
     last = db.query(func.max(XdrAlert.fetched_at)).scalar()
     every = (src.interval_min if src else 15) or 15
     now = cfg.now()
-    backlog = db.query(XdrAlert).filter(XdrAlert.status.isnot(None)).all()
-    bl = [r for r in backlog if _open(r) and r.severity in ("critical", "high")]
+    backlog = db.query(XdrAlert).options(defer(XdrAlert.raw)).filter(XdrAlert.status.isnot(None), func.lower(XdrAlert.status) != "closed",
+                                                                       func.lower(func.coalesce(XdrAlert.investigation_status, "")) != "closed").all()   # every open alert, closed ones are left out in SQL; the raw payload is never needed here
+    bl = [r for r in backlog if r.severity in ("critical", "high")]                                                                         # the critical/high part of it
     pool = {r.id: r for r in rows[:300]}
     pool.update({r.id: r for r in bl})
     tref = xdr_tickets.refs(db, list(pool.values()))                      # tickets that mention the alert's hosts
@@ -83,7 +85,7 @@ def build(db, cfg: Config, a, b, severity: str = "") -> dict:
     ages = [("< 1 day", 0, 1), ("1 to 3 days", 1, 3), ("3 to 7 days", 3, 7), ("> 7 days", 7, 1e9)]
     aging = [{"k": lb, "n": sum(1 for r in backlog if _open(r) and lo <= (now - r.created_at).total_seconds() / 86400 < hi)} for lb, lo, hi in ages]
     srt = lambda dct, key: sorted(dct.values(), key=key)
-    return {"total": len(rows), "open": sum(1 for r in rows if _open(r)), "backlogCH": len(bl), "backlog": sum(1 for r in backlog if _open(r)), "avgScore": round(sum(scores) / len(scores), 1) if scores else None,
+    return {"total": len(rows), "open": sum(1 for r in rows if _open(r)), "backlogCH": len(bl), "backlog": len(backlog), "avgScore": round(sum(scores) / len(scores), 1) if scores else None,
             "bySev": [{"k": s, "n": sum(1 for r in rows if r.severity == s)} for s in SEV], "byStatus": _top([r.investigation_status or r.status for r in rows]),
             "byResult": _top([r.investigation_result for r in rows], 6), "byModel": _top([r.model for r in rows], 10), "byProvider": _top([r.provider for r in rows], 6), "impact": imp,
             "hosts": srt(hosts, lambda x: (RANK.get(x["sev"], 9), -x["n"]))[:12], "accounts": srt(accts, lambda x: (RANK.get(x["sev"], 9), -x["n"]))[:12],
@@ -95,6 +97,6 @@ def build(db, cfg: Config, a, b, severity: str = "") -> dict:
             "list": [{"id": r.id, "model": r.model, "description": r.description, "severity": r.severity, "score": r.score, "status": r.investigation_status or r.status, "result": r.investigation_result,
                       "provider": r.provider, "incident": r.incident_id, "created": ms(r.created_at), "updated": ms(r.updated_at), "link": r.link, "tickets": tref.get(r.id, []), "open": _open(r), "impact": r.impact or {},
                       "entities": [{"t": e.get("type"), "n": e.get("name")} for e in (r.entities or [])[:4]], "techniques": (r.techniques or [])[:4], "rules": (r.rules or [])[:2]} for r in rows[:300]],
-            "listN": len(rows), "updated": ms(last + (now - datetime.utcnow())) if last else None,
-            "stale": bool(last) and (datetime.utcnow() - last).total_seconds() > every * 60 * 3,
+            "listN": len(rows), "updated": ms(src.last_ok_at) if src and src.last_ok_at else (ms(last + (now - datetime.utcnow())) if last else None),
+            "stale": (now - src.last_ok_at).total_seconds() > every * 60 * 3 if src and src.last_ok_at else bool(last) and (datetime.utcnow() - last).total_seconds() > every * 60 * 3,   # last good sync, not the newest alert: a quiet period is not stale
             "configured": bool(src and (src.config or {}).get("base_url")), "enabled": bool(src and src.enabled), "error": src.last_error if src else None}

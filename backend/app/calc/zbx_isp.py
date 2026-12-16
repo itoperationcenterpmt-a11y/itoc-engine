@@ -1,6 +1,7 @@
 """ISP Live Monitoring from Zabbix hosts whose name starts with 'ISP-' (e.g. ISP-ASTINET-BELAWAN, ISP-LINTASARTA-GRK).
 Provides live reachability, provider grouping, branch dual-link redundancy matrix, and outage history from zbx_event."""
 from datetime import date, datetime, time as _t, timedelta
+from types import SimpleNamespace
 import re
 from sqlalchemy.orm import Session
 from .. import models as M
@@ -91,6 +92,26 @@ def _agg(items: list) -> dict:
         "avail": online / (online + down) if (online + down) else None,
     }
 
+
+
+def _merge_overlaps(evs, now: datetime):
+    """Two Zabbix problems open on the same host at the same time are one outage: merge them so the downtime is not counted twice."""
+    by_host: dict[str, list] = {}
+    for e in evs:
+        by_host.setdefault(e.hostid, []).append(e)
+    out = []
+    for hid, lst in by_host.items():
+        lst.sort(key=lambda e: e.start_at)
+        cur = None
+        for e in lst:
+            end = e.end_at or now
+            if cur is not None and e.start_at <= (cur.end_at or now):
+                if cur.end_at is not None and (e.end_at is None or e.end_at > cur.end_at):
+                    cur.end_at = e.end_at
+                continue
+            cur = SimpleNamespace(hostid=hid, start_at=e.start_at, end_at=e.end_at)
+            out.append(cur)
+    return out
 
 def build(db: Session, cfg: Config, a: date, b: date, site: str = "", provider: str = "", status: str = "", full: bool = False) -> dict:
     amap = _alias_map(db)
@@ -217,6 +238,7 @@ def _history(db: Session, cfg: Config, a: date, b: date, rows: list) -> dict:
                 "daily": [{"date": x.isoformat(), "events": 0, "hours": 0.0} for x in sorted(daily)], "byProvider": [], "byLoc": [], "byHost": [], "timeline": [], "tlFrom": ms(t0), "tlTo": ms(t1)}
 
     evs = db.query(M.ZbxEvent).filter(M.ZbxEvent.hostid.in_(list(by_id)), M.ZbxEvent.start_at < t1, (M.ZbxEvent.end_at.is_(None)) | (M.ZbxEvent.end_at >= t0)).all()
+    evs = _merge_overlaps(evs, now)
     ov = lambda s, e, x0, x1: max(0.0, (min(e, x1) - max(s, x0)).total_seconds()) / 3600
 
     tot_h, n_ev, dur_closed = 0.0, 0, []

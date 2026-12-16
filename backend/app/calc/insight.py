@@ -29,11 +29,13 @@ def _j(r) -> dict:
             "until": ms(r.suppress_until) if r.suppress_until else None, "handover": r.handover_id}
 
 
-def build(db, cfg, full: bool = False, site: str = "") -> dict:
+def build(db, cfg, full: bool = False, site: str = "", locked: bool = False, no_sec: bool = False) -> dict:
     """Light version (counts and open findings) for the Overview; full version adds rankings, location health, shift summary, and history.
     site (Location filter on the Network page) keeps only the findings of that location and adds its health row."""
     now = cfg.now()
     live = sorted(db.scalars(select(M.Insight).where(M.Insight.status.in_(["new", "read"]))), key=lambda r: (SEV.get(r.severity, 9), -r.last_seen.timestamp()))
+    if no_sec:                                                  # roles without the security menus (EOS, IT Care) do not get security findings
+        live = [r for r in live if r.kind != "security"]
     if site:
         names = _site_names(db, site)
         live = [r for r in live if _at_site(r, names)]
@@ -52,6 +54,9 @@ def build(db, cfg, full: bool = False, site: str = "") -> dict:
         s = kinds.setdefault(kind, {"total": 0, "dismissed": 0})
         s["total"] += 1
         s["dismissed"] += 1 if status == "dismissed" else 0
-    out.update({"done": [_j(r) for r in done], "dismissed": [_j(r) for r in dis], "rank": ENG.rankings(db, cfg), "stats": kinds,
-                "summary": ENG.shift_summary(db, cfg), "windows": ENG.summary_windows(cfg)})
+    keep = (lambda r: _at_site(r, names) and not (no_sec and r.kind == "security")) if site else (lambda r: not (no_sec and r.kind == "security"))
+    out.update({"done": [_j(r) for r in done if keep(r)], "dismissed": [_j(r) for r in dis if keep(r)],
+                "rank": {} if locked else ENG.rankings(db, cfg), "stats": kinds,    # rankings compare every location: not for an account locked to one
+                "summary": ENG.shift_summary(db, cfg, kind="eos", site=site) if locked else ENG.shift_summary(db, cfg), "windows": ENG.summary_windows(cfg),
+                "locked": site if locked else ""})
     return out

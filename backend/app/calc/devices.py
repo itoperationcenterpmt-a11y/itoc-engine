@@ -204,9 +204,8 @@ def history(db: Session, cfg: Config, a, b, site: str = "", kind: str = "", dtyp
     per["prob"] = prob
     period_h = max((t1 - t0).total_seconds() / 3600, 1)
     active = [h for h in base if h.status != "disabled"]
-    n_dev = len(active)
+    n_dev = len({h.hostid for h in active} | {hid for v in per["host"].values() for hid in v[2]})   # devices with downtime in the period count too, also when removed or disabled since
     rank = lambda key, n=10, name=lambda k: k: [{"k": name(k), "key": k, "events": v[0], "hours": round(v[1], 1), "hosts": len(v[2])} for k, v in sorted(per[key].items(), key=lambda x: -x[1][1])[:None if every else n]]
-    cnt_by = lambda f: {}
     out = {"from": a.isoformat(), "to": b.isoformat(), "events": n_ev, "hours": round(tot_h, 1), "hosts": len({h for v in per["host"].values() for h in v[2]}), "devices": n_dev,
            "mttr": round(sum(dur_closed) / len(dur_closed), 1) if dur_closed else None, "avail": max(0.0, 1 - tot_h / (n_dev * period_h)) if n_dev else None,
            "daily": [{"date": k.isoformat(), "events": v[0], "hours": round(v[1], 1)} for k, v in daily.items()],

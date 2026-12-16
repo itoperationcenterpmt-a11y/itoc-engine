@@ -12,12 +12,12 @@ function vRingkasan() {
 
   /* Needs Attention: things to act on, critical first. Data problems are listed apart so they do not bury real incidents. */
   const att = [], dq = [];
-  if (openOld.length) att.push(["crit", `<b>${pl(openOld.length, "ticket")} open for more than ${oldD} days</b>, oldest: ${esc(openOld[0].subject)} (#${esc(openOld[0].id)}, ${fx(openOld[0].age, 0)} days).`, "servicedesk"]);
+  if (openOld.length) att.push(["crit", `<b>${pl(openOld.length, "ticket")} open for more than ${oldD} days</b> (not on hold), oldest: ${esc(openOld[0].subject)} (#${esc(openOld[0].id)}, ${fx(openOld[0].age, 0)} days).`, "servicedesk"]);
   if (badLinks.length) att.push(["crit", `<b>${badLinks.length} links below the ${pc(PAR.target, 1)} target</b>: ${badLinks.slice(0, 3).map(s => esc(s.link) + " (" + pc(s.av, 2) + ")").join(", ")}${badLinks.length > 3 ? ", …" : ""}.`, "noc"]);
   if (hasZ && Zi.all.down) att.push(["crit", `<b>${pl(Zi.all.down, "ISP link")} down</b>: ${Zi.down.slice(0, 3).map(x => esc(x.loc + " · " + x.provider)).join(", ")}${Zi.down.length > 3 ? ", …" : ""}.`, "noc"]);
   if (hiCrit) att.push(["crit", `<b>${hiCrit} high-priority handovers</b> are still open.`, "serahterima"]);
   if (R && R.chAlert) att.push(["warn", `<b>${fmt(R.chAlert)} critical/high events were alert-only</b>, not blocked by the firewall${allLocTxt()}.`, "soc"]);
-  if (hasD && D.all.down) att.push(["warn", `<b>${fmt(D.all.down)} devices down</b> (${(D.byKind || []).filter(k => k.down).map(k => esc(k.k) + " " + fmt(k.down)).join(" · ")}), ${fmt(D.chronic)} of them for more than ${fmt(D.chronicDays || 30)} days.`, "devices"]);
+  if (hasD && D.all.down) att.push(["warn", `<b>${fmt(D.all.down)} devices down</b> (${(D.byKind || []).filter(k => k.down).map(k => esc(k.k) + " " + fmt(k.down)).join(" · ")}): ${fmt(D.all.down - D.chronic)} recent, ${fmt(D.chronic)} for more than ${fmt(D.chronicDays || 30)} days.`, "devices"]);
   if (hasX && Xd.backlogCH) att.push(["warn", `<b>${Xd.backlogCH} critical/high XDR alerts</b> are still open (all periods${allLocTxt()}).`, "xdr"]);
   if (hasK && Ku.down) att.push(["warn", `<b>${pl(Ku.down, "monitor")} down in Link / Web Availability</b>: ${Ku.mons.filter(m => m.status === 0).slice(0, 3).map(m => esc(m.name)).join(", ")}${Ku.down > 3 ? ", …" : ""}.`, "kuma"]);
   if (apOff > 0) att.push(["warn", `<b>${apOff} of ${Wf.apTotal} WiFi Access Points</b> are offline.`, "wifi"]);

@@ -54,6 +54,8 @@ async def security_headers(request, call_next):
         h["Pragma"] = "no-cache"
     elif request.url.path.startswith(("/assets/fonts/", "/vendor/")):
         h["Cache-Control"] = "public, max-age=604800"   # font dan pustaka pihak ketiga jarang berubah: 7 hari
+    elif request.url.path == "/app.css":
+        h["Cache-Control"] = "public, max-age=3600, must-revalidate"
     elif request.url.path.startswith("/assets/"):
         h["Cache-Control"] = "public, max-age=86400"    # logo, gambar, id-map.json: 1 hari, lalu divalidasi ulang
     else:

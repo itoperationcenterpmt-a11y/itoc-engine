@@ -97,9 +97,8 @@ def group_of(cfg: Config, ppl: list[dict]):
 
 
 def calc(rows: list[list], cfg: Config, d_from: date, d_to: date, shift: int = 0, people: list[dict] | None = None, now: datetime | None = None, only_group: str = "", only_tech: str = "", with_list: bool = False) -> dict:
-    a = datetime.combine(d_from, datetime.min.time())
-    b = datetime.combine(d_to, datetime.min.time()) + timedelta(days=1)
     clk = cfg.clock
+    a, b = clk.bounds(d_from, d_to, shift)                      # with a shift: duty days, so the night shift after midnight belongs to the day it started
     D = [derive(t, cfg) for t in rows if t[12] is not None and a <= t[12] < b and (not shift or clk.shift_of(t[12].hour) == shift)]
     grp_of = group_of(cfg, people if people is not None else cfg.people)
     if only_group == ALL_EOS:                                   # every EOS engineer, branch and Head Office alike
@@ -119,10 +118,11 @@ def calc(rows: list[list], cfg: Config, d_from: date, d_to: date, shift: int = 0
         idx[k] = i
         daily.append({"date": k, "in": 0, "done": 0, "backlog": 0})
     after = 0
+    dkey = (lambda x: iso(clk.duty_date(x))) if shift else iso     # with a shift the days are duty days, like the window above
     for d in D:
-        daily[idx[iso(d["t"][12])]]["in"] += 1
+        daily[idx[dkey(d["t"][12])]]["in"] += 1
         if d["t"][13] is not None:
-            k = idx.get(iso(d["t"][13]))
+            k = idx.get(dkey(d["t"][13]))
             if k is not None:
                 daily[k]["done"] += 1
             elif d["t"][13] >= b:
@@ -151,6 +151,8 @@ def calc(rows: list[list], cfg: Config, d_from: date, d_to: date, shift: int = 0
     R["doneRate"] = (n - R["open"]) / n if n else 0
     R["medMin"] = median(du) * 60 if du else 0
     R["avgH"] = avg(du) if du else 0
+    mt = [d["dur"] for d in D if d["dur"] is not None and d["pola"] != "zero"]       # mean time to resolve: closed tickets, without the ones logged after the fact (0 minutes)
+    R["mttrH"] = avg(mt) if mt else None
     R["p90"] = pctl(du, .9) if du else 0
     cin, cout = sum(1 for d in D if d["sla"] == "in"), sum(1 for d in D if d["sla"] == "out")
     R.update(slaIn=cin, slaOut=cout, slaPct=cin / (cin + cout) if cin + cout else None, noSla=sum(1 for d in D if d["sla"] == "none"),
@@ -180,6 +182,8 @@ def calc(rows: list[list], cfg: Config, d_from: date, d_to: date, shift: int = 0
     for k in by_tech:
         if k not in names and k not in shared and k not in skip:
             names[k] = None
+    allsys = {p["sys"] for p in cfg.people}
+    R["unmappedTech"] = sorted(({"name": k, "n": len(by_tech[k])} for k, v in names.items() if v is None and k in by_tech and k not in allsys), key=lambda x: -x["n"])[:8]   # names on tickets that the Personnel master does not know
     high = cfg.p("sd.high_priority")
     empty = {"n": 0, "done": 0, "open": 0, "avg": None, "med": None, "zero": 0, "zeroPct": None, "in": 0, "out": 0, "inPct": None}
     rk = []

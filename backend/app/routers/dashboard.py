@@ -59,7 +59,8 @@ def config(user: User = Depends(current_user), db: Session = Depends(get_db)):
         "modules": [m for m in c.modules if can_see(user, m["key"])],
         "idle_modules": [k for k, src in PAGE_SOURCE.items() if src in c.sources and not c.sources[src]["enabled"]],
         "roles": c.roles if (user.role.is_admin or user.role.admin_view) else {user.role_key: c.roles.get(user.role_key)},
-        "shifts": c.shifts, "teams": c.teams, "rotation": P.get("rotation"), "sites": c.sites, "people": c.people,
+        "shifts": c.shifts, "teams": c.teams, "rotation": P.get("rotation"), "sites": c.sites,
+        "people": c.people if can_see(user, "jadwal") else [{k: v for k, v in p.items() if k != "phone"} for p in c.people],   # phone numbers only for roles that open the roster
         "layouts": c.layouts, "profiles": c.profiles, "build": BUILD,
         "formulas": c.formulas, "sla": c.sla, "isps": c.isps,
         "par": {"slaH": c.sla, "target": P["net.target"], "minCov": P["net.min_cov"], "utilPeak": P["net.util_peak"], "utilAvg": P["net.util_avg"]},
@@ -144,7 +145,8 @@ def ho_create(body: HoIn, user: User = Depends(require_write), db: Session = Dep
 def ho_close(hid: int, body: HoClose, user: User = Depends(require_write), db: Session = Depends(get_db)):
     c = load_config(db)
     h = db.get(Handover, hid)
-    if not h or not h.is_open:
+    lock = effective_site(user, db)
+    if not h or not h.is_open or (lock and h.site != lock):   # a location-locked account closes only its own location's handovers
         raise HTTPException(404, "Handover not found or already closed")
     if len(body.note.strip()) < c.p("ho.rules")["min_close"]:
         raise HTTPException(422, f"The closing note needs at least {c.p('ho.rules')['min_close']} characters.")

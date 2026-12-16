@@ -9,8 +9,33 @@ from ..timeutil import ms
 from .common import iso
 
 
+def combine(rows, who: dict | None = None) -> tuple[dict, dict, dict, dict]:
+    """rows: SocDay rows oldest batch first. Returns days, day_batch, dup, repl (see merged).
+    who = batch id -> uploader. A later UPLOAD never replaces an earlier upload's day with a day that holds under 15 % of its threat events: that is the next file's first hours
+    spilling over, not the day (a Panorama export that runs past midnight)."""
+    days, day_batch, dup, repl = {}, {}, {}, {}
+    for r in rows:
+        k = iso(r.day)
+        if k in days:
+            old, new = bool(days[k]["th"]), bool(r.threats)
+            if old and not new:                      # hari kosong dari laporan Top yang rentangnya melebar tidak boleh menimpa data nyata
+                continue
+            if old and new and who and who.get(day_batch[k], "Panorama API") != "Panorama API" and who.get(r.batch_id, "Panorama API") != "Panorama API" \
+                    and sum(r.threats.values()) < 0.15 * sum(days[k]["th"].values()):
+                continue
+            if old and new:
+                dup[k] = dup.get(k, 1) + 1
+            elif new:
+                repl[k] = repl.get(k, 0) + 1
+        days[k] = {"th": r.threats, "url": r.urls, "b": r.bytes, "s": r.sessions}
+        day_batch[k] = r.batch_id
+    return days, day_batch, dup, repl
+
+
 def merged(db: Session, d_from: date | None = None, d_to: date | None = None):
-    """Kembalikan (days, day_batch, dup, batches). Hari dari batch berstatus failed tidak dipakai."""
+    """Kembalikan (days, day_batch, dup, batches, repl). Hari dari batch berstatus failed tidak dipakai.
+    One day is never counted twice: the latest batch with threat data is the one used. dup = days with real threat data in two or more batches (the same file uploaded twice);
+    repl = days whose earlier batch had no threat data (the automatic report came back empty) and that an upload now fills."""
     batches = list(db.scalars(select(SocBatch).order_by(SocBatch.uploaded_at)))
     q = select(SocDay).join(SocBatch).where(SocBatch.status != "failed")
     if d_from:
@@ -19,25 +44,20 @@ def merged(db: Session, d_from: date | None = None, d_to: date | None = None):
         q = q.where(SocDay.day <= d_to)
     order = {b.id: i for i, b in enumerate(batches)}
     rows = sorted(db.scalars(q), key=lambda r: order.get(r.batch_id, 0))
-    days, day_batch, dup = {}, {}, {}
-    for r in rows:
-        k = iso(r.day)
-        if k in days:
-            if days[k]["th"] and not r.threats:      # hari kosong dari laporan Top yang rentangnya melebar tidak boleh menimpa data nyata
-                continue
-            dup[k] = dup.get(k, 1) + 1
-        days[k] = {"th": r.threats, "url": r.urls, "b": r.bytes, "s": r.sessions}
-        day_batch[k] = r.batch_id
-    return days, day_batch, dup, batches
+    days, day_batch, dup, repl = combine(rows, {b.id: b.uploaded_by for b in batches})
+    return days, day_batch, dup, batches, repl
 
 
-def batch_json(b: SocBatch) -> dict:
+def batch_json(b: SocBatch, slim: bool = False) -> dict:
+    """slim=True (the list of batches) leaves out the tables and KPIs, which only the batch of the chosen period needs."""
+    if slim:
+        return {"id": b.id, "file": b.file_name, "by": b.uploaded_by, "at": ms(b.uploaded_at), "from": iso(b.date_from), "to": iso(b.date_to), "rows": b.rows_read, "skipped": b.rows_skipped, "status": b.status, "issues": b.issues or []}
     return {"id": b.id, "file": b.file_name, "by": b.uploaded_by, "at": ms(b.uploaded_at), "from": iso(b.date_from), "to": iso(b.date_to),
             "rows": b.rows_read, "skipped": b.rows_skipped, "status": b.status, "issues": b.issues or [], "tables": b.tables or [], "K": b.kpi}
 
 
 def check(db: Session, cfg: Config, d_from: date, d_to: date, merged_=None):
-    days, day_batch, dup, batches = merged_ or merged(db, d_from, d_to)
+    days, day_batch, dup, batches, _repl = merged_ or merged(db, d_from, d_to)
     today = cfg.now().date()
     out = []
     x = d_from
@@ -91,7 +111,7 @@ def calc(days: dict, cfg: Config, d_from: date, d_to: date) -> dict:
     for i in range(nd):
         k = iso(d_from + timedelta(days=i))
         x = days.get(k) or {"th": {}, "url": {}, "b": 0, "s": 0}
-        row = {"date": k, **{s: 0 for s in SEV}, "total": 0, "blk": 0, "url": 0, "urlBlk": 0, "tb": x["b"] / 1e12, "sess": x["s"]}
+        row = {"date": k, **{s: 0 for s in SEV}, "total": 0, "blk": 0, "chBlk": 0, "url": 0, "urlBlk": 0, "tb": x["b"] / 1e12, "sess": x["s"]}
         for key, c in x["th"].items():
             p = key.split("|")
             ch, blk = p[0] in chs, p[3] not in nonblk
@@ -100,7 +120,9 @@ def calc(days: dict, cfg: Config, d_from: date, d_to: date) -> dict:
                     unk[kind][val] = unk[kind].get(val, 0) + c
             if p[0] in row: row[p[0]] += c
             row["total"] += c
-            if blk: row["blk"] += c
+            if blk:
+                row["blk"] += c
+                if ch: row["chBlk"] += c
             tot += c
             put(sev, p[0], c, ch, blk); put(typ, p[1], c, ch, blk); put(act, p[3], c, ch, blk); put(cat, p[2] or "(blank)", c, ch, blk)
             put(dr, "int" if p[4] == "1" else "ext", c, ch, blk)
@@ -131,8 +153,8 @@ def calc(days: dict, cfg: Config, d_from: date, d_to: date) -> dict:
     R["sevTotal"] = line("Total", {"n": tot, "ch": 0, "blk": sum(o["blk"] for o in sev.values())})
     chn = sum(sev.get(k, mk())["n"] for k in chs)
     chb = sum(sev.get(k, mk())["blk"] for k in chs)
-    R["crit"] = sev.get(SEV[0], mk())["n"]
-    R["ch"], R["chBlkPct"], R["chAlert"] = chn, chb / chn if chn else 0, chn - chb
+    R["crit"] = sev.get("critical", mk())["n"]
+    R["ch"], R["chBlkPct"], R["chAlert"] = chn, chb / chn if chn else None, chn - chb      # None, not 0 %, when there was nothing critical or high
     R["blkPct"] = R["sevTotal"]["blkPct"]
     keep = set(TTYPE[:3])
     R["type"] = [r for r in fixed(TTYPE, typ) if r["n"] > 0 or r["k"] in keep]
