@@ -47,7 +47,7 @@ def extra_rows(cl: httpx.Client, base: str, key: str, d: date, end: datetime | N
 
 def day_rows(cl: httpx.Client, base: str, key: str, d: date, end: datetime | None = None, query: str = "") -> list[SocFwDay]:
     rng = (d.strftime("%Y/%m/%d 00:00:00"), (end or datetime.combine(d, datetime.max.time())).strftime("%Y/%m/%d %H:%M:%S"))
-    th = PA.run_dynamic(cl, base, key, "threat", ["device_name", "severity", "action", "threat-type", "thr_category"], ["repeatcnt"], "", "", 10000, rng=rng)
+    th = PA.run_threat_agg(cl, base, key, ["device_name", "severity", "action", "threat-type", "thr_category"], ["repeatcnt"], "", "", 10000, rng=rng)
     tr = PA.run_dynamic(cl, base, key, "trsum", ["device_name", "app"], ["bytes", "sessions"], "", "", 10000, rng=rng)
     new = lambda: {"sev": {}, "act": {}, "typ": {}, "cat": {}, "app": {}, "b": 0, "s": 0}
     by: dict = {}

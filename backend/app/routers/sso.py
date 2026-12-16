@@ -49,25 +49,58 @@ def _cfg(db: Session) -> dict:
 
 
 def _discover(c: dict) -> dict:
-    """Resolve authorization/token/userinfo endpoints from issuer_url (.well-known/openid-configuration) or explicit URLs."""
+    """Resolve authorization/token/userinfo endpoints from issuer_url (.well-known/openid-configuration) or explicit URLs.
+    jwks_uri/issuer come ONLY from that discovery document (never from a manually-typed URL), so id_token verification
+    always checks against what the provider itself published, not an admin-entered string."""
     auth_u, tok_u, info_u = (c.get("auth_url") or "").strip(), (c.get("token_url") or "").strip(), (c.get("userinfo_url") or "").strip()
-    if auth_u and tok_u:
-        return {"authorization_endpoint": auth_u, "token_endpoint": tok_u, "userinfo_endpoint": info_u}
-    iss = (c.get("issuer_url") or "").strip().rstrip("/")
-    if not iss:
+    iss_cfg = (c.get("issuer_url") or "").strip().rstrip("/")
+    d: dict = {}
+    if iss_cfg:
+        disc_url = iss_cfg if iss_cfg.endswith("/openid-configuration") else f"{iss_cfg}/.well-known/openid-configuration"
+        try:
+            r = httpx.get(disc_url, timeout=8, verify=bool(c.get("verify_tls", True)))
+            r.raise_for_status()
+            d = r.json()
+        except Exception as e:
+            if not (auth_u and tok_u):
+                raise HTTPException(502, f"OIDC discovery failed: {e}")
+            log.warning("OIDC discovery failed (%s); continuing with the manually configured endpoints. "
+                        "id_token signature CANNOT be verified without the provider's jwks_uri.", e)
+    elif not (auth_u and tok_u):
         raise HTTPException(400, "SSO Issuer URL or Authorization/Token URLs are not configured.")
-    disc_url = iss if iss.endswith("/openid-configuration") else f"{iss}/.well-known/openid-configuration"
-    try:
-        r = httpx.get(disc_url, timeout=8, verify=bool(c.get("verify_tls", True)))
-        r.raise_for_status()
-        d = r.json()
-    except Exception as e:
-        raise HTTPException(502, f"OIDC discovery failed: {e}")
     return {
         "authorization_endpoint": auth_u or d.get("authorization_endpoint", ""),
         "token_endpoint": tok_u or d.get("token_endpoint", ""),
         "userinfo_endpoint": info_u or d.get("userinfo_endpoint", ""),
+        "jwks_uri": d.get("jwks_uri", ""),
+        "issuer": d.get("issuer", iss_cfg),
     }
+
+
+ID_TOKEN_ALGS = ["RS256", "RS384", "RS512", "ES256", "ES384", "ES512", "PS256", "PS384", "PS512"]  # asymmetric only: an HMAC secret we don't hold can never forge these
+
+
+def _verify_id_token(c: dict, ep: dict, id_token: str) -> dict:
+    """Return the id_token's claims ONLY if its signature, issuer and audience check out against the provider's own
+    published JWKS. An id_token that cannot be cryptographically verified this way is treated as untrusted (empty
+    claims) rather than read as-is -- callers must not use it as the sole identity source in that case."""
+    if not ep.get("jwks_uri"):
+        log.warning("SSO id_token ignored: no jwks_uri (set an Issuer URL so the provider's signing keys can be discovered)")
+        return {}
+    try:
+        header = jwt.get_unverified_header(id_token)
+        r = httpx.get(ep["jwks_uri"], timeout=8, verify=bool(c.get("verify_tls", True)))
+        r.raise_for_status()
+        jwks = jwt.PyJWKSet.from_dict(r.json())
+        kid = header.get("kid")
+        key = next((k.key for k in jwks.keys if (not kid or k.key_id == kid) and k.public_key_use in (None, "sig")), None)
+        if key is None:
+            raise jwt.InvalidTokenError("no matching signing key in the provider's JWKS")
+        return jwt.decode(id_token, key=key, algorithms=ID_TOKEN_ALGS, audience=c["client_id"].strip(),
+                           issuer=ep.get("issuer") or None, options={"require": ["exp", "iss", "sub"]})
+    except Exception as e:
+        log.warning("SSO id_token verification failed (signature/issuer/audience): %s", e)
+        return {}
 
 
 def _redirect_uri(request: Request, db: Session) -> str:
@@ -147,10 +180,7 @@ def sso_callback(request: Request, code: str = "", state: str = "", error: str =
 
     claims = {}
     if tok.get("id_token"):
-        try:
-            claims = jwt.decode(tok["id_token"], options={"verify_signature": False})
-        except Exception:
-            claims = {}
+        claims = _verify_id_token(c, ep, tok["id_token"])
     if ep.get("userinfo_endpoint") and tok.get("access_token"):
         try:
             ur = httpx.get(ep["userinfo_endpoint"], headers={"Authorization": f"Bearer {tok['access_token']}"}, timeout=8, verify=bool(c.get("verify_tls", True)))
