@@ -199,6 +199,7 @@ function setWall(on) {
     window.dispatchEvent(new Event("resize"));
     if (WALL.restoreProfile !== undefined) { CFG.me.profile = WALL.restoreProfile; delete WALL.restoreProfile; render(false); }   // end of a preview
     else if (S.tab === "ringkasan") render(false);
+    else requestAnimationFrame(devMaps);
   }
 }
 /* The controls of the wall bar fade out after 5 seconds without a mouse, key or touch, so the screen looks clean from a distance */
@@ -331,7 +332,7 @@ async function render(reload, silent) {
   try {
     await ensurePage(tab);
     if (S.tab !== tab) return;                                   // the user moved to another page while the script loaded
-    $("view").innerHTML = VIEWS[S.tab](); $("view").dataset.tab = S.tab; if (S.tab === "admin" && !CFG.me.is_admin) lockAdmin(); applyLayout(); markAllLoc(); kpiCols(); groupSections(); tidyEmpty(); devMaps(); if (typeof hydrateCharts === "function") hydrateCharts($("view")); showWantedPanel(); if (S.tab === "jadwal") { const td = $("view").querySelector(".sched .h.today"); if (td && td.scrollIntoView) td.scrollIntoView({inline: "center", block: "nearest"}); } if (WALL.on) requestAnimationFrame(() => buildWallSlides(WALL._keepIdx)); WALL._keepIdx = false;
+    $("view").innerHTML = VIEWS[S.tab](); $("view").dataset.tab = S.tab; if (S.tab === "admin" && !CFG.me.is_admin) lockAdmin(); applyLayout(); markAllLoc(); kpiCols(); groupSections(); tidyEmpty(); if (!WALL.on) devMaps(); if (typeof hydrateCharts === "function") hydrateCharts($("view")); showWantedPanel(); if (S.tab === "jadwal") { const td = $("view").querySelector(".sched .h.today"); if (td && td.scrollIntoView) td.scrollIntoView({inline: "center", block: "nearest"}); } if (WALL.on) requestAnimationFrame(() => buildWallSlides(WALL._keepIdx)); WALL._keepIdx = false;
   } catch (e) { console.error(e); $("view").innerHTML = `<div class="grid"><section class="panel c12">${failed("Could not display the page: " + e.message, "page")}</section></div>`; }
 }
 /* On the summary pages a location filter cannot split every source (NDR, XDR, surveillance inventory, the Wi-Fi 24-hour trend): those panels say so. */

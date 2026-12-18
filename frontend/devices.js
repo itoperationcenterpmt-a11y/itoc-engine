@@ -26,6 +26,34 @@ const basemapPath = (B, X, Y) => (BASEMAP || []).filter(r => r.some(([lo, la]) =
    Map bounds follow the spread of locations (limited by parameter dev.map_bounds); labels only for points that do not overlap. */
 /* The device location map uses Leaflet + OpenStreetMap. The markup only prepares a container; initDevMaps() builds the map after the page renders. */
 const DMAPS = {};
+/* TV / Wall: the map is held to Indonesia (parameter dev.map_bounds, same defaults as the old SVG map), so a stray coordinate or a map drawn while its screen was still small never zooms out to the whole of Asia. */
+const DMAP_FIT = new WeakMap();
+/* Clean-up: every refresh redraws the page (on a TV about once a minute), so a map whose box has left the page is destroyed: the Leaflet map (tiles, layers,
+   its window resize listener), its ResizeObserver and its points. Without this a TV left on for days keeps thousands of dead maps and the browser slows down. */
+const DMAP_LIVE = new Map();   // id → {el, map, ro} for every drawn map
+const DMAP_GONE = new Set();   // ids of points not on the page at the last check: dropped at the next check if still missing (markup may be inserted just after it is built)
+function pruneDevMaps() {
+  DMAP_LIVE.forEach((m, id) => {
+    if (m.el.isConnected) return;
+    try { m.ro.disconnect(); } catch (_) {}
+    try { m.map.remove(); } catch (_) {}
+    DMAP_LIVE.delete(id); DMAP_GONE.delete(id); delete DMAPS[id];
+  });
+  Object.keys(DMAPS).forEach(id => {
+    if (DMAP_LIVE.has(id) || document.getElementById(id)) { DMAP_GONE.delete(id); return; }
+    if (DMAP_GONE.has(id)) { DMAP_GONE.delete(id); delete DMAPS[id]; } else DMAP_GONE.add(id);
+  });
+}
+const ID_BOUNDS_DEF = {lat_min: -11, lat_max: 7, lon_min: 94, lon_max: 142};
+function mapIdBounds() {
+  const p = (typeof CFG !== "undefined" && CFG && CFG.params && CFG.params["dev.map_bounds"]) || {};
+  return {
+    lat_min: Number.isFinite(+p.lat_min) ? +p.lat_min : ID_BOUNDS_DEF.lat_min,
+    lat_max: Number.isFinite(+p.lat_max) ? +p.lat_max : ID_BOUNDS_DEF.lat_max,
+    lon_min: Number.isFinite(+p.lon_min) ? +p.lon_min : ID_BOUNDS_DEF.lon_min,
+    lon_max: Number.isFinite(+p.lon_max) ? +p.lon_max : ID_BOUNDS_DEF.lon_max
+  };
+}
 function mapSvg(D) {
   if (!D.map.length) return empty("No locations with coordinates yet. Fill in lat and lon in Admin → Data Sources → Mapping → Locations.");
   const id = "dmap" + Object.keys(DMAPS).length + "x" + Math.random().toString(36).slice(2, 8);
@@ -33,23 +61,56 @@ function mapSvg(D) {
   return `<div class="dmapbox" id="${id}" role="img" aria-label="Device location map"></div>` + (D.noCoord.length ? `<span class="sub">No coordinates yet: ${esc(D.noCoord.slice(0, 8).join(", "))}${D.noCoord.length > 8 ? ", …" : ""}</span>` : "");
 }
 function initDevMaps() {
+  pruneDevMaps();
   if (typeof L === "undefined") return;
   const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim() || "#888";
   const colour = {g: css("--good"), w: css("--warn"), c: css("--crit"), n: css("--low")};
-  document.querySelectorAll(".dmapbox:not([data-ready])").forEach(el => {
-    if (!el.getClientRects().length) return;                       // on a TV screen that is not showing: drawn when it appears, so the map fits its real size
+  const isWall = () => (typeof WALL !== "undefined" && WALL.on) || document.body.classList.contains("wall");
+  document.querySelectorAll(".dmapbox").forEach(el => {
+    if (!el.offsetWidth || !el.offsetHeight) return;                // on a TV screen that is not showing: drawn when it appears, so the map fits its real size
+    if (el.dataset.ready) {                                         // already drawn: on the TV, reset the view each time its screen comes round
+      const refit = DMAP_FIT.get(el);
+      if (refit) refit(isWall());
+      return;
+    }
     const pts = DMAPS[el.id] || []; el.dataset.ready = "1";
-    const map = L.map(el, {scrollWheelZoom: false, worldCopyJump: true, minZoom: 3, maxZoom: 18}).setView([-2.5, 118], 5);
+    const map = L.map(el, {scrollWheelZoom: false, worldCopyJump: true, minZoom: 3, maxZoom: 18, maxBoundsViscosity: 0.9}).setView([-2.5, 118], 5);
     const osm = L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {subdomains: "abc", maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'}).addTo(map);
     osm.once("tileerror", () => mapLand().then(rings => { if (rings) L.polygon(rings, {stroke: true, color: css("--axis"), weight: 1, fillColor: css("--surface"), fillOpacity: 1, interactive: false}).addTo(map).bringToBack(); }));   // offline: local coastline as a fallback
-    const bounds = [];
     [...pts].sort((a, b) => b.total - a.total).forEach(p => {
       const cl = p.avail == null ? "n" : p.avail >= 0.99 ? "g" : p.avail >= devTarget() ? "w" : "c";
       const m = L.circleMarker([p.lat, p.lon], {radius: 6 + Math.sqrt(p.total) * 1.2, color: p.down ? colour.c : "#ffffff", weight: p.down ? 3 : 1, fillColor: colour[cl], fillOpacity: 0.85}).addTo(map);
       m.bindTooltip(`<b>${esc(p.k)}</b><br>${p.total} devices · ${p.down} down · ${p.deg || 0} interface<br>availability ${p.avail != null ? pc(p.avail, 1) : "-"}<br><small>position: ${p.src === "zabbix" ? "Zabbix inventory (" + p.geo + " hosts)" : "Locations master"}</small>`);
-      bounds.push([p.lat, p.lon]);
     });
-    if (bounds.length) map.fitBounds(bounds, {padding: [30, 30], maxZoom: 9});
+    let lastW = 0, lastH = 0, lastWall = null;
+    /* reset = put the view back (first draw, or the TV screen comes round again). A resize on a normal page keeps the user's pan and zoom; on the TV it fits again. */
+    const fit = reset => {
+      const w = el.offsetWidth, h = el.offsetHeight;
+      if (!w || !h) return;
+      const wall = isWall();
+      if (!reset && w === lastW && h === lastH && wall === lastWall) return;
+      const modeChanged = wall !== lastWall;
+      lastW = w; lastH = h; lastWall = wall;
+      map.invalidateSize({animate: false, pan: false});
+      if (!reset && !wall && !modeChanged) return;
+      const ll = pts.filter(p => Number.isFinite(+p.lat) && Number.isFinite(+p.lon));
+      map.setMaxBounds(null);
+      map.setMinZoom(3);
+      map.options.zoomSnap = wall ? 0.25 : 1;                       // fractional zoom only on the TV, so Indonesia fills the screen; normal pages keep sharp whole-zoom tiles
+      map.options.zoomDelta = wall ? 0.5 : 1;
+      if (wall) {
+        const B = mapIdBounds(), pad = [14, 14];
+        const idRect = L.latLngBounds([B.lat_min, B.lon_min], [B.lat_max, B.lon_max]);
+        const idPts = ll.filter(p => +p.lat >= B.lat_min && +p.lat <= B.lat_max && +p.lon >= B.lon_min && +p.lon <= B.lon_max).map(p => [+p.lat, +p.lon]);
+        map.setMinZoom(map.getBoundsZoom(idRect, false, L.point(pad[0] * 2, pad[1] * 2)));   // never further out than the whole of Indonesia
+        map.fitBounds(idPts.length ? L.latLngBounds(idPts) : idRect, {padding: pad, maxZoom: 9, animate: false});
+        map.setMaxBounds(idRect.pad(0.08));
+      } else if (ll.length) {
+        map.fitBounds(ll.map(p => [+p.lat, +p.lon]), {padding: [30, 30], maxZoom: 9, animate: false});   // normal pages: unchanged, every located branch
+      }
+    };
+    DMAP_FIT.set(el, fit);
+    fit(true);
     // Ctrl + scroll (or trackpad pinch) zooms the map, not the page; plain scroll still scrolls the page
     let hint;
     el.addEventListener("wheel", ev => {
@@ -61,7 +122,9 @@ function initDevMaps() {
         el.classList.add("hint"); clearTimeout(hint); hint = setTimeout(() => el.classList.remove("hint"), 1200);
       }
     }, {passive: false});
-    new ResizeObserver(() => map.invalidateSize()).observe(el);
+    const ro = new ResizeObserver(() => fit(false));
+    ro.observe(el);
+    DMAP_LIVE.set(el.id, {el, map, ro});
   });
 }
 /* Down history over the filter period (from stored Zabbix events): incidents, downtime, MTTR, per day, location, type, device, and dominant problems. */
