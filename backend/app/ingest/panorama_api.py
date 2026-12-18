@@ -6,6 +6,10 @@ import xml.etree.ElementTree as ET
 import httpx
 
 
+class ReportFailed(RuntimeError):
+    """Panorama finished the report job but not with OK: the reason is Panorama's own text. Before this, such a job came back as "no rows" and was stored as a quiet day."""
+
+
 def api_url(base: str) -> str:
     b = (base or "").strip().rstrip("/")
     if not re.match(r"^https?://", b, re.I):
@@ -13,13 +17,20 @@ def api_url(base: str) -> str:
     return b + "/api/"
 
 
+_BAD_XML_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]|&#0*([0-8]|1[12]|1[4-9]|2[0-9]|3[01]);|&#x0*([0-8bBcCeEfF]|1[0-9a-fA-F]);")
+_BARE_AMP_RE = re.compile(r"&(?!amp;|lt;|gt;|quot;|apos;|#\d+;|#x[0-9a-fA-F]+;)")
+
+
 def _parse(r: httpx.Response) -> ET.Element:
     """PAN-OS menjawab kegagalan (kredensial salah, hak kurang) dengan HTTP 403 dan XML berisi alasan: alasan itu yang ditampilkan."""
     try:
-        x = ET.fromstring(r.text)
+        x = ET.fromstring(_BAD_XML_RE.sub("", r.text))
     except ET.ParseError:
-        r.raise_for_status()
-        raise RuntimeError("The Panorama response is not XML (wrong address, or not a Panorama?)")
+        try:
+            x = ET.fromstring(_BARE_AMP_RE.sub("&amp;", _BAD_XML_RE.sub("", r.text)))
+        except ET.ParseError:
+            r.raise_for_status()
+            raise RuntimeError("The Panorama response is not XML (wrong address, or not a Panorama?)")
     if x.get("status") != "success":
         msg = " ".join((e.text or "").strip() for e in x.iter() if e.tag in ("line", "msg") and (e.text or "").strip()) or r.text[:160]
         raise RuntimeError(f"Panorama menolak (HTTP {r.status_code}, kode {x.get('code') or '-'}): {msg[:180]}")
@@ -34,7 +45,7 @@ def _retry(fn, tries: int = 3):
         except (httpx.TransportError, httpx.HTTPStatusError) as e:
             err = e
         except RuntimeError as e:
-            if "bukan XML" not in str(e):
+            if "not XML" not in str(e) and "bukan XML" not in str(e):
                 raise
             err = e
         if i < tries - 1:
@@ -134,6 +145,10 @@ def run_dynamic(cl: httpx.Client, base: str, key: str, typ: str, aggs: list[str]
         if time.time() - t0 > wait_s:
             raise RuntimeError("Dynamic report %s not finished within %d seconds" % (typ, wait_s))
         time.sleep(2)
+    res = (y.findtext(".//job/result") or "OK").strip().upper()
+    if res not in ("OK", ""):
+        why = " ".join((ln.text or "").strip() for ln in y.findall(".//job/details/line")) or (y.findtext(".//msg") or "").strip() or "no reason given"
+        raise ReportFailed(f"{typ} report {res}: {why[:240]}")
     rep = y.find(".//report")
     return [{c.tag: (c.text or "").strip() for c in e} for e in (rep if rep is not None else []) if e.tag == "entry"]
 
@@ -143,3 +158,60 @@ def real_bytes(v) -> int:
     shortcut: only whole multiples of 2^48 are removed; another kind of corruption would still show up as a traffic insight."""
     n = int(float(v or 0))
     return n % 2 ** 48 if n >= 2 ** 48 else n
+
+
+def run_log_range(cl: httpx.Client, base: str, key: str, log_type: str = "threat", rng: tuple[str, str] | None = None,
+                  query: str = "", page_size: int = 5000, max_logs: int = 50000, wait_s: int = 90) -> list[dict]:
+    """Ambil log lewat XML Log API (type=log) dengan filter waktu dan paginasi skip. Dipakai sebagai fallback saat dynamic report mengembalikan kosong."""
+    h = {"X-PAN-KEY": key}
+    parts = []
+    if rng:
+        parts.append(f"( receive_time geq '{rng[0]}' ) and ( receive_time leq '{rng[1]}' )")
+    if query:
+        parts.append(f"( {query} )")
+    full_q = " and ".join(parts)
+    rows: list[dict] = []
+    skip = 0
+    while len(rows) < max_logs:
+        take = min(page_size, max_logs - len(rows))
+        data = {"type": "log", "log-type": log_type, "nlogs": str(take), "skip": str(skip), "dir": "backward", "async": "yes"}
+        if full_q:
+            data["query"] = full_q
+        x = _retry(lambda d=data: _parse(cl.post(api_url(base), headers=h, data=d)))
+        job = x.findtext(".//job")
+        if not job:
+            raise RuntimeError("Panorama gave no job id for log " + log_type)
+        t0 = time.time()
+        while True:
+            y = _retry(lambda j=job: _parse(cl.post(api_url(base), headers=h, data={"type": "log", "action": "get", "job-id": j})))
+            if (y.findtext(".//job/status") or "FIN").upper() == "FIN":
+                break
+            if time.time() - t0 > wait_s:
+                raise RuntimeError("Log not finished within %d seconds" % wait_s)
+            time.sleep(1)
+        batch = [{c.tag: (c.text or "").strip() for c in e} for e in y.iter("entry") if len(e)]
+        rows.extend(batch)
+        if len(batch) < take:
+            break
+        skip += take
+    return rows
+
+
+def agg_threat_logs(logs: list[dict], aggs: list[str], topn: int = 500) -> list[dict]:
+    """Agregasi baris raw threat log menjadi format yang sama dengan hasil dynamic report threat."""
+    counts: dict[tuple[str, ...], int] = {}
+    for e in logs:
+        key = tuple((e.get("threat-type") or e.get("subtype") or "") if a == "threat-type" else e.get(a, "") for a in aggs)
+        counts[key] = counts.get(key, 0) + int(float(e.get("repeatcnt") or 1))
+    top = sorted(counts.items(), key=lambda kv: -kv[1])[:topn]
+    return [{**dict(zip(aggs, k)), "repeatcnt": str(cnt)} for k, cnt in top]
+
+
+def run_threat_agg(cl: httpx.Client, base: str, key: str, aggs: list[str], vals: list[str], period: str, query: str = "",
+                   topn: int = 500, wait_s: int = 300, rng: tuple[str, str] | None = None) -> list[dict]:
+    """Jalankan dynamic report threat; jika Panorama mengembalikan kosong (mis. semua device di-skip), fallback ke XML Log API (type=log&log-type=threat)."""
+    rows = run_dynamic(cl, base, key, "threat", aggs, vals, period, query, topn, wait_s=wait_s, rng=rng)
+    if rows:
+        return rows
+    logs = run_log_range(cl, base, key, "threat", rng=rng, query=query, wait_s=min(wait_s, 120))
+    return agg_threat_logs(logs, aggs, topn) if logs else []

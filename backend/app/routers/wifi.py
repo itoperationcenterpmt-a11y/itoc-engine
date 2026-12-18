@@ -7,7 +7,7 @@ from ..calc import wifi as WIFI
 from ..db import get_db
 from ..ingest import ruckus
 from ..models import User, WifiClient
-from ..security import current_user, can_see, rate_limit
+from ..security import current_user, can_see, effective_site, rate_limit
 from ..store import audit, load_config, bump_data
 
 router = APIRouter(prefix="/api/wifi", tags=["wifi"])
@@ -31,6 +31,11 @@ def disconnect(body: KillIn, db: Session = Depends(get_db), user: User = Depends
     c = db.get(WifiClient, mac)
     if not c or not c.ap_mac:
         raise HTTPException(404, "The client is not in the latest data (it may already be disconnected)")
+    st = effective_site(user, db)
+    if st:                                                         # akun terkunci lokasi: hanya client di AP lokasinya (cara petakan sama dengan calc.wifi.build)
+        from ..calc.network import site_resolver
+        if (site_resolver(db)((c.ap_name or "").split("-")[0], c.zone) or c.zone or "-") != st:
+            raise HTTPException(403, "This client is connected at another location")
     try:
         ruckus.disconnect(db, body.mode, c.mac, c.ap_mac)
     except Exception as e:

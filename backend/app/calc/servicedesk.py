@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, date
 from ..store import Config
 from ..timeutil import ms
 from .common import avg, median, pctl, r4, iso, top_by, total
+from . import sla as SLA
 
 # indeks kolom tiket ringkas (sama dengan versi Excel/JS)
 F = {"id": 0, "mode": 1, "requester": 2, "site": 3, "category": 4, "subcategory": 5, "subject": 6, "technician": 7, "sla_name": 8,
@@ -17,27 +18,31 @@ def as_rows(tickets) -> list[list]:
 
 def derive(t, cfg: Config):
     S, T = t[12], t[13]
-    dur = None if (S is None or T is None or T < S) else max(0, r4((T - S).total_seconds() / 3600 - t[14]))
+    # dur is calendar time (duration statistics and anomalies); used is the time on the SLA clock (office hours where they apply)
+    dur = None if (S is None or T is None or T < S) else max(0, r4((SLA.minute(T) - SLA.minute(S)).total_seconds() / 3600 - t[14]))
+    used = None if dur is None else r4(SLA.used_hours(cfg, t[7], S, T, t[14]))
+    name, target, assumed = SLA.target_of(cfg, t[8], t[10])
+    if assumed:
+        t = [*t[:8], name, *t[9:]]
     grp = None
     if dur is not None:
         for i, b in enumerate(cfg.p("sd.duration_buckets")):
             if b["max"] is None or dur <= b["max"]:
                 grp = i
                 break
-    target = cfg.sla.get(t[8])
-    sla = "none" if target is None else "na" if dur is None else "in" if dur <= target else "out"
+    sla = "none" if target is None else "na" if used is None else "in" if used <= target + 1e-6 else "out"
     if T is None:
         pola = "open"
     elif T < S:
         pola = "neg"
-    elif T == S:
+    elif SLA.minute(T) == SLA.minute(S) or dur == 0:
         pola = "zero"
     else:
         pola = "x24" if round((T - S).total_seconds() / 60) % 1440 == 0 else "ok"
     open_ = t[15] not in cfg.p("sd.closed_statuses")
     na = cfg.p("sd.unassigned")
     miss = sum(1 for f in cfg.p("sd.required_fields") if t[F[f]] == na)
-    return {"t": t, "dur": dur, "grp": grp, "sla": sla, "pola": pola, "open": open_, "miss": miss}
+    return {"t": t, "dur": dur, "used": used, "target": target, "assumed": assumed, "grp": grp, "sla": sla, "pola": pola, "open": open_, "miss": miss}
 
 
 def group(D, key, n_total):
@@ -92,9 +97,8 @@ def group_of(cfg: Config, ppl: list[dict]):
 
 
 def calc(rows: list[list], cfg: Config, d_from: date, d_to: date, shift: int = 0, people: list[dict] | None = None, now: datetime | None = None, only_group: str = "", only_tech: str = "", with_list: bool = False) -> dict:
-    a = datetime.combine(d_from, datetime.min.time())
-    b = datetime.combine(d_to, datetime.min.time()) + timedelta(days=1)
     clk = cfg.clock
+    a, b = clk.bounds(d_from, d_to, shift)                      # with a shift: duty days, so the night shift after midnight belongs to the day it started
     D = [derive(t, cfg) for t in rows if t[12] is not None and a <= t[12] < b and (not shift or clk.shift_of(t[12].hour) == shift)]
     grp_of = group_of(cfg, people if people is not None else cfg.people)
     if only_group == ALL_EOS:                                   # every EOS engineer, branch and Head Office alike
@@ -114,10 +118,11 @@ def calc(rows: list[list], cfg: Config, d_from: date, d_to: date, shift: int = 0
         idx[k] = i
         daily.append({"date": k, "in": 0, "done": 0, "backlog": 0})
     after = 0
+    dkey = (lambda x: iso(clk.duty_date(x))) if shift else iso     # with a shift the days are duty days, like the window above
     for d in D:
-        daily[idx[iso(d["t"][12])]]["in"] += 1
+        daily[idx[dkey(d["t"][12])]]["in"] += 1
         if d["t"][13] is not None:
-            k = idx.get(iso(d["t"][13]))
+            k = idx.get(dkey(d["t"][13]))
             if k is not None:
                 daily[k]["done"] += 1
             elif d["t"][13] >= b:
@@ -146,6 +151,8 @@ def calc(rows: list[list], cfg: Config, d_from: date, d_to: date, shift: int = 0
     R["doneRate"] = (n - R["open"]) / n if n else 0
     R["medMin"] = median(du) * 60 if du else 0
     R["avgH"] = avg(du) if du else 0
+    mt = [d["dur"] for d in D if d["dur"] is not None and d["pola"] != "zero"]       # mean time to resolve: closed tickets, without the ones logged after the fact (0 minutes)
+    R["mttrH"] = avg(mt) if mt else None
     R["p90"] = pctl(du, .9) if du else 0
     cin, cout = sum(1 for d in D if d["sla"] == "in"), sum(1 for d in D if d["sla"] == "out")
     R.update(slaIn=cin, slaOut=cout, slaPct=cin / (cin + cout) if cin + cout else None, noSla=sum(1 for d in D if d["sla"] == "none"),
@@ -175,6 +182,8 @@ def calc(rows: list[list], cfg: Config, d_from: date, d_to: date, shift: int = 0
     for k in by_tech:
         if k not in names and k not in shared and k not in skip:
             names[k] = None
+    allsys = {p["sys"] for p in cfg.people}
+    R["unmappedTech"] = sorted(({"name": k, "n": len(by_tech[k])} for k, v in names.items() if v is None and k in by_tech and k not in allsys), key=lambda x: -x["n"])[:8]   # names on tickets that the Personnel master does not know
     high = cfg.p("sd.high_priority")
     empty = {"n": 0, "done": 0, "open": 0, "avg": None, "med": None, "zero": 0, "zeroPct": None, "in": 0, "out": 0, "inPct": None}
     rk = []
@@ -227,7 +236,7 @@ def calc(rows: list[list], cfg: Config, d_from: date, d_to: date, shift: int = 0
     R["shared"] = sum(1 for d in D if d["t"][7] in shared)
     # kualitas data: definisi pemeriksaan ada di parameter sd.quality_checks
     R["routine"] = sum(1 for d in D if d["t"][5] in cfg.p("sd.routine_subcategories"))
-    special = {"zero": R["zero"], "x24": R["x24"], "neg": sum(1 for d in D if d["pola"] == "neg"), "nosla": R["noSla"], "shared": R["shared"],
+    special = {"zero": R["zero"], "x24": R["x24"], "neg": sum(1 for d in D if d["pola"] == "neg"), "nosla": R["noSla"], "shared": R["shared"], "sla_assumed": sum(1 for d in D if d["assumed"]),
                "desc_empty": sum(1 for d in D if d["t"][16] == 1), "routine": R["routine"]}
     R["quality"] = []
     for q in cfg.p("sd.quality_checks"):
@@ -239,9 +248,19 @@ def calc(rows: list[list], cfg: Config, d_from: date, d_to: date, shift: int = 0
     def row(d):
         t = d["t"]
         return {"subj": t[6], "id": t[0], "loc": t[3], "cat": t[4], "tech": t[7], "prio": t[10], "status": t[15], "created": ms(t[12])}
-    R["openList"] = [{**row(d), "age": round((now - d["t"][12]).total_seconds() / 8640) / 10} for d in D if d["open"]][:15]
+    R["openList"] = [{**row(d), "age": round((now - d["t"][12]).total_seconds() / 8640) / 10} for d in D if d["open"]][:50]
     R["longest"] = [{**row(d), "days": d["dur"] / 24, "pola": polas.get(d["pola"], "")}
                     for d in sorted((d for d in D if d["dur"] is not None), key=lambda d: -d["dur"])[:25]]
+    def detail(d):
+        return {**row(d), "sla": d["t"][8], "mode": d["t"][1], "hours": d["dur"]}
+    newest = sorted(D, key=lambda d: d["t"][12], reverse=True)
+    # 0-minute tickets are mostly entered after the work was done (opened and closed at once). By agreement they do not break the SLA
+    # (a duration of 0 is within every target, see derive()), but they stay visible as a recording anomaly.
+    R["zeroList"] = [detail(d) for d in newest if d["pola"] == "zero"][:200]
+    R["zeroWithinSla"] = sum(1 for d in D if d["pola"] == "zero" and d["sla"] == "in")
+    R["slaOutList"] = [{**detail(d), "hours": d["used"], "target": d["target"]} for d in newest if d["sla"] == "out"][:200]
+    R["slaAssumed"] = sum(1 for d in D if d["assumed"])
+    R["slaBasis"] = SLA.basis_text(cfg)
     if with_list:                                               # every ticket of the selection, newest first, for the downloadable report
         lab = {"in": "Within target", "out": "Over target", "none": "No SLA", "na": "No duration"}
         f_ = lambda x: x.strftime("%Y-%m-%d %H:%M") if x else ""

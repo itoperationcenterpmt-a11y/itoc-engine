@@ -31,7 +31,8 @@ router = APIRouter(prefix="/api", tags=["dashboard"])
 def public(db: Session = Depends(get_db)):
     """Tanpa login: hanya teks tampilan halaman login (nama, footer, kalimat, poin, keterangan lokasi). Nilainya dari parameter ui.* (Admin → Operasional → Target dan Parameter)."""
     c = load_config(db)
-    return {"build": BUILD, "brand": c.p("ui.brand_name", ""), "brand_split": c.p("ui.brand_split", 2), "footer": c.p("ui.footer", ""), "tagline": c.p("ui.login_tagline", ""), "points": c.p("ui.login_points", []), "place": c.p("ui.login_place", ""), "eyebrow": c.p("ui.login_eyebrow", ""), "acronym": c.p("ui.login_acronym", []), "headline": c.p("ui.login_headline", ""), "badge": c.p("ui.login_badge", ""), "support_phone": c.p("ui.support_phone", ""), "turnstile": c.p("security.turnstile_site_key", "")}
+    from . import sso as SSO
+    return {"build": BUILD, **SSO.public_info(db), "brand": c.p("ui.brand_name", ""), "brand_split": c.p("ui.brand_split", 2), "brand_sub": c.p("ui.brand_sub", "Dashboard"), "brand_by": c.p("ui.brand_by", "by IT Operation Center"), "footer": c.p("ui.footer", ""), "tagline": c.p("ui.login_tagline", ""), "points": c.p("ui.login_points", []), "place": c.p("ui.login_place", ""), "eyebrow": c.p("ui.login_eyebrow", ""), "acronym": c.p("ui.login_acronym", []), "headline": c.p("ui.login_headline", ""), "badge": c.p("ui.login_badge", ""), "support_phone": c.p("ui.support_phone", ""), "turnstile": c.p("security.turnstile_site_key", ""), "side_icon_img": c.p("ui.side_icon_img", ""), "login_icon_img": c.p("ui.login_icon_img", ""), "favicon_img": c.p("ui.favicon_img", ""), "wordmark_light_img": c.p("ui.wordmark_light_img", ""), "wordmark_dark_img": c.p("ui.wordmark_dark_img", ""), "login_bg_img": c.p("ui.login_bg_img", ""), "side_icon_px": c.p("ui.side_icon_px", 48), "side_wm_px": c.p("ui.side_wm_px", 19), "login_icon_px": c.p("ui.login_icon_px", 68), "scale": c.p("ui.scale", 0.90), "accent_light": c.p("ui.accent_light", "#1c5cab"), "accent_dark": c.p("ui.accent_dark", "#6da7ec"), "side_bg": c.p("ui.side_bg", "#0f1b2d"), "card_radius": c.p("ui.card_radius", 14), "default_theme": c.p("ui.default_theme", "auto")}
 
 
 PARAM_MODULE = (("soc.", "soc"), ("net.", "noc"), ("sd.", "servicedesk"))
@@ -40,6 +41,10 @@ PARAM_MODULE = (("soc.", "soc"), ("net.", "noc"), ("sd.", "servicedesk"))
 def _hidden_param(user, key: str) -> bool:
     """Parameter modul (mis. rentang IP internal SOC) hanya dikirim ke role yang boleh membuka modul itu."""
     return any(key.startswith(p) and not can_see(user, m) for p, m in PARAM_MODULE)
+
+
+# pages that only have content when their data source runs: hidden from the menu while that source is switched off
+PAGE_SOURCE = {"kuma": "uptimekuma", "wifi": "ruckus", "xdr": "trendmicro", "cctv": "milestone"}
 
 
 @router.get("/config")
@@ -52,8 +57,10 @@ def config(user: User = Depends(current_user), db: Session = Depends(get_db)):
                "can_write": user.role.can_write, "must_change_pw": user.must_change_pw, "wifi_kill": wifi_calc.can_kill(user, c),
                "uploads": ["*"] if user.role.is_admin else (user.role.uploads or []), "profile": user.profile or "default"},
         "modules": [m for m in c.modules if can_see(user, m["key"])],
+        "idle_modules": [k for k, src in PAGE_SOURCE.items() if src in c.sources and not c.sources[src]["enabled"]],
         "roles": c.roles if (user.role.is_admin or user.role.admin_view) else {user.role_key: c.roles.get(user.role_key)},
-        "shifts": c.shifts, "teams": c.teams, "rotation": P.get("rotation"), "sites": c.sites, "people": c.people,
+        "shifts": c.shifts, "teams": c.teams, "rotation": P.get("rotation"), "sites": c.sites,
+        "people": c.people if can_see(user, "jadwal") else [{k: v for k, v in p.items() if k != "phone"} for p in c.people],   # phone numbers only for roles that open the roster
         "layouts": c.layouts, "profiles": c.profiles, "build": BUILD,
         "formulas": c.formulas, "sla": c.sla, "isps": c.isps,
         "par": {"slaH": c.sla, "target": P["net.target"], "minCov": P["net.min_cov"], "utilPeak": P["net.util_peak"], "utilAvg": P["net.util_avg"]},
@@ -65,7 +72,7 @@ def config(user: User = Depends(current_user), db: Session = Depends(get_db)):
 
 @router.get("/view/{tab}")
 def view(tab: str, d_from: date = Query(alias="from"), d_to: date = Query(alias="to"), shift: int = 0, site: str = "", cmp: bool = False,
-         sensor: str = "", preset: str = "standar", kind: str = "", dstat: str = "", grp: str = "", dtype: str = "", rgrp: str = "", rtech: str = "", risp: str = "", user: User = Depends(current_user), db: Session = Depends(get_db)):
+         sensor: str = "", preset: str = "standar", kind: str = "", dstat: str = "", grp: str = "", dtype: str = "", rgrp: str = "", rtech: str = "", risp: str = "", rkind: str = "", user: User = Depends(current_user), db: Session = Depends(get_db)):
     if not can_see(user, tab):
         raise HTTPException(403, "You have no access to this page")
     c = load_config(db)
@@ -76,7 +83,7 @@ def view(tab: str, d_from: date = Query(alias="from"), d_to: date = Query(alias=
         raise HTTPException(400, f"Rentang maksimal {max_days} hari")
     site = effective_site(user, db) or site  # IT Care (kantor pusat) dan EOS (lokasi sendiri) dikunci ke lokasinya
     flt = views.Filt(d_from, d_to, shift, site, cmp, sensor, kind, dstat, grp, dtype, rgrp, rtech, risp)
-    flt.preset = preset
+    flt.preset, flt.rkind = preset, rkind[:200]
     return views.bundle(db, c, tab, flt, user)
 
 
@@ -138,7 +145,8 @@ def ho_create(body: HoIn, user: User = Depends(require_write), db: Session = Dep
 def ho_close(hid: int, body: HoClose, user: User = Depends(require_write), db: Session = Depends(get_db)):
     c = load_config(db)
     h = db.get(Handover, hid)
-    if not h or not h.is_open:
+    lock = effective_site(user, db)
+    if not h or not h.is_open or (lock and h.site != lock):   # a location-locked account closes only its own location's handovers
         raise HTTPException(404, "Handover not found or already closed")
     if len(body.note.strip()) < c.p("ho.rules")["min_close"]:
         raise HTTPException(422, f"The closing note needs at least {c.p('ho.rules')['min_close']} characters.")

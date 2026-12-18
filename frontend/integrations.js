@@ -201,7 +201,7 @@ document.addEventListener("click", async e => {
       const r = await send("/api/admin/integrations/milestone/test?server=" + encodeURIComponent(nm), {}).catch(er => ({ok: false, msg: er.message})); INT.integrations = null; INT.msg = {ok: r.ok, t: r.msg || "Failed"}; render(false); return; }
     if (a === "test" || a === "sync") { const fm = b.closest("form"); if (fm) { b.disabled = true; b.textContent = "Saving…"; await intSaveIntegration(fm); } }
     if (a === "test") { b.disabled = true; b.textContent = "Testing…"; const r = await send("/api/admin/integrations/" + key + "/test", {}).catch(er => ({ok: false, msg: er.message})); INT.msg = {ok: r.ok, t: r.msg || "Failed"}; render(false); }
-    else if (a === "sync") { b.disabled = true; b.textContent = "Syncing…"; const r = await send("/api/ingest/sync/" + key, {}).catch(er => ({ok: false, msg: er.message})); INT.integrations = null; INT.msg = {ok: r.ok !== false, t: r.ok === false ? r.msg : "Sync finished: " + (r.rows ?? 0) + " rows"}; render(false); }
+    else if (a === "sync") { b.disabled = true; b.textContent = "Syncing…"; const r = await send("/api/ingest/sync/" + key, {}).catch(er => ({ok: false, msg: er.message})); INT.integrations = null; INT.msg = {ok: r.ok !== false, t: r.ok === false ? r.msg : r.started && r.msg ? r.msg : "Sync finished: " + (r.rows ?? 0) + " rows"}; render(false); }
     else if (a === "clear") { if (!confirm("Remove the saved credentials?")) return; await send("/api/admin/integrations/" + key, {clear: [b.dataset.name]}, "PUT"); intDone("integrations", true, "Credentials removed."); }
     else if (a === "keyform") { INT.keyForm = !INT.keyForm && !INT.keyEdit; INT.keyEdit = null; INT.newKey = null; render(false); }
     else if (a === "keyedit") { INT.keyEdit = +id; INT.keyForm = false; INT.newKey = null; INT.msg = null; render(false); }
@@ -260,7 +260,7 @@ function vAudit() {
       <label class="sub">User <select data-f="who"><option value="">All</option>${AUD.users.map(u => `<option ${u === f.who ? "selected" : ""}>${esc(u)}</option>`).join("")}</select></label>
       <input type="search" class="msearch" data-f="q" value="${esc(f.q)}" placeholder="Search activity or user" aria-label="Search">
       <button class="btn" type="submit">Apply</button><button class="btn ghost" type="button" data-int="audreset">Reset</button></form>
-    ${tbl(["Time (WIB)", "User", "Activity"], rows, {tall: true, empty: "No records for this filter."})}
+    ${tbl(["Time (WIB)", "User", "Activity"], rows, {tools: false, tall: true, empty: "No records for this filter."})}
     ${AUD.rows.length < AUD.total ? `<div class="toolbar" style="margin-top:10px"><button class="btn ghost" type="button" data-int="audmore">Show more</button></div>` : ""}`;
 }
 document.addEventListener("click", e => {

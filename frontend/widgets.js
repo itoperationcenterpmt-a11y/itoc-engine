@@ -10,7 +10,7 @@ const WIDGETS = [
   {key: "tk-open", mod: "servicedesk", need: "tk", title: "Open Tickets", desc: "Oldest open tickets and their age", size: "c6",
     html: () => panel("c6", "Open Tickets", V.tk.open + " still open", tbl(["Subject", "Location", "Technician", "Age (days)"], V.tk.openList.slice(0, 10).map(x => [x.subj, x.loc, x.tech, {h: `<span class="${x.age > 3 ? "crit-t" : ""}">${fx(x.age, 1)}</span>`}]), {r: [3], empty: "No open tickets."}))},
   {key: "tk-duration", mod: "servicedesk", need: "tk", title: "Resolution Duration Distribution", desc: "Distribution of ticket resolution time", size: "c4",
-    html: () => panel("c4", "Resolution Duration Distribution", "", hbars(V.tk.durasi.map(x => [x.k, x.n, 0, fmt(x.n) + " · " + pc(x.pct, 0)])))},
+    html: () => panel("c4", "Resolution Duration Distribution", "", hbars(V.tk.durasi.map(x => [x.k, x.n])))},
   {key: "tk-hours", mod: "servicedesk", need: "tk", title: "Tickets per Hour", desc: "Tickets by hour created", size: "c8",
     html: () => panel("c8", "Tickets per Hour", V.tk.peakHour != null ? "Busiest hour " + pad(V.tk.peakHour) + ".00" : "", bars(hrs24(), [{name: "Tickets In", c: "--s1", v: V.tk.hours}], {label: "Tickets per hour"}))},
   {key: "tk-quality", mod: "servicedesk", need: "tk", title: "Data Quality Notes", desc: "Ticket input quality checks", size: "c6",
@@ -43,7 +43,7 @@ function widgetList() {
     D.byKind.forEach(k => {
       const s = slug(k.key) || "x", get = () => V.dev.byKind.find(x => x.key === k.key) || k;
       extra.push({key: "dev-k-" + s, mod: "devices", need: "dev", title: "Devices · " + k.k, desc: "Summary of " + k.k + " (devices, availability, down)", size: "c4",
-        html: () => { const q = get(); return `<section class="panel c4 dom"><header><h2>Devices · ${esc(q.k)}</h2></header><div class="mini">${kpi("Devices", fmt(q.total), "")}${kpi("Availability", q.avail != null ? pc(q.avail, 1) : "-", "", {cls: q.avail != null && q.avail < 0.95 ? "warnv" : ""})}${kpi("Down", fmt(q.down), "", {cls: q.down ? "warnv" : ""})}${kpi("Interface Issue", fmt(q.deg || 0), "")}</div>${go("devices")}</section>`; }});
+        html: () => { const q = get(); return `<section class="panel c4 dom"><header><h2>Devices · ${esc(q.k)}</h2></header><div class="mini">${kpi("Devices", fmt(q.total), "")}${kpi("Availability", q.avail != null ? pc(q.avail, 1) : "-", "", {cls: q.avail != null && q.avail < devTarget() ? "warnv" : ""})}${kpi("Down", fmt(q.down), "", {cls: q.down ? "warnv" : ""})}${kpi("Interface Issue", fmt(q.deg || 0), "")}</div>${go("devices")}</section>`; }});
       extra.push({key: "dev-kl-" + s, mod: "devices", need: "dev", title: "Per Location · " + k.k, desc: "Locations with the most " + k.k + " devices down", size: "c6",
         html: () => panel("c6", "Per Location · " + k.k, "", tbl(["Location", "Devices", "Down", "Availability"], (V.dev.kindLoc[k.key] || []).map(r => [r.k, r.total, {h: r.down ? `<b class="crit-t">${r.down}</b>` : "0"}, {h: `<span class="${availTone(r.avail)}">${r.avail != null ? pc(r.avail, 1) : "-"}</span>`}]), {r: [1, 2, 3], empty: "No data yet."}))});
       extra.push({key: "dev-kd-" + s, mod: "devices", need: "dev", title: "Devices Down · " + k.k, desc: "Longest-down " + k.k + " devices", size: "c6",

@@ -60,7 +60,11 @@ def open_link(token: str, db: Session = Depends(get_db)):
     if not user:
         raise HTTPException(404, "This link is not valid or has expired")
     s = row.spec
-    data, name, mime, _ = make_file(db, cfg, user, s["fmt"], date.fromisoformat(s["from"]), date.fromisoformat(s["to"]), s["shift"], s["site"], s["kind"], s["preset"], s["rgrp"], s["rtech"], s["risp"])
+    if s.get("type") == "shift":                                # a shift report attached to a scheduled message
+        from .. import shift_report as SR
+        data, name, mime = SR.make_file(db, cfg, user, s)
+    else:
+        data, name, mime, _ = make_file(db, cfg, user, s["fmt"], date.fromisoformat(s["from"]), date.fromisoformat(s["to"]), s["shift"], s["site"], s["kind"], s["preset"], s["rgrp"], s["rtech"], s["risp"])
     row.downloads, row.last_used_at = (row.downloads or 0) + 1, cfg.now()
     db.commit()
     return Response(content=data, media_type=mime, headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store", "X-Robots-Tag": "noindex"})

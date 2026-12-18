@@ -9,6 +9,7 @@ from urllib.parse import quote
 from datetime import date, datetime, timedelta
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.orm import Session
+from .calc import sla as SLA
 from . import models as M
 from .store import Config
 
@@ -132,18 +133,18 @@ def d_ticket_trends(db: Session, cfg: Config) -> list[dict]:
     if prev >= 20 and cur >= 1.4 * prev:
         out.append(_ins("ticket_wow", "tickets", "warn", f"Tickets are up {fmt((cur / prev - 1) * 100)}% on the previous week", f"{cur} tickets in the last 7 days against {prev} in the 7 days before. Look for a common cause such as one location or category.", "servicedesk",
                         {"last_7_days": cur, "previous_7_days": prev}))
-    rows = db.execute(select(M.Ticket.resolved_at, M.Ticket.created_at, M.Ticket.onhold_h, M.Ticket.sla_name).where(M.Ticket.resolved_at.is_not(None), M.Ticket.resolved_at >= since)).all()
+    rows = db.execute(select(M.Ticket.resolved_at, M.Ticket.created_at, M.Ticket.onhold_h, M.Ticket.sla_name, M.Ticket.priority, M.Ticket.technician).where(M.Ticket.resolved_at.is_not(None), M.Ticket.resolved_at >= since)).all()
     med, sla = [], []
     for e in ends:
         a, b = _midnight(e - timedelta(days=6)), _midnight(e + timedelta(days=1))
         hrs, ok, tot = [], 0, 0
-        for res, cre, hold, sn in rows:
+        for res, cre, hold, sn, prio, tech in rows:
             if a <= res < b:
-                h = max(0.0, (res - cre).total_seconds() / 3600 - (hold or 0))
-                hrs.append(h)
-                if sn in cfg.sla:
+                hrs.append(max(0.0, (res - cre).total_seconds() / 3600 - (hold or 0)))
+                tgt = SLA.target_of(cfg, sn, prio)[1]
+                if tgt is not None and res >= cre:
                     tot += 1
-                    ok += 1 if h <= cfg.sla[sn] else 0
+                    ok += 1 if SLA.used_hours(cfg, tech, cre, res, hold) <= tgt + 1e-6 else 0
         med.append(statistics.median(hrs) if len(hrs) >= 5 else None)
         sla.append(ok / tot if tot >= 5 else None)
     m = med[-4:]
@@ -153,19 +154,21 @@ def d_ticket_trends(db: Session, cfg: Config) -> list[dict]:
     s = sla[-4:]
     low = float(cfg.p("sd.sla_warn", 0.9) or 0.9)
     if None not in s and s[3] < low and s[0] - s[3] >= 0.05 and s[3] < s[2] <= s[1] + 0.02:
-        out.append(_ins("sla_trend", "tickets", "warn", "Ticket SLA compliance is falling", f"Within SLA fell from {fmt(s[0] * 100, 1)}% to {fmt(s[3] * 100, 1)}% over 4 weeks (target {fmt(low * 100)}%).", "servicedesk", {"weekly_sla": [round(v, 3) for v in s]}))
+        out.append(_ins("sla_trend", "tickets", "warn", "SLA of tickets closed each week is falling", f"Counted by the week a ticket was closed, within SLA went from {fmt(s[0] * 100, 1)}% to {fmt(s[3] * 100, 1)}% over 4 weeks (target {fmt(low * 100)}%). Closing old tickets lowers this figure; the SLA by week of creation is on the Management Summary.", "servicedesk", {"weekly_sla": [round(v, 3) for v in s]}))
     return out
 
 
 def d_sla_risk(db: Session, cfg: Config) -> list[dict]:
     """Open tickets that will pass their SLA target within 2 hours, and the count already past it."""
     now, out, soon, over = cfg.now(), [], [], 0
-    rows = db.execute(select(M.Ticket.id, M.Ticket.site, M.Ticket.sla_name, M.Ticket.created_at, M.Ticket.onhold_h).where(M.Ticket.resolved_at.is_(None), func.lower(func.coalesce(M.Ticket.status, "")).not_in(CLOSED + holding(cfg)))).all()
-    for tid, site, sn, cre, hold in rows:
-        tgt = cfg.sla.get(sn)
+    rows = db.execute(select(M.Ticket.id, M.Ticket.site, M.Ticket.sla_name, M.Ticket.created_at, M.Ticket.onhold_h, M.Ticket.priority, M.Ticket.technician).where(M.Ticket.resolved_at.is_(None), func.lower(func.coalesce(M.Ticket.status, "")).not_in(CLOSED + holding(cfg)))).all()
+    for tid, site, sn, cre, hold, prio, tech in rows:
+        tgt = SLA.target_of(cfg, sn, prio)[1]
         if not tgt:
             continue
-        remain = tgt - ((now - cre).total_seconds() / 3600 - (hold or 0))
+        remain = tgt - SLA.used_hours(cfg, tech, cre, now, hold)
+        if remain >= 0:                                            # time left until the deadline on the wall clock
+            remain = (SLA.due_at(cfg, tech, cre, tgt, hold) - now).total_seconds() / 3600
         if remain < 0:
             over += 1
         elif remain <= 2:
@@ -555,7 +558,7 @@ def d_data_quality(db: Session, cfg: Config) -> list[dict]:
         out.append(_ins(f"dq_prtg:{y}", "data", "warn", "PRTG data for yesterday is incomplete", f"{got} of {n_sensor * 24} expected hourly readings ({fmt(got / (n_sensor * 24) * 100)}%). Link availability for that day may be misstated.", "kelengkapan", {"readings": got, "expected": n_sensor * 24}))
     bad = [s.label for s in db.scalars(select(M.DataSource).where(M.DataSource.enabled.is_(True), M.DataSource.mode == "api", M.DataSource.last_error.is_not(None)))]
     if bad:
-        out.append(_ins("dq_sources", "data", "crit", f"{len(bad)} data sources are failing", ", ".join(bad[:5]) + ". Numbers from these sources are no longer updating. See Admin > System > Source Status.", "kelengkapan", {"sources": len(bad)}))
+        out.append(_ins("dq_sources", "data", "crit", f"{len(bad)} data source{'s are' if len(bad) > 1 else ' is'} failing", ", ".join(bad[:5]) + ". Numbers from these sources are no longer updating. See Admin > Data Sources > Source Status.", "kelengkapan", {"sources": len(bad)}))
     unmapped = db.scalar(select(func.count()).select_from(M.ZbxLocMap).where(M.ZbxLocMap.site.is_(None)))
     if unmapped:
         out.append(_ins("dq_unmapped", "data", "info", f"{unmapped} Zabbix location codes are not mapped", "Devices with these codes are left out of per-location totals. Map them in Admin > Data Sources > Mapping.", "devices", {"codes": unmapped}))
@@ -600,12 +603,13 @@ def rankings(db: Session, cfg: Config) -> dict:
     today = cfg.now().date()
     name = _sensor_names(db)
     ser = _daily_down(db, today - timedelta(days=30), today + timedelta(days=1))
+    span30 = max(86400.0, (cfg.now() - _midnight(today - timedelta(days=30))).total_seconds())   # the window runs from 30 days ago midnight to now, not 30 days
     ev = {sid: n for sid, n in db.execute(select(M.PrtgEvent.sensor_id, func.count()).where(M.PrtgEvent.start_at >= _midnight(today - timedelta(days=30))).group_by(M.PrtgEvent.sensor_id))}
     links = []
     for sid, s in ser.items():
         mins, n = sum(s.values()), ev.get(sid, 0)
         if mins > 0 or n:
-            links.append({"name": name.get(sid, sid), "downMin": round(mins), "events": n, "avail": round(1 - mins * 60 / (30 * 86400), 5), "score": round(mins * (1 + 0.1 * n))})
+            links.append({"name": name.get(sid, sid), "downMin": round(mins), "events": n, "avail": round(max(0.0, 1 - mins * 60 / span30), 5), "score": round(mins * (1 + 0.1 * n))})
     links.sort(key=lambda r: -r["score"])
     maint = {h for (h,) in db.execute(select(M.ZbxHost.hostid).where(M.ZbxHost.status == "maintenance"))}
     now = cfg.now()
@@ -617,10 +621,23 @@ def rankings(db: Session, cfg: Config) -> dict:
 
 def site_health(db: Session, cfg: Config) -> list[dict]:
     """Health score 0 to 100 per location: link availability 45%, device availability 35%, ticket load 20% (open tickets past SLA). Worst first."""
+    from .calc.devices import _alias_map
+    from .calc import zbx_isp as ZBXISP
     today, now = cfg.now().date(), cfg.now()
     site_of = _site_of(db)
+    amap = _alias_map(db)
     sites = [s.name for s in db.scalars(select(M.Site).where(M.Site.active.is_(True)))]
-    dev = {s.id: s.device for s in db.scalars(select(M.PrtgSensor).where(M.PrtgSensor.active.is_(True)))}
+    norm_site = lambda raw: amap.get((raw or "").strip().lower()) or next((s for s in sites if s.lower() == (raw or "").strip().lower()), None)
+    since = today - timedelta(days=7)
+    seen = set(db.scalars(select(M.PrtgHourly.sensor_id).where(M.PrtgHourly.ts >= datetime(since.year, since.month, since.day), M.PrtgHourly.seen.is_(True)).distinct()))
+    seen |= set(db.scalars(select(M.PrtgDaily.sensor_id).where(M.PrtgDaily.day >= since).distinct()))
+    dev = {}
+    for s in db.scalars(select(M.PrtgSensor).where(M.PrtgSensor.active.is_(True))):
+        if s.id not in seen:                          # no data is not the same as no downtime: such a location falls back to the live Zabbix ISP figure
+            continue
+        ns = norm_site(s.device) or s.device
+        if ns:
+            dev[s.id] = ns
     nsens: dict = {}
     for d in dev.values():
         nsens[d] = nsens.get(d, 0) + 1
@@ -628,6 +645,9 @@ def site_health(db: Session, cfg: Config) -> list[dict]:
     for sid, s in _daily_down(db, today - timedelta(days=7), today + timedelta(days=1)).items():
         if sid in dev:
             down[dev[sid]] = down.get(dev[sid], 0) + sum(s.values())
+    # Supplement with live Zabbix ISP-* availability per location when PRTG has no mapped sensor
+    zisp = ZBXISP.build(db, cfg, today - timedelta(days=6), today)
+    zisp_avail = {r["k"]: r["avail"] for r in zisp.get("byLoc", []) if r.get("avail") is not None}
     tot: dict = {}
     dn: dict = {}
     for code, status in db.execute(select(M.ZbxHost.code, M.ZbxHost.status)):
@@ -636,16 +656,18 @@ def site_health(db: Session, cfg: Config) -> list[dict]:
             tot[s] = tot.get(s, 0) + 1
             dn[s] = dn.get(s, 0) + (1 if status == "down" else 0)
     over: dict = {}
-    for site, sn, cre, hold in db.execute(select(M.Ticket.site, M.Ticket.sla_name, M.Ticket.created_at, M.Ticket.onhold_h).where(M.Ticket.resolved_at.is_(None), func.lower(func.coalesce(M.Ticket.status, "")).not_in(CLOSED + holding(cfg)))):
-        t = cfg.sla.get(sn)
-        if t and (now - cre).total_seconds() / 3600 - (hold or 0) > t:
-            over[site] = over.get(site, 0) + 1
+    for site, sn, cre, hold, prio, tech in db.execute(select(M.Ticket.site, M.Ticket.sla_name, M.Ticket.created_at, M.Ticket.onhold_h, M.Ticket.priority, M.Ticket.technician).where(M.Ticket.resolved_at.is_(None), func.lower(func.coalesce(M.Ticket.status, "")).not_in(CLOSED + holding(cfg)))):
+        ns = norm_site(site) or site
+        t = SLA.target_of(cfg, sn, prio)[1]
+        if ns and t and SLA.used_hours(cfg, tech, cre, now, hold) > t:
+            over[ns] = over.get(ns, 0) + 1
+    span7 = max(86400.0, (cfg.now() - _midnight(today - timedelta(days=7))).total_seconds())    # 7 full days plus today so far, the same days the downtime was summed over
     clip = lambda v: max(0.0, min(100.0, v))
     out = []
     for s in sites:
-        if s not in nsens and s not in tot and s not in over:
+        if s not in nsens and s not in zisp_avail and s not in tot and s not in over:
             continue
-        la = 1 - down.get(s, 0) * 60 / (nsens[s] * 7 * 86400) if s in nsens else None
+        la = max(0.0, 1 - down.get(s, 0) * 60 / (nsens[s] * span7)) if s in nsens else zisp_avail.get(s)
         da = 1 - dn.get(s, 0) / tot[s] if tot.get(s) else None
         parts = [(clip((la - 0.95) / 0.05 * 100) if la is not None else None, 45), (clip((da - 0.7) / 0.3 * 100) if da is not None else None, 35), (clip(100 - over.get(s, 0) * 10), 20)]
         w = sum(p[1] for p in parts if p[0] is not None)
@@ -655,7 +677,7 @@ def site_health(db: Session, cfg: Config) -> list[dict]:
 
 
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"]
-KINDS_NOC = {"links", "capacity", "devices", "wifi", "cctv", "correlation"}
+KINDS_NOC = {"links", "capacity", "devices", "wifi", "cctv", "correlation", "network"}   # "network" = Zabbix ISP findings
 KINDS_SOC = {"security"}
 # Text of the shift summary: Indonesian, because it is pasted into WhatsApp where the team writes Indonesian.
 TXT = {
@@ -920,7 +942,7 @@ def _link_lines(cfg: Config, t: dict, scope: str, day: date | None, kind: str, s
 
 
 AREA_KINDS = ("cctv", "wifi", "device", "link", "isp")           # one area each: status, key figures, the worst items, findings; all branches or one branch
-AREA_FINDINGS = {"cctv": {"cctv"}, "wifi": {"wifi"}, "device": {"devices"}, "link": {"links", "capacity"}, "isp": {"links", "capacity"}}
+AREA_FINDINGS = {"cctv": {"cctv"}, "wifi": {"wifi"}, "device": {"devices"}, "link": {"links", "capacity", "network"}, "isp": {"links", "capacity", "network"}}
 
 
 def _findings_lines(db: Session, t: dict, a: datetime, end: datetime, kinds: set, site: str, f_max: int) -> list[str]:
@@ -1116,7 +1138,8 @@ def _summary(db: Session, cfg: Config, scope: str, day: date | None, kind: str, 
     noc, soc = kind in ("full", "noc"), kind in ("full", "soc")
     L = _head_lines(cfg, t, head, a, b, end, now, label, live, scope)
 
-    rows = db.scalars(select(M.Insight).where(M.Insight.first_seen < end, or_(M.Insight.resolved_at.is_(None), M.Insight.resolved_at > a), M.Insight.status != "dismissed")
+    ins_cond = (M.Insight.resolved_at.is_(None),) if live else (M.Insight.first_seen < end, or_(M.Insight.resolved_at.is_(None), M.Insight.resolved_at > a))
+    rows = db.scalars(select(M.Insight).where(*ins_cond, M.Insight.status != "dismissed")
                       .order_by(M.Insight.severity, M.Insight.last_seen.desc()).limit(120)).all()
     seen, pick = set(), []
     for r in rows:                                              # the same title can appear for more than one key

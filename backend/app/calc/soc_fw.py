@@ -81,7 +81,7 @@ def site_map(db, fws) -> dict:
 def build(db, cfg, a, b, site: str = "") -> dict:
     rows = db.scalars(select(SocFwDay).where(SocFwDay.day >= a, SocFwDay.day <= b)).all()
     first, last = db.execute(select(func.min(SocFwDay.day), func.max(SocFwDay.day))).one()
-    allfw = sorted({r.fw for r in db.scalars(select(SocFwDay))}) if rows or first else []
+    allfw = list(db.scalars(select(SocFwDay.fw).distinct().order_by(SocFwDay.fw))) if rows or first else []
     smap = {k: canon(cfg, v) if v else v for k, v in site_map(db, allfw).items()}
     want = canon(cfg, site) if site else ""
     fw: dict = {}
@@ -111,7 +111,8 @@ def build(db, cfg, a, b, site: str = "") -> dict:
         x["days"].add(r.day)
         if r.bytes and (x["tfrom"] is None or r.day < x["tfrom"]):
             x["tfrom"] = r.day
-        d = daily.setdefault(r.day, {"critical": 0, "high": 0, "other": 0, "bytes": 0, "sessions": 0, "blocked": 0})
+        d = daily.setdefault(r.day, {"critical": 0, "high": 0, "other": 0, "bytes": 0, "sessions": 0, "blocked": 0, "fwN": 0})
+        d["fwN"] += 1                                          # firewalls that reported this day
         d["bytes"] += r.bytes
         d["sessions"] += r.sessions
         d["blocked"] += sum(v for k, v in r.act.items() if k not in PASS)
@@ -120,7 +121,7 @@ def build(db, cfg, a, b, site: str = "") -> dict:
         d["other"] += n - r.sev.get("critical", 0) - r.sev.get("high", 0)
     days, d = [], a
     while d <= b:
-        days.append({"date": d.isoformat(), **daily.get(d, {"critical": 0, "high": 0, "other": 0, "bytes": 0, "sessions": 0, "blocked": 0})})
+        days.append({"date": d.isoformat(), **daily.get(d, {"critical": 0, "high": 0, "other": 0, "bytes": 0, "sessions": 0, "blocked": 0, "fwN": 0})})
         d += timedelta(days=1)
     by_site: dict = {}
     for x in fw.values():
@@ -135,5 +136,5 @@ def build(db, cfg, a, b, site: str = "") -> dict:
     return {"from": first.isoformat() if first else None, "to": last.isoformat() if last else None, "site": site, "nFw": len(fw), "days": days,
             "total": {"events": tot("events"), "ch": tot("crit") + tot("high"), "crit": tot("crit"), "blocked": tot("blocked"), "bytes": tot("bytes"), "sessions": tot("sessions")},
             "span": (b - a).days + 1, "cat": top(agg["cat"]), "typ": top(agg["typ"]), "app": top(agg["app"]), "src": top(agg["src"], 15), "acat": top(agg["acat"], 10), "urlc": top(agg["urlc"], 12), "webu": top(agg["webu"], 15), "webTotal": sum(agg["urlc"].values()), "progress": progress(db, cfg),
-            "detailFrom": min((r.day.isoformat() for r in rows if r.urlc or r.acat), default=None), "sev": top(agg["sev"], 6), "act": top(agg["act"], 8), "dayN": len({r.day for r in rows}), "fw": sorted(({**x, "days": len(x["days"]), "tfrom": x["tfrom"].isoformat() if x["tfrom"] else None} for x in fw.values()), key=lambda x: -(x["crit"] * 1000 + x["high"] * 10 + x["events"] / 1e6)),
+            "detailFrom": min((r.day.isoformat() for r in rows if r.urlc or r.acat), default=None), "sev": top(agg["sev"], 6), "act": top(agg["act"], 8), "dayN": len({r.day for r in rows if not want or smap.get(r.fw) == want}), "fw": sorted(({**x, "days": len(x["days"]), "tfrom": x["tfrom"].isoformat() if x["tfrom"] else None} for x in fw.values()), key=lambda x: -(x["crit"] * 1000 + x["high"] * 10 + x["events"] / 1e6)),
             "bySite": sorted(by_site.values(), key=lambda s: -s["ch"]), "unmapped": sorted(fw_ for fw_, s in smap.items() if not s)}

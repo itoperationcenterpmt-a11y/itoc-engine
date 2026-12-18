@@ -23,11 +23,20 @@ const hm = ms => { const d = new Date(ms); return pad(d.getUTCHours()) + ":" + p
 /* Session = HttpOnly cookie from the server (not readable by JavaScript). The X-Requested-With header is required for data changes (CSRF protection). */
 async function api(path, o = {}) {
   const h = Object.assign({"X-Requested-With": "itoc"}, o.body && !(o.body instanceof FormData) ? {"Content-Type": "application/json"} : {});
-  const r = await fetch(path, Object.assign({credentials: "same-origin"}, o, {headers: h}));
-  const j = (r.headers.get("content-type") || "").includes("json") ? await r.json() : null;
+  let r, j = null;
+  try { r = await fetch(path, Object.assign({credentials: "same-origin"}, o, {headers: h})); }
+  catch (_) { throw new Error("Can't reach the server. Check your connection."); }
+  if ((r.headers.get("content-type") || "").includes("json")) { try { j = await r.json(); } catch (_) { if (r.ok) throw new Error("The server sent a response that could not be read."); } }
   if (r.status === 401 && !path.startsWith("/api/auth/login")) { logout(j && j.detail); throw new Error("Sesi berakhir"); }
-  if (!r.ok) throw new Error(j ? (typeof j.detail === "string" ? j.detail : (j.detail || []).map(x => x.msg || x).join("; ")) : r.statusText);
+  if (!r.ok) throw new Error(apiErr(r, j));
   return j;
+}
+/* readable error text: a plain detail, FastAPI 422 details as "field: message", otherwise the HTTP status */
+function apiErr(r, j) {
+  const d = j && j.detail;
+  if (typeof d === "string" && d.trim()) return d;
+  if (Array.isArray(d) && d.length) return d.map(x => { if (!x || typeof x !== "object") return String(x); const f = (x.loc || []).filter(p => !["body", "query", "path"].includes(p)).join("."); return (f ? f + ": " : "") + (x.msg || "invalid value"); }).join("; ");
+  return r.statusText || "Server error (HTTP " + r.status + ")";
 }
 const send = (path, body, method = "POST") => api(path, {method, body: body instanceof FormData ? body : JSON.stringify(body)});
 
@@ -46,6 +55,48 @@ function applyConfig(c) {
   RUMUS = Object.fromEntries(c.formulas.map(f => [f.key, f.text]));
   GROUPS = (P.personel || {}).groups || []; BRAND = P["ui.brand_name"] || BRAND; BSPLIT = +P["ui.brand_split"] || BSPLIT; FOOT = P["ui.footer"] || FOOT;
   DIMS = P["sd.dims"]; NST = P["net.status_labels"]; UST = P["net.util_labels"];
+  applyAppearance(P);
+}
+function applyAppearance(P) {
+  if (!P) return;
+  const r = document.documentElement;
+  const sc = +P["ui.scale"];
+  if (sc >= 0.75 && sc <= 1.15) r.style.setProperty("--ui-scale", String(sc));
+  const si = +P["ui.side_icon_px"];
+  if (si >= 24 && si <= 80) r.style.setProperty("--side-ico", si + "px");
+  const swm = +P["ui.side_wm_px"];
+  if (swm >= 10 && swm <= 40) r.style.setProperty("--side-wm", swm + "px");
+  const li = +P["ui.login_icon_px"];
+  if (li >= 32 && li <= 120) r.style.setProperty("--login-ico", li + "px");
+  const rad = +P["ui.card_radius"];
+  if (rad >= 4 && rad <= 24) r.style.setProperty("--rad", rad + "px");
+  const al = String(P["ui.accent_light"] || "").trim();
+  if (/^#[0-9a-f]{6}$/i.test(al)) r.style.setProperty("--accent-light", al);
+  const ad = String(P["ui.accent_dark"] || "").trim();
+  if (/^#[0-9a-f]{6}$/i.test(ad)) r.style.setProperty("--accent-dark", ad);
+  const sb = String(P["ui.side_bg"] || "").trim();
+  if (/^#[0-9a-f]{6}$/i.test(sb)) r.style.setProperty("--side-bg", sb);
+  const lbg = String(P["ui.login_bg_img"] || "").trim();
+  if (lbg) r.style.setProperty("--login-bg", `url("${lbg.replace(/"/g, '\\"')}")`);
+  else r.style.removeProperty("--login-bg");
+  const sideImg = String(P["ui.side_icon_img"] || "").trim();
+  const loginImg = String(P["ui.login_icon_img"] || "").trim();
+  const wmL = String(P["ui.wordmark_light_img"] || "").trim();
+  const wmD = String(P["ui.wordmark_dark_img"] || "").trim();
+  document.querySelectorAll(".brand .g2, #wallBar .wbrand img").forEach(img => { img.src = sideImg || "assets/tera-icon-rev.png"; });
+  document.querySelectorAll(".wm-c, .lk-wm.lg-l").forEach(img => { img.src = wmL || "assets/tera-wordmark-col.svg"; });
+  document.querySelectorAll(".wm-r, .lk-wm.lg-d").forEach(img => { img.src = wmD || wmL || "assets/tera-wordmark-rev.svg"; });
+  document.querySelectorAll(".lk-ic.lg-l").forEach(img => { img.src = loginImg || "assets/tera-icon-col.png"; });
+  document.querySelectorAll(".lk-ic.lg-d").forEach(img => { img.src = sideImg || loginImg || "assets/tera-icon-rev.png"; });
+  if (P["ui.brand_sub"] !== undefined) document.querySelectorAll(".brand .bprod").forEach(el => { el.textContent = String(P["ui.brand_sub"] || ""); });
+  if (P["ui.brand_by"] !== undefined) document.querySelectorAll(".brand .bby").forEach(el => { el.textContent = String(P["ui.brand_by"] || ""); });
+  const favImg = String(P["ui.favicon_img"] || "").trim();
+  const fav = document.querySelector('link[rel="icon"]');
+  if (fav) fav.href = favImg || "assets/tera-favicon.png";
+  const dt = String(P["ui.default_theme"] || "auto");
+  try {
+    if (!localStorage.getItem("itoc.theme") && (dt === "light" || dt === "dark")) r.dataset.theme = dt;
+  } catch (_) {}
 }
 const SHIFTS = () => [...CFG.shifts].sort((a, b) => a.start - b.start);
 const shiftOf = h => { const L = SHIFTS(); let cur = L[L.length - 1]; for (const s of L) if (h >= s.start) cur = s; return cur.no; };
@@ -78,13 +129,17 @@ function readHash() {
   const p = new URLSearchParams(q || ""); setPreset(p.get("p") || CFG.params["ui.default_preset"]);
   if (p.get("dari") && p.get("sampai") && !p.get("p")) { S.preset = ""; S.from = p.get("dari"); S.to = p.get("sampai"); }
   S.sf = +p.get("shift") || 0; S.site = CFG.me.site || p.get("lokasi") || ""; S.cmp = p.get("banding") === "1";
-  if (S.tab === "insight" && p.get("ins") === "summary") { S.insTab = "summary"; S.sumScope = p.get("scope") || "duty"; S.sumDay = p.get("day") || ""; S.sumKind = p.get("kind") || "full"; S.sumSite = p.get("site") || ""; S.sumText = ""; S.sumPending = true; }       // link shared from the shift summary
+  if (S.tab === "insight" && p.get("ins") === "summary") { S.insTab = "summary"; S.sumScope = p.get("scope") || "duty"; S.sumDay = p.get("day") || ""; S.sumKind = p.get("kind") || "full"; S.sumSite = p.get("site") || ""; S.sumText = ""; S.sumPending = true; }       // link shared from the Quick Summary
+  if (S.tab === "insight" && p.get("ins") === "report") { S.insTab = "report"; S.repScope = p.get("scope") || ""; S.repDay = p.get("day") || ""; S.repArea = p.get("area") || "itoc"; S.repAud = p.get("aud") || "ops"; S.repSite = p.get("site") || ""; S.repText = undefined; S.repErr = ""; }       // link shared from the Duty Report
 }
 function writeHash() {
   const p = new URLSearchParams(); if (S.preset) p.set("p", S.preset); else { p.set("dari", S.from); p.set("sampai", S.to); }
   if (S.sf) p.set("shift", S.sf); if (S.site) p.set("lokasi", S.site); if (S.cmp) p.set("banding", "1");
   if (S.tab === "insight" && S.insTab === "summary") { p.set("ins", "summary"); p.set("scope", S.sumScope || "duty"); p.set("kind", S.sumKind || "full"); if (S.sumDay && !["24h", "7d", "30d"].includes(S.sumScope || "duty")) p.set("day", S.sumDay); if (["eos", "cctv", "wifi", "device", "link", "isp"].includes(S.sumKind) && S.sumSite) p.set("site", S.sumSite); }
-  history.replaceState(null, "", "#" + S.tab + "?" + p.toString());
+  if (S.tab === "insight" && S.insTab === "report" && typeof repQ === "function") { const r = repQ(); r.delete("note"); r.set("aud", r.get("audience")); r.delete("audience"); r.set("ins", "report"); r.forEach((v, k) => p.set(k, v)); }
+  // a new page gets its own history entry so Back returns to the previous page; filter changes and the wall rotation do not pile up entries
+  const here = location.hash.slice(1).split("?")[0];
+  history[here && here !== S.tab && !(typeof WALL !== "undefined" && WALL.on) ? "pushState" : "replaceState"](null, "", "#" + S.tab + "?" + p.toString());
 }
 const nDays = () => Math.round((dayMs(S.to) - dayMs(S.from)) / 864e5) + 1;
 const prevRange = () => ({from: addDays(S.from, -nDays()), to: addDays(S.from, -1)});

@@ -105,6 +105,11 @@ def _top_jobs(c: dict, cfg: Config, cur: dict, now: datetime, yesterday: date, l
             jobs.append((f"Top {m:%Y-%m}", max(m, lower), _month_end(m), "month"))
     return jobs
 
+def _run_report(cl: httpx.Client, base: str, key: str, typ: str, aggs: list[str], vals: list[str], q: str, topn: int, rng: tuple[str, str], wait_s: int = 300) -> list[dict]:
+    fn = PA.run_threat_agg if typ == "threat" else PA.run_dynamic
+    return fn(cl, base, key, aggs, vals, "", q, topn, wait_s=wait_s, rng=rng) if typ == "threat" else fn(cl, base, key, typ, aggs, vals, "", q, topn, wait_s=wait_s, rng=rng)
+
+
 def sync_api(db: Session, cfg: Config, src: DataSource) -> tuple[int, str]:
     c = src.config or {}
     user, pw = vault.cred(db, "pano.user", c.get("user_env", "PANO_USER")), vault.cred(db, "pano.pass", c.get("pass_env", "PANO_PASS"))
@@ -135,7 +140,11 @@ def sync_api(db: Session, cfg: Config, src: DataSource) -> tuple[int, str]:
                 reports = {}
                 rng = (d.strftime("%Y/%m/%d 00:00:00"), d.strftime("%Y/%m/%d 23:59:59"))
                 for k, typ, aggs, vals, q, topn, fmt in DAILY:
-                    recs = PA.run_dynamic(cl, c["base_url"], key, typ, aggs, vals, "", "", topn, rng=rng)
+                    try:
+                        recs = _run_report(cl, c["base_url"], key, typ, aggs, vals, "", topn, rng)
+                    except PA.ReportFailed as e:                       # the rest of the day is still stored; the reason shows in the sync message and Source Status
+                        notes.append(f"{k} {d.isoformat()}: {e}")
+                        recs = []
                     reports[k] = _numeric(k, [fmt(r, d.strftime("%Y-%m-%d 00:00:00")) for r in recs])
                 b = _model(db, cfg, d, reports, f"Panorama API · {d.isoformat()}", True)
                 if b is not None:
@@ -149,7 +158,11 @@ def sync_api(db: Session, cfg: Config, src: DataSource) -> tuple[int, str]:
             try:                                                      # hari ini sampai saat ini (sementara): diganti tiap sinkron, lalu digantikan data harian lengkap esok hari
                 reports, rng = {}, (today.strftime("%Y/%m/%d 00:00:00"), now.strftime("%Y/%m/%d %H:%M:%S"))
                 for k, typ, aggs, vals, q, topn, fmt in DAILY:
-                    recs = PA.run_dynamic(cl, c["base_url"], key, typ, aggs, vals, "", "", topn, rng=rng)
+                    try:
+                        recs = _run_report(cl, c["base_url"], key, typ, aggs, vals, "", topn, rng)
+                    except PA.ReportFailed as e:
+                        notes.append(f"{k} today: {e}")
+                        recs = []
                     reports[k] = _numeric(k, [fmt(r, today.strftime("%Y-%m-%d 00:00:00")) for r in recs])
                 if any(reports.values()):
                     for old in db.scalars(select(SocBatch).where(SocBatch.file_name == PARTIAL)):
@@ -170,7 +183,7 @@ def sync_api(db: Session, cfg: Config, src: DataSource) -> tuple[int, str]:
                 reports = {}
                 for k, typ, aggs, vals, q, topn, fmt in TOP:
                     q = q.replace("{internal}", str(cfg.p("soc.internal_range") or ""))
-                    recs = PA.run_dynamic(cl, c["base_url"], key, typ, aggs, vals, "", q, int(c.get("top_n", topn)) if topn <= 500 else topn, rng=rng, wait_s=int(c.get("top_wait_s", 600)))
+                    recs = _run_report(cl, c["base_url"], key, typ, aggs, vals, q, int(c.get("top_n", topn)) if topn <= 500 else topn, rng, wait_s=int(c.get("top_wait_s", 600)))
                     reports[k] = _numeric(k, [fmt(r) for r in recs])
                 for old in db.scalars(select(SocBatch).where(SocBatch.file_name == "Panorama API · " + label)):
                     db.delete(old)                                   # hanya batch API dengan label yang sama; impor manual tidak pernah dihapus

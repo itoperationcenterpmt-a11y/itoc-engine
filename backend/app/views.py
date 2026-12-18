@@ -1,13 +1,13 @@
 """Satu bundel data per halaman. Frontend hanya merender; semua angka dihitung di sini."""
 from datetime import date, datetime, timedelta
-from sqlalchemy import select, func
+from sqlalchemy import select, func, or_
 from sqlalchemy.orm import Session
 from . import models as M
 from .store import Config, cached
 from .timeutil import ms
 from .calc import servicedesk as SD, network as NET, soc as SOC, devices as DEV, wifi as WIFI, xdr as XDR, cctv as CCTV, soc_fw as SOCFW, insight as INSIGHT, viz as VIZ, kuma as KUMA, zbx_isp as ZBXISP
 from .calc.common import iso
-from .security import can_see, locked_pages
+from .security import can_see, effective_site, locked_pages
 
 
 class Filt:
@@ -43,14 +43,51 @@ def _canon_counts(db, counts: dict) -> dict:
 
 def _tk(db, cfg: Config, a: date, b: date, shift: int, site: str, group: str = "", tech: str = "", with_list: bool = False):
     def run():
-        q = select(M.Ticket).where(M.Ticket.created_at >= datetime.combine(a, datetime.min.time()),
-                                   M.Ticket.created_at < datetime.combine(b, datetime.min.time()) + timedelta(days=1))
+        t0, t1 = cfg.clock.bounds(a, b, shift)                  # with a shift: duty days (the night shift runs past midnight)
+        q = select(M.Ticket).where(M.Ticket.created_at >= t0, M.Ticket.created_at < t1)
         if site:
             q = q.where(_tsite(db, site))
         rows = SD.as_rows(db.scalars(q.order_by(M.Ticket.created_at)))
         ppl = [p for p in cfg.people if not site or not p["branch"] or p["branch"] == site]
-        return SD.calc(rows, cfg, a, b, shift, ppl, only_group=group, only_tech=tech, with_list=with_list)
+        R = SD.calc(rows, cfg, a, b, shift, ppl, only_group=group, only_tech=tech, with_list=with_list)
+        cq = select(func.count()).select_from(M.Ticket).where(M.Ticket.resolved_at.is_(None), func.lower(func.coalesce(M.Ticket.status, "")).not_in([c.lower() for c in cfg.p("sd.closed_statuses") or []]))
+        if site:
+            cq = cq.where(_tsite(db, site))
+        R["backlogAll"] = db.scalar(cq) or 0                       # open now, whatever the period: the period figures only count tickets created inside it
+        oq = select(M.Ticket.created_at).where(M.Ticket.resolved_at.is_(None), func.lower(func.coalesce(M.Ticket.status, "")).not_in([c.lower() for c in cfg.p("sd.closed_statuses") or []]))
+        if site:
+            oq = oq.where(_tsite(db, site))
+        now_ = cfg.now()
+        ages = [(now_ - c).total_seconds() / 86400 for (c,) in db.execute(oq)]
+        R["openAges"] = {"b": [sum(1 for x in ages if lo <= x < hi) for lo, hi in ((0, 1), (1, 3), (3, 7), (7, 1e9))], "oldest": max(ages) if ages else None}
+        return R
     return cached(("tk", a, b, shift, site, group, tech, with_list), run)
+
+
+def _inc_sum(db, a: date, b: date, site: str) -> dict:
+    """Major incidents for the Management Summary: started in the period, open right now, resolved in the period and how long that took."""
+    base = select(M.MajorIncident)
+    if site:
+        base = base.where(or_(M.MajorIncident.site == site, M.MajorIncident.site.is_(None)))
+    lo, hi = datetime.combine(a, datetime.min.time()), datetime.combine(b, datetime.min.time()) + timedelta(days=1)
+    inc = list(db.scalars(base.where(M.MajorIncident.started_at >= lo, M.MajorIncident.started_at < hi)))
+    done = list(db.scalars(base.where(M.MajorIncident.resolved_at >= lo, M.MajorIncident.resolved_at < hi)))      # resolved inside the period, whenever it started
+    hrs = [max(0.0, (i.resolved_at - i.started_at).total_seconds() / 3600) for i in done]
+    open_now = db.scalar(select(func.count()).select_from(base.where(M.MajorIncident.status != "resolved").subquery())) or 0
+    return {"started": len(inc), "resolved": len(done), "openNow": open_now, "sev1": sum(1 for i in inc if i.severity == "sev1"), "avgH": sum(hrs) / len(hrs) if hrs else None}
+
+
+def sla_weekly(db, cfg: Config, end: date, shift: int, site: str, weeks: int = 8) -> list[dict]:
+    """Ticket SLA per 7-day window ending at the last day of the filter, oldest first. Same calculation as the headline figure."""
+    end = min(end, cfg.now().date())
+    out = []
+    for i in range(weeks - 1, -1, -1):
+        b = end - timedelta(days=7 * i)
+        a = b - timedelta(days=6)
+        t = _tk(db, cfg, a, b, shift, site)
+        rated = t["slaIn"] + t["slaOut"]
+        out.append({"from": iso(a), "to": iso(b), "n": t["n"], "pct": t["slaPct"] if rated >= 5 else None})   # under 5 rated tickets says nothing
+    return out
 
 
 def _net_base(db, cfg, a, b, shift, site):
@@ -65,8 +102,49 @@ def _soc(db, cfg, a, b):
     def run():
         m = SOC.merged(db, a, b)
         return {"R": SOC.calc(m[0], cfg, a, b), "chk": SOC.check(db, cfg, a, b, m), "dup": {k: v for k, v in m[2].items() if a.isoformat() <= k <= b.isoformat()},
-                "batches": m[3]}
+                "repl": {k: v for k, v in m[4].items() if a.isoformat() <= k <= b.isoformat()}, "batches": m[3]}
     return cached(("soc", a, b), run)
+
+
+def _dev(db, cfg, st, dkind, dstat, full, grp="", dtype=""):
+    return cached(("dev", st, dkind, dstat, bool(full), grp, dtype), lambda: DEV.build(db, cfg, st, dkind, dstat, full=full, grp=grp, dtype=dtype))
+
+
+def _dev_hist(db, cfg, a, b, st, dkind, dtype="", grp=""):
+    return cached(("devh", a, b, st, dkind, dtype, grp), lambda: DEV.history(db, cfg, a, b, st, dkind, dtype, grp=grp))
+
+
+def _xdr(db, cfg, a, b, sev=""):
+    return cached(("xdr", a, b, sev), lambda: XDR.build(db, cfg, a, b, sev))
+
+
+def _cctv(db, cfg, grp="", dtype="", dstat="", kind="", full=False):
+    return cached(("cctv", grp, dtype, dstat, kind, bool(full)), lambda: CCTV.build(db, cfg, grp, dtype, dstat, kind) if full else CCTV.build(db, cfg, full=False))
+
+
+def _wifi(db, cfg, user, zone="", ssid="", band="", site="", a=None, b=None, light=False):
+    rk = "" if light else user.role_key
+    return cached(("wifi", rk, zone, ssid, band, site, a, b, bool(light)), lambda: WIFI.build(db, cfg, user, site=site, light=True) if light else WIFI.build(db, cfg, user, zone=zone, ssid=ssid, band=band, site=site, a=a, b=b))
+
+
+def _kuma(db, cfg, a, b, st):
+    return cached(("kuma", a, b, st), lambda: KUMA.build(db, cfg, a, b, st))
+
+
+def _zbx_isp(db, cfg, a, b, st, full=False):
+    return cached(("zbx_isp", a, b, st, bool(full)), lambda: ZBXISP.build(db, cfg, a, b, st, full=full))
+
+
+def _socfw(db, cfg, a, b, st):
+    return cached(("socfw", a, b, st), lambda: SOCFW.build(db, cfg, a, b, st))
+
+
+def _viz(db, cfg, a, b, st):
+    return cached(("viz", a, b, st), lambda: VIZ.build(db, cfg, a, b, _tsite(db, st) if st else None, site=st))
+
+
+def _insight(db, cfg, full, site, locked, no_sec):
+    return cached(("ins", bool(full), site, bool(locked), bool(no_sec)), lambda: INSIGHT.build(db, cfg, full=full, site=site, locked=locked, no_sec=no_sec))
 
 
 def ho_json(h: M.Handover) -> dict:
@@ -96,6 +174,18 @@ def sources(db: Session, cfg: Config) -> list[dict]:
     return out
 
 
+def freshness(cfg: Config) -> list[dict]:
+    """When each enabled data source last delivered. No error text: it can contain internal addresses."""
+    out = []
+    for s in sorted(cfg.sources.values(), key=lambda x: x["label"]):
+        if not s["enabled"] or s["mode"] != "api":
+            continue
+        at = s["last_ok_at"]
+        late = at is None or (cfg.now() - at).total_seconds() > max(s["interval_min"] * 3, 15) * 60
+        out.append({"key": s["key"], "label": s["label"], "at": ms(at), "late": bool(late or s["last_error"])})
+    return out
+
+
 def _open_tickets(db, cfg, site, limit=None, older_than_days=None):
     q = select(M.Ticket).where(M.Ticket.resolved_at.is_(None), M.Ticket.status.not_in(cfg.p("sd.closed_statuses")))
     if site:
@@ -118,6 +208,31 @@ def bundle(db: Session, cfg: Config, tab: str, f: Filt, user: M.User) -> dict:
     ok = lambda k: tab == k or can_see(user, k)  # Ringkasan hanya memuat bagian yang boleh dilihat role ini (mis. IT Care/EOS tanpa SOC)
     a, b, sh, st = f.d_from, f.d_to, f.shift, f.site
     pa, pb = f.prev
+    if tab in ("ringkasan", "servicedesk", "executive") and ok("servicedesk"):
+        V["sla_weekly"] = sla_weekly(db, cfg, b, sh, st)
+    if tab == "executive":                                     # Management Summary: this period against the one before, only the areas the role may see
+        if ok("servicedesk"):
+            V["tk"], V["tk_prev"] = _tk(db, cfg, a, b, sh, st), _tk(db, cfg, pa, pb, sh, st)
+        if ok("noc"):
+            V["net"], V["net_prev"] = _net(db, cfg, a, b, sh, st), _net(db, cfg, pa, pb, sh, st)
+            V["zbx_isp"] = _zbx_isp(db, cfg, a, b, st, full=False)
+        if ok("soc"):
+            V["soc"], V["soc_prev"] = _soc(db, cfg, a, b)["R"], _soc(db, cfg, pa, pb)["R"]
+        if ok("incidents"):
+            V["inc_sum"] = _inc_sum(db, a, b, st)
+        if ok("kuma"):
+            V["kuma"] = _kuma(db, cfg, a, b, st)
+        V["freshness"] = freshness(cfg)
+        if ok("devices"):
+            V["dev"] = _dev(db, cfg, st, "", "", full=False)
+        if ok("cctv"):
+            V["cctv"] = _cctv(db, cfg, full=False)
+        if ok("wifi"):
+            V["wifi"] = _wifi(db, cfg, user, site=st, light=True)
+        if ok("xdr"):
+            V["xdr"] = _xdr(db, cfg, a, b, "")
+        wall = _viz(db, cfg, a, b, st)["wall"]
+        V["health"] = [r for r in wall if not st or r["site"] == st]
     if tab in ("ringkasan", "servicedesk") and ok("servicedesk"):
         V["tk"] = _tk(db, cfg, a, b, sh, st)
         V["tk_prev"] = _tk(db, cfg, pa, pb, sh, st) if f.cmp else None
@@ -129,15 +244,16 @@ def bundle(db: Session, cfg: Config, tab: str, f: Filt, user: M.User) -> dict:
         V["soc"], V["soc_check"] = S["R"], S["chk"]
         V["soc_prev"] = _soc(db, cfg, pa, pb)["R"] if f.cmp else None
     if tab in ("internet", "ringkasan", "network") and ok("internet"):
-        V["inet"] = SOCFW.build(db, cfg, a, b, st)
-        V["inet_prev"] = SOCFW.build(db, cfg, pa, pb, st) if f.cmp and tab == "internet" else None
+        V["inet"] = _socfw(db, cfg, a, b, st)
+        V["inet_prev"] = _socfw(db, cfg, pa, pb, st) if f.cmp and tab == "internet" else None
     if tab in ("kuma", "ringkasan", "network") and ok("kuma"):
-        V["kuma"] = KUMA.build(db, cfg, a, b, st)
+        V["kuma"] = _kuma(db, cfg, a, b, st)
     if tab in ("ringkasan", "network", "noc") and (ok("noc") or ok("network")):
-        V["zbx_isp"] = ZBXISP.build(db, cfg, a, b, st, full=(tab == "noc"))
+        V["zbx_isp"] = _zbx_isp(db, cfg, a, b, st, full=(tab == "noc"))
     if tab == "soc" and ok("soc"):
-        V["socfw"] = SOCFW.build(db, cfg, a, b, st)
+        V["socfw"] = _socfw(db, cfg, a, b, st)
     if tab == "ringkasan":
+        V["freshness"] = freshness(cfg)
         if ok("servicedesk"):
             V["open_old"] = _open_tickets(db, cfg, st, older_than_days=cfg.p("sd.open_alert_days"))
         if ok("serahterima"):
@@ -149,21 +265,23 @@ def bundle(db: Session, cfg: Config, tab: str, f: Filt, user: M.User) -> dict:
     dev_tab = tab == "devices" or tab in tab_kinds                      # Summary plus the Network / CCTV / Operational sub-menus (one Zabbix category each)
     dkind = tab_kinds.get(tab) or f.kind
     if dev_tab or (tab == "ringkasan" and ok("devices")):
-        V["dev"] = DEV.build(db, cfg, st, dkind, f.dstat, full=dev_tab, grp=f.grp, dtype=f.dtype)
+        V["dev"] = dict(_dev(db, cfg, st, dkind, f.dstat, full=dev_tab, grp=f.grp, dtype=f.dtype))
         if dev_tab:
-            V["dev"]["hist"] = DEV.history(db, cfg, f.d_from, f.d_to, st, dkind, f.dtype)
+            V["dev"]["hist"] = _dev_hist(db, cfg, f.d_from, f.d_to, st, dkind, f.dtype, grp=f.grp)
     if tab == "xdr" or (tab in ("ringkasan", "cyber") and ok("xdr")):
-        V["xdr"] = XDR.build(db, cfg, a, b, f.kind if tab == "xdr" and f.kind in XDR.SEV else "")
+        V["xdr"] = _xdr(db, cfg, a, b, f.kind if tab == "xdr" and f.kind in XDR.SEV else "")
     if tab in ("ringkasan", "servicedesk", "noc", "network", "cyber", "devices"):
-        V["viz"] = VIZ.build(db, cfg, a, b, _tsite(db, st) if st else None)
+        V["viz"] = _viz(db, cfg, a, b, st)
     if tab == "insight" or (tab in INSIGHT_TABS and ok("insight")):
-        V["insight"] = INSIGHT.build(db, cfg, full=tab == "insight", site=st if tab in ("network", "noc") else "")
+        lock = effective_site(user, db)                         # EOS / IT Care: only their own location's findings and summary
+        V["insight"] = _insight(db, cfg, full=tab == "insight", site=lock or (st if tab in ("network", "noc") else ""), locked=bool(lock),
+                                no_sec=not (ok("soc") or ok("xdr")))
     if tab == "cctv" or (tab == "ringkasan" and ok("cctv")):
-        V["cctv"] = CCTV.build(db, cfg, f.grp, f.dtype, f.dstat, f.kind) if tab == "cctv" else CCTV.build(db, cfg, full=False)
+        V["cctv"] = _cctv(db, cfg, f.grp, f.dtype, f.dstat, f.kind, full=(tab == "cctv"))
     if tab == "wifi":
-        V["wifi"] = WIFI.build(db, cfg, user, zone=f.dtype, ssid=f.grp, band=f.kind, site=st, a=f.d_from, b=f.d_to)
+        V["wifi"] = _wifi(db, cfg, user, zone=f.dtype, ssid=f.grp, band=f.kind, site=st, a=f.d_from, b=f.d_to, light=False)
     if tab in ("ringkasan", "network") and ok("wifi"):
-        V["wifi"] = WIFI.build(db, cfg, user)
+        V["wifi"] = _wifi(db, cfg, user, site=st, light=True)
     if tab == "noc":
         nb = _net_base(db, cfg, a, b, sh, st)
         sens = nb["N"]["sensors"]
@@ -173,14 +291,18 @@ def bundle(db: Session, cfg: Config, tab: str, f: Filt, user: M.User) -> dict:
         V["sensor_id"], V["sensor_series"] = sid, NET.series(db, cfg, sid, a, b, sh)
     if tab in ("soc", "kelengkapan"):
         S = _soc(db, cfg, a, b)
-        V["batches"] = [SOC.batch_json(x) for x in S["batches"]]
-        V["soc_dup"] = S["dup"]
+        V["batches"] = [SOC.batch_json(x, slim=True) for x in S["batches"]]
+        V["soc_dup"], V["soc_repl"] = S["dup"], S["repl"]
         bt = SOC.batch_for(S["batches"], a, b)
         V["soc_batch"] = SOC.batch_json(bt) if bt else None
     if tab == "jadwal" and can_see(user, "serahterima"):                # Handover is shown below the ITOC group: the last 14 days and everything still open
         since = cfg.now().date() - timedelta(days=13)
-        V["handover"] = [ho_json(h) for h in db.scalars(select(M.Handover).where(M.Handover.is_open.is_(True) | (M.Handover.shift_date >= since)).order_by(M.Handover.created_at.desc()))]
-        V["open_tickets"] = _open_tickets(db, cfg, "", limit=40)
+        lock = effective_site(user, db)                         # EOS / IT Care see only their own location; ITOC (scope all) sees everything as before
+        qh = select(M.Handover).where(M.Handover.is_open.is_(True) | (M.Handover.shift_date >= since))
+        if lock:
+            qh = qh.where(M.Handover.site == lock)
+        V["handover"] = [ho_json(h) for h in db.scalars(qh.order_by(M.Handover.created_at.desc()))]
+        V["open_tickets"] = _open_tickets(db, cfg, lock, limit=40)
     if tab == "jadwal":
         qs = select(M.Ticket.site, func.count()).where(M.Ticket.resolved_at.is_(None), M.Ticket.status.not_in(cfg.p("sd.closed_statuses")))
         if st:
@@ -201,13 +323,10 @@ def bundle(db: Session, cfg: Config, tab: str, f: Filt, user: M.User) -> dict:
     if tab == "report":
         from . import report
         preset = getattr(f, "preset", "standar")
-        rp = report.build(db, cfg, user, f, "full", preset)
-        if any(k["key"] == "performance" for k in rp.get("kinds", [])) and not any(s["key"] == "performance" for s in rp.get("sections", [])):
-            pf = report.build(db, cfg, user, f, "performance", preset)
-            rp["sections"] = rp.get("sections", []) + [s for s in pf.get("sections", []) if s["key"] == "performance"]
-        V["report"] = rp
+        # the same build as the download, so the preview shows what the file will contain for these options
+        V["report"] = report.build(db, cfg, user, f, getattr(f, "rkind", "") or "summary", preset)
     if tab == "admin" and (user.role.is_admin or user.role.admin_view):
-        V["users"] = [] if not user.role.is_admin and "pengguna" in locked_pages(db) else [{"u": u.username, "name": u.full_name, "role": u.role_key, "last": ms(u.last_login), "active": u.active, "site": u.site}
+        V["users"] = [] if not user.role.is_admin and "pengguna" in locked_pages(db) else [{"u": u.username, "name": u.full_name, "email": u.email or "", "role": u.role_key, "last": ms(u.last_login), "active": u.active, "site": u.site}
                       for u in db.scalars(select(M.User).order_by(M.User.id))]
     return V
 

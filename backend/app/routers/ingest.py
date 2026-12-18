@@ -55,9 +55,44 @@ async def _csv_files(files: list[UploadFile]) -> list[tuple[str, bytes]]:
     return await _bundle(files, ".csv")
 
 
-@router.post("/soc")
+def _who(db: Session, cfg, source: str, user: User) -> dict:
+    """Who may upload one kind of file: the roles that may, narrowed to the accounts named in ingest.uploaders; an admin also sees the accounts."""
+    from ..security import may_upload
+    only = cfg.p("ingest.uploaders") or {}
+    named = [str(x).strip() for x in (only.get(source) or []) if str(x).strip()]
+    roles = [r for r in cfg.roles.values() if r and (r.get("is_admin") or "*" in (r.get("uploads") or []) or source in (r.get("uploads") or []))]
+    out = {"roles": [r["label"] for r in roles], "named": bool(named), "you": may_upload(user, source, only), "as": f"{user.full_name} ({user.role.label})"}
+    if user.role.is_admin or user.role.admin_view:
+        accts = [u for u in db.query(User).filter(User.role_key.in_([r["key"] for r in roles]), User.active.is_(True))]
+        out["accounts"] = sorted(u.full_name for u in accts if not named or u.username.lower() in {n.lower() for n in named} or "*" in ((cfg.roles.get(u.role_key) or {}).get("uploads") or []))
+    return out
+
+
+@router.get("/who/{source}")
+def who_uploads(source: str, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if source not in ("soc", "tickets", "prtg"):
+        raise HTTPException(404, "Unknown source")
+    return _who(db, load_config(db), source, user)
+
+
+@router.post("/soc/check", dependencies=[Depends(rate_limit("socchk", 30, 60))])
+async def soc_check(files: list[UploadFile] = File(...), user: User = Depends(require_upload("soc")), db: Session = Depends(get_db)):
+    """Check Panorama CSVs without saving anything: the days they hold, what each would replace, and every problem found."""
+    cfg = load_config(db)
+    csvs = await _csv_files(files)
+    try:
+        A = panorama.analyse(db, cfg, csvs)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    P = A["P"]
+    return {"ok": not A["crit"], "files": len(csvs), "reports": P.get("found", []), "rows_read": P["read"], "issues": A["issues"], "days": A["rows"], "dropped": A["dropped"],
+            "saves": len(P["days"]) - len(A["dropped"]), "as": f"{user.full_name} ({user.role.label})"}
+
+
+@router.post("/soc", dependencies=[Depends(rate_limit("socup", 20, 60))])
 async def soc_upload(files: list[UploadFile] = File(...), user: User = Depends(require_upload("soc")), db: Session = Depends(get_db)):
-    """Unggah RAW SOC: CSV custom report Panorama (sebelas laporan; dikenali dari header). Satu unggahan = satu batch."""
+    """Upload RAW SOC: Panorama custom report CSVs (eleven reports, recognised by their header). One upload = one batch. The same check as /soc/check runs again here
+    and an upload that fails it is refused without saving anything."""
     cfg = load_config(db)
     csvs = await _csv_files(files)
     label = csvs[0][0] if len(csvs) == 1 else f"{len(csvs)} file CSV Panorama"
@@ -73,45 +108,6 @@ async def soc_upload(files: list[UploadFile] = File(...), user: User = Depends(r
     bump_data()
     return batch_json(b)
 
-
-@router.post("/prtg")
-async def prtg_upload(files: list[UploadFile] = File(...), user: User = Depends(require_upload("prtg")), db: Session = Depends(get_db)):
-    """Unggah RAW PRTG: PDF laporan harian per sensor (semua Part), banyak file/hari sekaligus atau .zip. Satu baris per sensor per hari."""
-    cfg = load_config(db)
-    pdfs = await _bundle(files, ".pdf")
-    try:
-        rows, notes, st = prtg_pdf.read_pdfs(pdfs)
-    except ImportError:
-        raise HTTPException(500, "The pypdf library is not installed on the server (rebuild the image)")
-    if not rows:
-        raise HTTPException(422, "No PRTG sensor pages could be read. " + "; ".join(notes[:5]))
-    n_sensor = prtg_pdf.save(db, rows)
-    days = sorted({r["day"] for r in rows})
-    msg = f"{st['files']} PDF · {len(rows)} data sensor-hari · {len(days)} hari ({days[0]} – {days[-1]})" + (f" · {len(notes)} catatan" if notes else "")
-    db.add(SyncLog(source=cfg.sources["prtg"]["label"] + " (unggah RAW)", at=cfg.now(), ok=True, rows=len(rows), ms=0, message=msg))
-    audit(db, user.username, f"Mengunggah RAW PRTG: {msg}")
-    db.commit()
-    bump_data()
-    return {"files": st["files"], "pages": st["pages"], "rows": len(rows), "sensors": n_sensor, "days": [d.isoformat() for d in days], "notes": notes[:30]}
-
-
-@router.post("/tickets")
-async def tickets_upload(file: UploadFile = File(...), user: User = Depends(require_upload("tickets")), db: Session = Depends(get_db)):
-    """Unggah RAW ManageEngine: ekspor daftar request (.xls/.xlsx) apa adanya. Upsert per Request ID, jadi aman diunggah ulang/tumpang-tindih."""
-    cfg = load_config(db)
-    data = await _read(file, (".xls", ".xlsx"))
-    try:
-        P = manageengine.parse_excel(data, cfg)
-    except ValueError as e:
-        raise HTTPException(422, str(e))
-    except Exception as e:  # file rusak / bukan Excel
-        raise HTTPException(422, f"The file could not be read as Excel: {e}")
-    n = manageengine.upsert(db, P["tickets"], "excel")
-    db.add(SyncLog(source=cfg.sources["manageengine"]["label"] + " (unggah RAW)", at=cfg.now(), ok=True, rows=n, ms=0, message=file.filename))
-    audit(db, user.username, f"Mengunggah RAW tiket {file.filename} ({n} baris)")
-    db.commit()
-    bump_data()
-    return {"rows": n, "skipped": P["skipped"], "file": file.filename}
 
 SYNC_PERM = {"panorama": "soc", "prtg": "prtg", "manageengine": "tickets"}
 
