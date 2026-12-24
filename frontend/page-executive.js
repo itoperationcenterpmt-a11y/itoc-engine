@@ -63,9 +63,11 @@ function vExecutive() {
 
   const fact = (k, v, s) => `<li><span>${k}</span><b class="num">${v}</b><small>${s || ""}</small></li>`;
   const n0 = v => fmt(Math.round(v)), hrs = v => v < 1 && v > 0 ? "< 1 h" : fmt(Math.round(v)) + " h", IS = V.inc_sum, secOk = R && secGap < secDays, whole = x => x && (x.daily || []).length && noThreatDays(x) <= x.daily.length * 0.1;
-  const cmpRows = [T && exRow("Tickets received", T.n, Tp && Tp.n, n0), T && exRow("Tickets over SLA", T.slaOut, Tp && Tp.slaOut, n0, "down"), T && exRow("Mean time to resolve", T.mttrH, Tp && Tp.mttrH, v => fx(v, 1) + " h", "down"),
-    N && !prtgWaiting(N) && exRow("Link downtime", N.downH, Np && !prtgWaiting(Np) ? Np.downH : null, hrs, "down"), whole(R) && exRow("Critical + high events", R.ch, whole(Rp) ? Rp.ch : null, n0, "down")].filter(Boolean);
-  const service = !cmpRows.length ? "" : panel("c4", "This Period vs Previous", "", `<table class="ex-cmp"><thead><tr><th></th><th>Now</th><th>Before</th><th>Change</th></tr></thead><tbody>${cmpRows.join("")}</tbody></table>${go("servicedesk", "Ticketing details")}`);
+  /* A source that stopped more than a day before the end of the period makes "now" look lower than it is: show the figure, not a change */
+  const stopped = k => { const x = (V.freshness || []).find(f => f.key === k); return x && x.late && x.at != null && iso(x.at) < addDays(S.to, -1) ? iso(x.at) : ""; }, tStop = stopped("manageengine"), nStop = stopped("prtg"), Tc = tStop ? null : Tp, stopTxt = [tStop && "tickets until " + dmon(tStop), nStop && "links until " + dmon(nStop)].filter(Boolean).join(" · ");
+  const cmpRows = [T && exRow("Tickets received", T.n, Tc && Tc.n, n0), T && exRow("Tickets over SLA", T.slaOut, Tc && Tc.slaOut, n0, "down"), T && exRow("Mean time to resolve", T.mttrH, Tc && Tc.mttrH, v => fx(v, 1) + " h", "down"),
+    N && !prtgWaiting(N) && exRow("Link downtime", N.downH, Np && !nStop && !prtgWaiting(Np) ? Np.downH : null, hrs, "down"), whole(R) && exRow("Critical + high events", R.ch, whole(Rp) ? Rp.ch : null, n0, "down")].filter(Boolean);
+  const service = !cmpRows.length ? "" : panel("c4", "This Period vs Previous", stopTxt ? "! " + stopTxt : "", `<table class="ex-cmp"><thead><tr><th></th><th>Now</th><th>Before</th><th>Change</th></tr></thead><tbody>${cmpRows.join("")}</tbody></table>${go("servicedesk", "Ticketing details")}`);
 
   const now = [];
   if (Z && Z.all && Z.all.total) now.push(stile("noc", "ISP links", Z.all.down ? "warn" : "good", fmt(Z.all.online) + " / " + fmt(Z.all.total) + " reachable", Z.all.down ? pl(Z.all.down, "link") + " down" : "all reachable"));
