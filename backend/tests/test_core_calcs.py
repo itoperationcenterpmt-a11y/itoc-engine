@@ -378,3 +378,52 @@ def test_named_accounts_narrow_the_upload_right():
     assert not may_upload(_up_user("itoc-team1", is_admin=True), "soc", only)             # an admin role is not enough once accounts are named
     assert may_upload(_up_user("itoc-team1", is_admin=True), "tickets", only)             # other sources are not narrowed
     assert may_upload(_up_user("root", ["*"]), "soc", only)                               # the all-rights role is never locked out
+
+
+# ---------------- Panorama: threat figures from the raw logs when the report gives nothing ----------------
+class _PanoLogs:
+    """Answers like Panorama: the dynamic report ends with report_xml, the log API holds `total` threat logs."""
+    def __init__(self, report_xml, total):
+        self.report_xml, self.total, self.page = report_xml, total, (0, 0)
+
+    def post(self, url, data=None, **kw):
+        import httpx
+        d = data or {}
+        if d.get("type") == "log" and d.get("action") != "get":
+            self.page = (int(d["skip"]), int(d["nlogs"]))
+            xml = '<response status="success"><result><job>9</job></result></response>'
+        elif d.get("type") == "log":
+            n = max(0, min(self.page[1], self.total - self.page[0]))
+            xml = "<response status='success'><result><job><status>FIN</status></job><log><logs>" + "<entry><severity>high</severity><repeatcnt>1</repeatcnt></entry>" * n + "</logs></log></result></response>"
+        elif d.get("action") == "get" or "job-id" in d:
+            xml = self.report_xml
+        else:
+            xml = '<response status="success"><result><job>7</job></result></response>'
+        return httpx.Response(200, text=xml, request=httpx.Request("POST", "https://x/api/"))
+
+
+_EMPTY = '<response status="success"><result><job><status>FIN</status><result>OK</result></job><report></report></result></response>'
+_FAIL = '<response status="success"><result><job><status>FIN</status><result>FAIL</result><details><line>every device skipped</line></details></job></result></response>'
+
+
+def _threats(cl, **kw):
+    from app.ingest import panorama_api as PA
+    return PA.run_threat_agg(cl, "10.0.0.1", "k", ["severity"], ["repeatcnt"], "", rng=("2026/12/20 00:00:00", "2026/12/20 23:59:59"), **kw)
+
+
+def test_threat_fallback_reads_every_log_past_the_old_50000_limit():
+    notes = []
+    assert _threats(_PanoLogs(_EMPTY, 60000), notes=notes) == [{"severity": "high", "repeatcnt": "60000"}] and notes == []
+
+
+def test_threat_fallback_reports_a_period_it_could_not_read_completely():
+    notes = []
+    assert _threats(_PanoLogs(_EMPTY, 12000), notes=notes, max_logs=10000)[0]["repeatcnt"] == "10000"
+    assert len(notes) == 1 and "2026/12/20" in notes[0] and "10,000" in notes[0]
+
+
+def test_a_failed_threat_report_also_uses_the_raw_logs_and_still_fails_without_them():
+    from app.ingest import panorama_api as PA
+    assert _threats(_PanoLogs(_FAIL, 3)) == [{"severity": "high", "repeatcnt": "3"}]
+    with pytest.raises(PA.ReportFailed):
+        _threats(_PanoLogs(_FAIL, 0))

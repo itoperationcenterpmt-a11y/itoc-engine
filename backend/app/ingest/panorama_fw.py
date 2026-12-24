@@ -45,9 +45,9 @@ def extra_rows(cl: httpx.Client, base: str, key: str, d: date, end: datetime | N
     return {fw: {k: top(v, 30) for k, v in x.items()} for fw, x in out.items()}
 
 
-def day_rows(cl: httpx.Client, base: str, key: str, d: date, end: datetime | None = None, query: str = "") -> list[SocFwDay]:
+def day_rows(cl: httpx.Client, base: str, key: str, d: date, end: datetime | None = None, query: str = "", notes: list | None = None) -> list[SocFwDay]:
     rng = (d.strftime("%Y/%m/%d 00:00:00"), (end or datetime.combine(d, datetime.max.time())).strftime("%Y/%m/%d %H:%M:%S"))
-    th = PA.run_threat_agg(cl, base, key, ["device_name", "severity", "action", "threat-type", "thr_category"], ["repeatcnt"], "", "", 10000, rng=rng)
+    th = PA.run_threat_agg(cl, base, key, ["device_name", "severity", "action", "threat-type", "thr_category"], ["repeatcnt"], "", "", 10000, rng=rng, notes=notes)
     tr = PA.run_dynamic(cl, base, key, "trsum", ["device_name", "app"], ["bytes", "sessions"], "", "", 10000, rng=rng)
     new = lambda: {"sev": {}, "act": {}, "typ": {}, "cat": {}, "app": {}, "b": 0, "s": 0}
     by: dict = {}
@@ -87,7 +87,7 @@ def sync(db: Session, cl: httpx.Client, c: dict, key: str, cur: dict, now: datet
     n = 0
     for d, end in [(x, None) for x in pending] + [(today, now)]:
         try:
-            rows = day_rows(cl, base, key, d, end, q)
+            rows = day_rows(cl, base, key, d, end, q, notes)
             db.query(SocFwDay).filter(SocFwDay.day == d).delete()
             db.add_all(rows)
             db.flush()

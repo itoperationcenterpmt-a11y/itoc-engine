@@ -1,6 +1,11 @@
+x-logs: &logs                               # keeps container logs from filling the disk
+  driver: json-file
+  options: {max-size: "20m", max-file: "5"}
 services:
   db:
     image: postgres:16-alpine
+    restart: unless-stopped                  # comes back by itself after a crash or a server restart
+    logging: *logs
     environment:
       POSTGRES_DB: itoc
       POSTGRES_USER: itoc
@@ -13,6 +18,8 @@ services:
     ports: ["127.0.0.1:5432:5432"]
   api:
     build: .
+    restart: unless-stopped                  # comes back by itself after a crash or a server restart
+    logging: *logs
     env_file: .env
     environment:
       ITOC_DATABASE_URL: postgresql+psycopg://itoc:${DB_PASSWORD:?DB_PASSWORD must be set in .env}@db:5432/itoc
@@ -56,6 +63,8 @@ services:
       start_period: 26h
   worker:
     build: .
+    restart: unless-stopped                  # comes back by itself after a crash or a server restart
+    logging: *logs
     env_file: .env
     environment:
       ITOC_DATABASE_URL: postgresql+psycopg://itoc:${DB_PASSWORD:?DB_PASSWORD must be set in .env}@db:5432/itoc

@@ -160,9 +160,10 @@ def real_bytes(v) -> int:
     return n % 2 ** 48 if n >= 2 ** 48 else n
 
 
-def run_log_range(cl: httpx.Client, base: str, key: str, log_type: str = "threat", rng: tuple[str, str] | None = None,
-                  query: str = "", page_size: int = 5000, max_logs: int = 50000, wait_s: int = 90) -> list[dict]:
-    """Ambil log lewat XML Log API (type=log) dengan filter waktu dan paginasi skip. Dipakai sebagai fallback saat dynamic report mengembalikan kosong."""
+def iter_log_pages(cl: httpx.Client, base: str, key: str, log_type: str = "threat", rng: tuple[str, str] | None = None,
+                   query: str = "", page_size: int = 5000, max_logs: int = 300000, wait_s: int = 90, budget_s: int = 420, state: dict | None = None):
+    """Logs from the XML Log API (type=log), one page at a time and newest first, so a busy day never has to fit in memory.
+    Stops at max_logs or after budget_s seconds; state["cut"] then says how many logs were read, so the caller can report that the figures are incomplete."""
     h = {"X-PAN-KEY": key}
     parts = []
     if rng:
@@ -170,10 +171,13 @@ def run_log_range(cl: httpx.Client, base: str, key: str, log_type: str = "threat
     if query:
         parts.append(f"( {query} )")
     full_q = " and ".join(parts)
-    rows: list[dict] = []
-    skip = 0
-    while len(rows) < max_logs:
-        take = min(page_size, max_logs - len(rows))
+    skip, began = 0, time.time()
+    while True:
+        take = min(page_size, max_logs - skip)
+        if take <= 0 or time.time() - began > budget_s:
+            if state is not None:
+                state["cut"] = skip
+            return
         data = {"type": "log", "log-type": log_type, "nlogs": str(take), "skip": str(skip), "dir": "backward", "async": "yes"}
         if full_q:
             data["query"] = full_q
@@ -190,28 +194,39 @@ def run_log_range(cl: httpx.Client, base: str, key: str, log_type: str = "threat
                 raise RuntimeError("Log not finished within %d seconds" % wait_s)
             time.sleep(1)
         batch = [{c.tag: (c.text or "").strip() for c in e} for e in y.iter("entry") if len(e)]
-        rows.extend(batch)
+        if batch:
+            yield batch
         if len(batch) < take:
-            break
+            return
         skip += take
-    return rows
 
 
-def agg_threat_logs(logs: list[dict], aggs: list[str], topn: int = 500) -> list[dict]:
-    """Agregasi baris raw threat log menjadi format yang sama dengan hasil dynamic report threat."""
+def agg_threat_logs(pages, aggs: list[str], topn: int = 500) -> list[dict]:
+    """Raw threat log pages summed into the same rows a threat dynamic report returns."""
     counts: dict[tuple[str, ...], int] = {}
-    for e in logs:
-        key = tuple((e.get("threat-type") or e.get("subtype") or "") if a == "threat-type" else e.get(a, "") for a in aggs)
-        counts[key] = counts.get(key, 0) + int(float(e.get("repeatcnt") or 1))
+    for page in pages:
+        for e in page:
+            k = tuple((e.get("threat-type") or e.get("subtype") or "") if a == "threat-type" else e.get(a, "") for a in aggs)
+            counts[k] = counts.get(k, 0) + int(float(e.get("repeatcnt") or 1))
     top = sorted(counts.items(), key=lambda kv: -kv[1])[:topn]
     return [{**dict(zip(aggs, k)), "repeatcnt": str(cnt)} for k, cnt in top]
 
 
 def run_threat_agg(cl: httpx.Client, base: str, key: str, aggs: list[str], vals: list[str], period: str, query: str = "",
-                   topn: int = 500, wait_s: int = 300, rng: tuple[str, str] | None = None) -> list[dict]:
-    """Jalankan dynamic report threat; jika Panorama mengembalikan kosong (mis. semua device di-skip), fallback ke XML Log API (type=log&log-type=threat)."""
-    rows = run_dynamic(cl, base, key, "threat", aggs, vals, period, query, topn, wait_s=wait_s, rng=rng)
+                   topn: int = 500, wait_s: int = 300, rng: tuple[str, str] | None = None, notes: list | None = None, max_logs: int = 300000) -> list[dict]:
+    """Threat dynamic report; when Panorama returns nothing or the report job fails (e.g. every device skipped), the same figures are summed from the raw threat logs.
+    A period with more logs than can be read is reported in notes, never silently shortened."""
+    failed = None
+    try:
+        rows = run_dynamic(cl, base, key, "threat", aggs, vals, period, query, topn, wait_s=wait_s, rng=rng)
+    except ReportFailed as e:
+        rows, failed = [], e
     if rows:
         return rows
-    logs = run_log_range(cl, base, key, "threat", rng=rng, query=query, wait_s=min(wait_s, 120))
-    return agg_threat_logs(logs, aggs, topn) if logs else []
+    state: dict = {}
+    rows = agg_threat_logs(iter_log_pages(cl, base, key, "threat", rng=rng, query=query, wait_s=min(wait_s, 120), max_logs=max_logs, state=state), aggs, topn)
+    if state.get("cut") and notes is not None:
+        notes.append(f"threat logs {rng[0][:10] if rng else period}: only the newest {state['cut']:,} were read, the real count is higher")
+    if not rows and failed:
+        raise failed
+    return rows
