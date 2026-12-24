@@ -52,11 +52,14 @@ function ecBuildOption(spec) {
   if (spec.type === "bars") {
     const {labels, fulls, series, stack, unit, dec, ref} = spec;
     const ff = v => dec ? fx(v, dec) : fmt(v);
+    /* On the TV nobody can hover: text and bars follow the screen height, and a chart with few bars carries its values */
+    const tv = typeof WALL !== "undefined" && WALL.on, fz = tv ? Math.max(12, Math.min(42, Math.min(innerHeight, innerWidth * 0.5625) * 0.0155)) : 10.5, tot = labels.map((_, i) => series.reduce((a, s) => a + (s.v[i] || 0), 0)), named = tv && labels.length <= 16 && innerWidth > 1100 && (stack || series.length === 1);
     const sList = series.map((s, idx) => {
       const col = ecColor(s.c);
       return {
         name: s.name, type: s.line ? "line" : "bar", stack: stack && !s.line ? "tot" : undefined,
-        smooth: !!s.line, showSymbol: false, barMaxWidth: stack ? 24 : 18,
+        smooth: !!s.line, showSymbol: false, barMaxWidth: tv ? fz * (named ? 4 : 1.8) : stack ? 24 : 18,
+        label: named && idx === series.length - 1 ? {show: true, position: "top", color: ink, fontSize: fz, fontWeight: 700, formatter: p => ff(tot[p.dataIndex]) + (unit || "")} : undefined,
         yAxisIndex: s.y2 ? 1 : 0,
         itemStyle: s.line ? {color: col} : {
           color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [{offset: 0, color: col}, {offset: 1, color: col + "b8"}]),
@@ -67,7 +70,7 @@ function ecBuildOption(spec) {
         markLine: idx === 0 && ref && ref.v > 0 ? {
           silent: true, symbol: "none",
           lineStyle: {color: ecColor(ref.c || "--warn"), type: "dashed", width: 1.5},
-          label: {formatter: ref.label || "", color: ecColor(ref.c || "--warn"), fontSize: 10, position: "insideEndTop"},
+          label: {formatter: ref.label || "", color: ecColor(ref.c || "--warn"), fontSize: tv ? fz : 10, position: "insideEndTop"},
           data: [{yAxis: ref.v}],
         } : undefined,
       };
@@ -75,7 +78,7 @@ function ecBuildOption(spec) {
     const hasY2 = series.some(s => s.y2);
     return {
       animationDuration: 380,
-      grid: {left: 46, right: hasY2 ? 42 : 14, top: 14, bottom: 26},
+      grid: tv ? {left: fz * 4.2, right: hasY2 ? fz * 4 : fz, top: fz * 1.8, bottom: fz * 2.2} : {left: 46, right: hasY2 ? 42 : 14, top: 14, bottom: 26},
       tooltip: {
         ...tipStyle, trigger: "axis", axisPointer: {type: "shadow", shadowStyle: {color: dark ? "rgba(56,189,248,.07)" : "rgba(28,92,171,.06)"}},
         formatter: ps => {
@@ -84,11 +87,11 @@ function ecBuildOption(spec) {
           return hd + ps.map(p => `<div style="display:flex;justify-content:space-between;gap:14px"><span>${p.marker}${esc(p.seriesName)}</span><b class="num">${p.value == null ? "–" : ff(p.value) + (series[p.seriesIndex] && series[p.seriesIndex].unit != null ? series[p.seriesIndex].unit : (unit || ""))}</b></div>`).join("");
         },
       },
-      xAxis: {type: "category", data: labels, axisLine: {lineStyle: {color: line}}, axisTick: {show: false}, axisLabel: {color: muted, fontSize: 10.5}},
+      xAxis: {type: "category", data: labels, axisLine: {lineStyle: {color: line}}, axisTick: {show: false}, axisLabel: {color: muted, fontSize: fz, interval: named ? 0 : "auto", hideOverlap: !named, ...(named ? {width: innerWidth * 0.55 / labels.length, overflow: "truncate"} : {})}},
       yAxis: hasY2 ? [
         {type: "value", splitLine: {lineStyle: {color: line, type: "dashed"}}, axisLabel: {color: muted, fontSize: 10.5}},
         {type: "value", max: 100, splitLine: {show: false}, axisLabel: {color: muted, fontSize: 10.5, formatter: "{value}%"}},
-      ] : {type: "value", splitLine: {lineStyle: {color: line, type: "dashed"}}, axisLabel: {color: muted, fontSize: 10.5}},
+      ] : {type: "value", ...(tv ? {minInterval: dec ? 0 : 1, max: unit === "%" ? 100 : undefined} : {}), splitLine: {lineStyle: {color: line, type: "dashed"}}, axisLabel: {color: muted, fontSize: fz}},
       series: sList,
     };
   }

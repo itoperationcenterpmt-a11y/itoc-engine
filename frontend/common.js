@@ -403,12 +403,15 @@ function locRows() {
   }).sort((a, b) => a.lon - b.lon);
 }
 const LOC_WORD = {crit: "new outage", warn: "changed this week", known: "long-standing", good: "all up", idle: "not monitored"};
+/* one bar per row: size = how much there is (0 to max), fill = the share that is wrong */
+function locBars(rows) {
+  if (rows.length < 2) return "";
+  const max = Math.max(1, ...rows.map(x => x.size)), link = MODS.devices && !WALL.on;
+  return `<div class="locs" style="--n:${rows.length};--h:${Math.ceil(rows.length / 2)}">${rows.map(x => { const tag = link ? "button" : "div", tip = x.tip;
+    return `<${tag} class="loc ${x.tone}" ${link ? `type="button" data-bell-go="devices" data-bell-site="${esc(x.k)}"` : ""} title="${esc(tip)}" aria-label="${esc(tip)}"><span class="loc-b"><span style="height:${Math.max(14, Math.sqrt(x.size / max) * 100).toFixed(0)}%"><i style="height:${x.fill > 0 ? Math.max(8, Math.min(1, x.fill) * 100).toFixed(0) : 0}%"></i></span></span><b>${esc(x.txt)}</b><em>${esc(locShort(x.k))}</em></${tag}>`; }).join("")}</div>`;
+}
 function locStrip() {
-  const rows = locRows(); if (rows.length < 2) return "";
-  const max = Math.max(...rows.map(x => x.total)), link = MODS.devices && !WALL.on;
-  return `<div class="locs" style="--n:${rows.length};--h:${Math.ceil(rows.length / 2)}">${rows.map(x => { const tag = link ? "button" : "div";
-    const tip = x.k + ": " + fmt(x.down) + " of " + fmt(x.total) + " devices down (" + fmt(x.d1) + " in the last 24 h, " + fmt(x.d7) + " this week, " + fmt(x.older) + " older)" + (x.linkDown ? ", " + pl(x.linkDown, "ISP link") + " down" : "");
-    return `<${tag} class="loc ${x.tone}" ${link ? `type="button" data-bell-go="devices" data-bell-site="${esc(x.k)}"` : ""} title="${esc(tip)}" aria-label="${esc(tip)}"><span class="loc-b"><span style="height:${Math.max(14, Math.sqrt(x.total / max) * 100).toFixed(0)}%"><i style="height:${x.down ? Math.max(8, x.down / x.total * 100).toFixed(0) : 0}%"></i></span></span><b>${esc(x.txt)}</b><em>${esc(locShort(x.k))}</em></${tag}>`; }).join("")}</div>`;
+  return locBars(locRows().map(x => ({...x, size: x.total, fill: x.down / x.total, tip: x.k + ": " + fmt(x.down) + " of " + fmt(x.total) + " devices down (" + fmt(x.d1) + " in the last 24 h, " + fmt(x.d7) + " this week, " + fmt(x.older) + " older)" + (x.linkDown ? ", " + pl(x.linkDown, "ISP link") + " down" : "")})));
 }
 const locLegend = () => `<div class="legend loc-lg"><span><b class="crit"></b>${LOC_NEW}+ new in 24 h, or offline</span><span><b class="warn"></b>New or this week</span><span><b class="known"></b>Long-standing only</span><span><b class="good"></b>All up</span></div>`;
 function locPanel(cls) {

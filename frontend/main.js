@@ -68,7 +68,11 @@ function openSheet(on) { $("sheet").hidden = !on; $("moreBtn").setAttribute("ari
 const WALL = {on: false, paused: false, rotate: true, slides: [], idx: 0, slideSec: 15, slideLeft: 15, refSec: 60, refLeft: 60, customSlideSec: null};
 const wallCfgSlide = () => Math.max(5, +(WALL.customSlideSec || (CFG && CFG.params["ui.wall_slide_sec"]) || 15));
 const wallCfgRefresh = () => Math.max(15, +((CFG && CFG.params["ui.wall_refresh_sec"]) || 60));
+/* A dashboard view with the live layout has its own slides on the Overview: the TV loops those and does not walk through the menus.
+   Started from another page, it shows that page first and then goes on to the slides. */
+const wallLive = () => ((typeof wbConf === "function" ? wbConf(curProfile()).mode : (((CFG && CFG.params["ui.wall_boards"]) || {})[curProfile()] || {}).mode) || "live") === "live";
 function wallRotationList() {
+  if (CFG && wallLive() && (TABS || []).some(t => t[0] === "ringkasan")) return S.tab === "ringkasan" ? [] : [S.tab, "ringkasan"];
   const raw = (CFG && CFG.params["ui.wall_rotate_tabs"]) || [];
   const allowed = new Set((TABS || []).map(t => t[0]));
   return (Array.isArray(raw) ? raw : []).filter(k => allowed.has(k));
@@ -102,7 +106,7 @@ function buildWallSlides(keepIdx) {
   });
   const barH = ($("wallBar") ? $("wallBar").offsetHeight : 54) + 24;
   const avail = Math.max(420, window.innerHeight - barH);
-  const slides = [];
+  let slides = [];
   let cur = [], curH = 0;
   rows.forEach(row => {
     const addH = row.h + (cur.length ? 10 : 0);
@@ -110,6 +114,7 @@ function buildWallSlides(keepIdx) {
     else { cur.push(...row.els); curH += addH; }
   });
   if (cur.length) slides.push(cur);
+  if (items.every(el => el.classList.contains("wallboard"))) slides = items.map(el => [el]);          // a board is always a screen of its own
   const rotating = WALL.rotate && wallRotationList().length > 1;
   const maxScreens = Math.max(1, +(CFG.params["ui.wall_max_screens"] || 2));
   const showcase = S.tab === "ringkasan" && typeof wbConf === "function" && ["showcase", "live"].includes(wbConf(curProfile()).mode);
@@ -157,7 +162,7 @@ function updateWallBar() {
   requestAnimationFrame(fitWallBoard);
   const t = $("wallTitle"), s = $("wallSub"), cd = $("wallCd"), sl = $("wallSl"), pl = $("wallPlay"), dots = $("wallDots"), prog = $("wallProg"), rb = $("wallRotBtn"), sel = $("wallSecSel");
   const n = WALL.slides.length || 1, curSec = wallCfgSlide(), rot = wallRotationList();
-  if (t) t.textContent = $("ptitle").textContent || BRAND;
+  if (t) t.textContent = ((((WALL.slides[WALL.idx] || [])[0] || {}).dataset || {}).title) || $("ptitle").textContent || BRAND;
   if (sl) sl.textContent = (WALL.idx + 1) + " / " + n;
   const dw = $("wallDots"); if (dw) dw.title = "Screen " + (WALL.idx + 1) + " of " + n;
   if (pl) { const want = WALL.paused ? "play" : "pause"; if (pl.dataset.state !== want) { pl.dataset.state = want; pl.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${WALL.paused ? '<path d="M8 5l11 7-11 7z"/>' : '<path d="M8 5v14M16 5v14"/>'}</svg>`; pl.title = WALL.paused ? "Resume (Space)" : "Pause (Space)"; pl.setAttribute("aria-label", WALL.paused ? "Resume" : "Pause"); } }
@@ -181,10 +186,10 @@ function setWall(on) {
   document.body.classList.toggle("wall", WALL.on);
   applyZoom();                                                // the wall is drawn at full size, the dashboard is fitted again afterwards
   if (WALL.on) {
-    WALL.paused = false;
+    WALL.paused = false; WALL.idx = 0;
     WALL.slideSec = wallCfgSlide(); WALL.slideLeft = WALL.slideSec;
     WALL.refSec = wallCfgRefresh(); WALL.refLeft = WALL.refSec;
-    WALL.rotate = wallRotationList().length > 1;
+    WALL.rotate = true;
     _wallW = window.innerWidth; _wallH = window.innerHeight;
     if (S.layEdit) set({layEdit: false});
     renderDuty(); wallWake();
@@ -215,7 +220,7 @@ window.addEventListener("resize", () => {
   if (window.innerWidth === _wallW && window.innerHeight === _wallH) return;
   _wallW = window.innerWidth; _wallH = window.innerHeight;
   clearTimeout(_wallResizeT);
-  _wallResizeT = setTimeout(() => buildWallSlides(true), 250);
+  _wallResizeT = setTimeout(() => { if (S.tab === "ringkasan") render(false); else buildWallSlides(true); }, 250);      // the board draws its charts for the size of the screen
 });
 document.addEventListener("keydown", e => {
   if (e.key === "Escape") {
@@ -332,7 +337,8 @@ async function render(reload, silent) {
   try {
     await ensurePage(tab);
     if (S.tab !== tab) return;                                   // the user moved to another page while the script loaded
-    $("view").innerHTML = VIEWS[S.tab](); $("view").dataset.tab = S.tab; if (S.tab === "admin" && !CFG.me.is_admin) lockAdmin(); applyLayout(); markAllLoc(); kpiCols(); groupSections(); tidyEmpty(); if (!WALL.on) devMaps(); if (typeof hydrateCharts === "function") hydrateCharts($("view")); showWantedPanel(); if (S.tab === "jadwal") { const td = $("view").querySelector(".sched .h.today"); if (td && td.scrollIntoView) td.scrollIntoView({inline: "center", block: "nearest"}); } if (WALL.on) requestAnimationFrame(() => buildWallSlides(WALL._keepIdx)); WALL._keepIdx = false;
+    const samePage = $("view").dataset.tab === S.tab;              // new figures on the page the TV is showing: stay on the same slide
+    $("view").innerHTML = VIEWS[S.tab](); $("view").dataset.tab = S.tab; if (S.tab === "admin" && !CFG.me.is_admin) lockAdmin(); applyLayout(); markAllLoc(); kpiCols(); groupSections(); tidyEmpty(); if (!WALL.on) devMaps(); if (typeof hydrateCharts === "function") hydrateCharts($("view")); showWantedPanel(); if (S.tab === "jadwal") { const td = $("view").querySelector(".sched .h.today"); if (td && td.scrollIntoView) td.scrollIntoView({inline: "center", block: "nearest"}); } if (WALL.on) requestAnimationFrame(() => buildWallSlides(samePage));
   } catch (e) { console.error(e); $("view").innerHTML = `<div class="grid"><section class="panel c12">${failed("Could not display the page: " + e.message, "page")}</section></div>`; }
 }
 /* On the summary pages a location filter cannot split every source (NDR, XDR, surveillance inventory, the Wi-Fi 24-hour trend): those panels say so. */
@@ -768,7 +774,7 @@ document.addEventListener("change", async e => {
   else if (t.dataset.rsec) set({rsecs: [...document.querySelectorAll("[data-rsec]:checked")].map(x => x.dataset.rsec)});
   else if (t.id === "layRole") set({layRole: t.value});
   else if (t.id === "layProf") set({layProfile: t.value});
-  else if (t.id === "profSel" || t.id === "wallProfSel") { await send("/api/me/profile", {profile: t.value}, "PUT"); CFG.me.profile = t.value; render(false); }
+  else if (t.id === "profSel" || t.id === "wallProfSel") { await send("/api/me/profile", {profile: t.value}, "PUT"); CFG.me.profile = t.value; WALL.idx = 0; render(false); }
   else if (t.id === "wallSecSel") { WALL.customSlideSec = +t.value || 15; WALL.slideLeft = wallCfgSlide(); updateWallBar(); }
   else if (t.dataset.wgroup !== undefined) {   // change the group filter on a map widget without adding a new widget
     const blk = t.closest(".wblock"), key = t.value ? "dev-map:" + encodeURIComponent(t.value) : "dev-map", w = widgetFind(key); if (!w) return;
@@ -884,7 +890,7 @@ setInterval(() => {
   renderDuty();
   if (WALL.on) {
     WALL.refLeft--;
-    if (WALL.refLeft <= 0) { WALL.refLeft = wallCfgRefresh(); WALL._keepIdx = true; render(true); }
+    if (WALL.refLeft <= 0) { WALL.refLeft = wallCfgRefresh(); render(true); }
     if (!WALL.paused) {
       WALL.slideLeft--;
       if (WALL.slideLeft <= 0) wallStep(1);

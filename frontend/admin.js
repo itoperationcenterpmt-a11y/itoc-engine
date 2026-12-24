@@ -116,26 +116,32 @@ function vTvView() {
   const profiles = CFG.profiles || [], b = tvBoard(TV.view);
   const cardList = VIZ_WIDGETS.filter(w => /^viz-(gauge|spark|donut)-/.test(w.key));
   const checks = (list, picked, attr) => `<div class="chkgrid">${list.map(([k, l]) => `<label class="chk"><input type="checkbox" ${attr}="${k}" ${picked.includes(k) ? "checked" : ""}${dis}> ${esc(l)}</label>`).join("")}</div>`;
+  const slides = (b.slides || []).filter(k => WB_SLIDES.some(x => x[0] === k)), slName = k => WB_SLIDES.find(x => x[0] === k)[1], moreSlides = WB_SLIDES.filter(x => !slides.includes(x[0]));
+  const slideForm = `<div class="fld wide"><label>Slides, in this order</label><ol class="tvorder">${slides.map((k, i) => `<li><b>${i + 1}. ${esc(slName(k))}</b><span class="acts"><button type="button" class="btn ghost sm" data-tv="sup" data-k="${k}" aria-label="Move ${esc(slName(k))} up"${i ? "" : " disabled"}${dis}>▲</button><button type="button" class="btn ghost sm" data-tv="sdown" data-k="${k}" aria-label="Move ${esc(slName(k))} down"${i < slides.length - 1 ? "" : " disabled"}${dis}>▼</button><button type="button" class="btn ghost sm" data-tv="sdrop" data-k="${k}"${slides.length > 1 ? "" : " disabled"}${dis}>Remove</button></span></li>`).join("")}</ol>${can && moreSlides.length ? `<select id="tvSlideAdd" aria-label="Add a slide"><option value="">+ Add a slide…</option>${moreSlides.map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join("")}</select>` : ""}<span class="sub">A slide without data for the account is skipped.</span></div>`;
   const showHint = b.mode === "showcase" ? `<p class="sub">Executive showcase has four screens: 1 targets and live figures (set below), 2 branch health map, 3 service and network reliability, 4 security and web. Screens 2 to 4 are fixed.</p>` : "";
   const boardForm = showHint + (b.mode === "layout" ? `<p class="sub">The TV shows the Overview exactly as this view lays it out (change it with <b>View → Customize this page</b> on the Overview), cut into screens.</p>` : `
       ${b.mode === "live" ? "" : `<div class="fld wide"><label>Top cards (up to ${WB_CARDS_MAX}, left to right)</label><div class="tvcards">${[...Array(WB_CARDS_MAX).keys()].map(i => `<select data-tv-card="${i}" aria-label="Card ${i + 1}"${dis}><option value="">– empty –</option>${cardList.map(w => `<option value="${w.key}" ${b.cards[i] === w.key ? "selected" : ""}>${esc(w.title)}</option>`).join("")}</select>`).join("")}</div></div>`}
-      <div class="fld wide"><label>${b.mode === "live" ? "Big figures (5 or 6 read best)" : "Live figures (middle row)"}</label>${checks(WB_TILES, b.tiles, "data-tv-tile")}</div>
-      <div class="fld wide"><label>${b.mode === "live" ? "Beside the map" : "Bottom panels"}</label>${checks(WB_PANELS, b.panels, "data-tv-panel")}</div>
+      ${b.mode === "live" ? slideForm : ""}
+      <div class="fld wide"><label>${b.mode === "live" ? "Big figures on the Branch status slide (the first 5 are shown)" : "Live figures (middle row)"}</label>${checks(WB_TILES, b.tiles, "data-tv-tile")}</div>
+      <div class="fld wide"><label>${b.mode === "live" ? "Beside the map" : "Bottom panels"}</label>${checks(b.mode === "live" ? WB_PANELS.filter(x => x[0] === "duty") : WB_PANELS, b.panels, "data-tv-panel")}</div>
       <div class="fld wide"><label class="chk"><input type="checkbox" id="tvFresh" ${b.fresh ? "checked" : ""}${dis}> Show when each data source last updated</label></div>`);
-  return admTitle("TV View", "What the Monitoring Wall shows: the menus it rotates through, how long, and what the Overview looks like for each dashboard view.",
+  return admTitle("TV View", "What the TV shows for each dashboard view, in which order and for how long.",
       can ? `<button type="button" class="btn" data-tv="save"${TV.busy ? " disabled" : ""}>Save</button> <button type="button" class="btn ghost" data-tv="reset">Discard changes</button>` : "") +
     (TV.msg ? `<div class="msg ${TV.msg.ok ? "ok" : "err"}">${esc(TV.msg.t)}</div>` : "") + `
-    <h4 class="admsub">1. Rotation</h4>
-    <ol class="tvorder">${order || `<li><span class="sub">No menu selected: the TV stays on the page it was started from.</span></li>`}</ol>
-    <div class="tbar">${can && addable.length ? `<select id="tvAdd" aria-label="Add a menu to the rotation"><option value="">+ Add a menu…</option>${addable.map(m => `<option value="${esc(m.key)}">${esc(nameOf(m.key))}</option>`).join("")}</select>` : ""}</div>
-    <div class="form formbox">${num("tvSlide", "Seconds per screen", d.slide, 5, 300, "20 to 30 seconds reads comfortably.")}${num("tvMax", "Screens per menu while rotating", d.max, 1, 6, "The first screens of a page carry its summary.")}${num("tvRefresh", "Data refresh (seconds)", d.refresh, 15, 600, "How often the TV fetches new figures.")}</div>
-    <h4 class="admsub">2. Overview on the TV, per dashboard view</h4>
+    <h4 class="admsub">1. Timing</h4>
+    <div class="form formbox">${num("tvSlide", "Seconds per screen", d.slide, 5, 300, "20 to 30 seconds reads comfortably.")}${num("tvRefresh", "Data refresh (seconds)", d.refresh, 15, 600, "How often the TV fetches new figures.")}</div>
+    <h4 class="admsub">2. What each dashboard view shows</h4>
     <div class="seg tvviews">${profiles.map(p => `<button type="button" data-tv="view" data-k="${esc(p.key)}" aria-pressed="${p.key === TV.view}">${esc(p.name)}</button>`).join("")}</div>
     <div class="form formbox">
-      <div class="fld wide"><label for="tvMode">Layout</label><select id="tvMode"${dis}><option value="live" ${b.mode === "live" ? "selected" : ""}>Live map: big figures, map, needs attention (recommended)</option><option value="board" ${b.mode === "board" ? "selected" : ""}>Gauges: one-screen board</option><option value="showcase" ${b.mode === "showcase" ? "selected" : ""}>Executive showcase (board + branch health map)</option><option value="layout" ${b.mode === "layout" ? "selected" : ""}>Follow this view's Overview layout (several screens)</option></select></div>
+      <div class="fld wide"><label for="tvMode">Layout</label><select id="tvMode"${dis}><option value="live" ${b.mode === "live" ? "selected" : ""}>Slides: same shape, order per view (recommended)</option><option value="board" ${b.mode === "board" ? "selected" : ""}>Gauges: one-screen board</option><option value="showcase" ${b.mode === "showcase" ? "selected" : ""}>Executive showcase (board + branch health map)</option><option value="layout" ${b.mode === "layout" ? "selected" : ""}>Follow this view's Overview layout (several screens)</option></select></div>
       ${boardForm}
       <div class="acts wide"><button type="button" class="btn ghost" data-tv="preview">Preview this view on TV</button>${TV.d.boards[TV.view] && can ? `<button type="button" class="btn ghost" data-tv="standard">Back to the standard setup</button>` : ""}<span class="sub">Preview uses the saved settings. Press Esc to leave it.</span></div>
-    </div>`;
+    </div>
+    <h4 class="admsub">3. Menus to rotate through</h4>
+    <p class="sub">Only for views with another layout than Slides.</p>
+    <ol class="tvorder">${order || `<li><span class="sub">No menu selected: the TV stays on the page it was started from.</span></li>`}</ol>
+    <div class="tbar">${can && addable.length ? `<select id="tvAdd" aria-label="Add a menu to the rotation"><option value="">+ Add a menu…</option>${addable.map(m => `<option value="${esc(m.key)}">${esc(nameOf(m.key))}</option>`).join("")}</select>` : ""}</div>
+    <div class="form formbox">${num("tvMax", "Screens per menu while rotating", d.max, 1, 6, "The first screens of a page carry its summary.")}</div>`;
 }
 /* keep what is typed while the form redraws */
 function tvRead() {
@@ -145,6 +151,7 @@ function tvRead() {
 document.addEventListener("change", e => {
   if (S.tab !== "admin" || S.adm !== "tvview" || !TV.d) return;
   const t = e.target; tvRead();
+  if (t.id === "tvSlideAdd" && t.value) { const b = JSON.parse(JSON.stringify(tvBoard(TV.view))); b.slides = [...(b.slides || []), t.value]; TV.d.boards[TV.view] = b; TV.msg = null; render(false); return; }
   if (t.id === "tvAdd" && t.value) { TV.d.rotate.push(t.value); render(false); return; }
   const isBoard = t.id === "tvMode" || t.id === "tvFresh" || t.dataset.tvCard !== undefined || t.dataset.tvTile !== undefined || t.dataset.tvPanel !== undefined;
   if (!isBoard) return;
@@ -152,7 +159,7 @@ document.addEventListener("change", e => {
   if (t.id === "tvMode") b.mode = t.value;
   else if (t.id === "tvFresh") b.fresh = t.checked;
   else if (t.dataset.tvCard !== undefined) { const c = [...Array(WB_CARDS_MAX).keys()].map(i => { const el = document.querySelector(`[data-tv-card="${i}"]`); return el ? el.value : ""; }); b.cards = c.filter(Boolean); }
-  else { const attr = t.dataset.tvTile !== undefined ? "data-tv-tile" : "data-tv-panel", list = attr === "data-tv-tile" ? WB_TILES : WB_PANELS, picked = list.map(x => x[0]).filter(k => { const el = document.querySelector(`[${attr}="${k}"]`); return el && el.checked; }); b[attr === "data-tv-tile" ? "tiles" : "panels"] = picked; }
+  else { const attr = t.dataset.tvTile !== undefined ? "data-tv-tile" : "data-tv-panel", list = attr === "data-tv-tile" ? WB_TILES : WB_PANELS, picked = list.map(x => x[0]).filter(k => { const el = document.querySelector(`[${attr}="${k}"]`); return el ? el.checked : (b.panels || []).includes(k); }); b[attr === "data-tv-tile" ? "tiles" : "panels"] = picked; }
   TV.d.boards[TV.view] = b; TV.msg = null; render(false);
 });
 document.addEventListener("click", async e => {
@@ -160,6 +167,11 @@ document.addEventListener("click", async e => {
   const a = el.dataset.tv, k = el.dataset.k; tvRead();
   const move = step => { const i = TV.d.rotate.indexOf(k), j = i + step; if (i < 0 || j < 0 || j >= TV.d.rotate.length) return; [TV.d.rotate[i], TV.d.rotate[j]] = [TV.d.rotate[j], TV.d.rotate[i]]; };
   if (a === "up") move(-1); else if (a === "down") move(1); else if (a === "drop") TV.d.rotate = TV.d.rotate.filter(x => x !== k);
+  else if (["sup", "sdown", "sdrop"].includes(a)) {
+    const b = JSON.parse(JSON.stringify(tvBoard(TV.view))), i = b.slides.indexOf(k), j = i + (a === "sup" ? -1 : 1);
+    if (a === "sdrop") b.slides = b.slides.filter(x => x !== k); else if (i >= 0 && j >= 0 && j < b.slides.length) [b.slides[i], b.slides[j]] = [b.slides[j], b.slides[i]];
+    TV.d.boards[TV.view] = b;
+  }
   else if (a === "view") TV.view = k;
   else if (a === "standard") { delete TV.d.boards[TV.view]; }
   else if (a === "reset") { TV.d = null; TV.msg = null; }
