@@ -35,6 +35,12 @@ def build(db: Session, cfg: Config, site: str = "", kind: str = "", status: str 
     sites = {s.name: s for s in db.query(M.Site)}
     dlabel = {d.code: (d.label or d.code) for d in db.query(M.DevCode)}
     now = cfg.now()
+
+    def ages(items):
+        """Down devices of a location by how long they have been down: today (24 h), this week, and over the chronic limit. A device without a time counts in none of them."""
+        a = [x for x in (age(h) for h, _ in items if h.status == "down") if x is not None]
+        return {"d1": sum(x < 24 for x in a), "d7": sum(24 <= x < 168 for x in a), "chr": sum(x > chronic_h for x in a)}
+
     unmapped: dict = {}
     allrows = []
     for h in db.query(M.ZbxHost).all():
@@ -65,7 +71,7 @@ def build(db: Session, cfg: Config, site: str = "", kind: str = "", status: str 
     for r in rows:
         locs.setdefault(r[1], []).append(r)
     by_kind = sorted(({"k": labels.get(k, k), "key": k, **_agg(v)} for k, v in kinds.items()), key=lambda x: -x["total"])
-    by_loc = sorted(({"k": k, **_agg(v)} for k, v in locs.items()), key=lambda x: (-x["down"], -x["total"], x["k"]))
+    by_loc = sorted(({"k": k, **_agg(v), **ages(v)} for k, v in locs.items()), key=lambda x: (-x["down"], -x["total"], x["k"]))
     down = sorted((item(h, loc) for h, loc in rows if h.status == "down"), key=lambda d: (d["ageH"] is None, -(d["ageH"] or 0), d["name"]))
     cdays = chronic_h // 24
     buckets = [("less than 1 day", 0, 24), ("1 to 7 days", 24, 168), (f"7 to {cdays} days", 168, chronic_h), (f"over {cdays} days", chronic_h, 1e12)]
@@ -86,7 +92,7 @@ def build(db: Session, cfg: Config, site: str = "", kind: str = "", status: str 
         a = _agg(v)
         la, lo_, src, n = where(k, v)
         if la is not None:
-            mp.append({"k": k, "lat": la, "lon": lo_, "src": src, "geo": n, **a})
+            mp.append({"k": k, "lat": la, "lon": lo_, "src": src, "geo": n, **a, **ages(v)})
         else:
             nocoord.append(k)
     # daftar group (untuk filter) dan data peta per group (untuk widget peta yang dikhususkan, mis. Network-SDWAN); mengikuti filter lokasi saja
@@ -121,7 +127,7 @@ def build(db: Session, cfg: Config, site: str = "", kind: str = "", status: str 
     last = max((h.updated_at for h, _ in allrows), default=None)
     every = (src.interval_min if src else 5) or 5
     stale = bool(last) and (datetime.utcnow() - last).total_seconds() > every * 60 * 3
-    return {"all": _agg(rows), "chronic": sum(1 for d in down if d["ageH"] is not None and d["ageH"] > chronic_h), "chronicDays": cdays,
+    return {"all": {**_agg(rows), **ages(rows)}, "chronic": sum(1 for d in down if d["ageH"] is not None and d["ageH"] > chronic_h), "chronicDays": cdays,
             "byKind": by_kind, "byLoc": by_loc, "down": down if down_all else down[:200], "downN": len(down), "ageDist": age_dist, "map": mp, "noCoord": sorted(nocoord),
             "byType": by_type, "groups": groups, "groupMaps": group_maps, "unmapped": [{"code": c, "n": n} for c, n in sorted(unmapped.items(), key=lambda x: -x[1])], "kindLoc": kind_loc, "kindDown": kind_down,
             "list": lst, "listN": list_n, "updated": ms(last + (now - datetime.utcnow())) if last else None, "stale": stale,

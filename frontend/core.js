@@ -125,7 +125,8 @@ function setPreset(p) {
   else if (/^\d+$/.test(p)) { S.from = addDays(t, 1 - +p); S.to = t; }
 }
 function readHash() {
-  const [tab, q] = location.hash.slice(1).split("?"); S.tab = TABS.some(t => t[0] === tab) ? tab : TABS[0][0];
+  const [tab, q] = location.hash.slice(1).split("?"); const home = (CFG.params["ui.executive_roles"] || []).includes(CFG.me.role) && MODS.executive ? "executive" : TABS[0][0];      // management opens on its own summary
+  S.tab = TABS.some(t => t[0] === tab) ? tab : home;
   const p = new URLSearchParams(q || ""); setPreset(p.get("p") || CFG.params["ui.default_preset"]);
   if (p.get("dari") && p.get("sampai") && !p.get("p")) { S.preset = ""; S.from = p.get("dari"); S.to = p.get("sampai"); }
   S.sf = +p.get("shift") || 0; S.site = CFG.me.site || p.get("lokasi") || ""; S.cmp = p.get("banding") === "1";

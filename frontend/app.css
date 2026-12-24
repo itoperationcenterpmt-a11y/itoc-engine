@@ -1138,3 +1138,55 @@ body.wall .wb-relgrid .ex-facts li b{font-size:calc(20px*var(--fs))}
 .socchk{margin-top:10px;display:grid;gap:10px;text-align:left}.socchk p{margin:0}
 .socchk .att{margin:0}
 #upwho{display:block;margin-top:6px;font-size:calc(12px*var(--fs));line-height:1.4}
+
+/* ---- Locations strip (Overview, Management Summary, TV) ---- */
+.locs{display:grid;grid-template-columns:repeat(var(--n),minmax(0,1fr));gap:3px}
+.loc{appearance:none;background:none;border:0;margin:0;padding:3px 2px;font:inherit;color:inherit;text-align:center;display:flex;flex-direction:column;align-items:center;gap:2px;min-width:0;border-radius:6px}
+button.loc{cursor:pointer}button.loc:hover{background:var(--sunken)}button.loc:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.loc-b{height:52px;width:100%;max-width:34px;display:flex;align-items:flex-end}
+.loc-b>span{position:relative;display:block;width:100%;background:color-mix(in srgb,var(--low) 30%,var(--surface));border-radius:4px 4px 0 0;overflow:hidden}
+.loc-b i{position:absolute;left:0;right:0;bottom:0;background:var(--low)}
+.loc.crit i{background:var(--crit)}.loc.warn i{background:var(--warn)}.loc.good .loc-b>span{background:color-mix(in srgb,var(--good) 45%,var(--surface))}
+.loc b{font-size:max(var(--minfs),calc(11.5px*var(--fs)));font-weight:700;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis;color:var(--ink2)}
+.loc.crit b{color:var(--crit-text)}.loc.warn b{color:var(--warn-text)}.loc.good b{color:var(--good-text)}
+.loc em{font-style:normal;font-size:max(var(--minfs),calc(11px*var(--fs)));line-height:1.15;color:var(--ink2);letter-spacing:-.03em}
+.loc-lg b.crit{background:var(--crit)}.loc-lg b.warn{background:var(--warn)}.loc-lg b.known{background:var(--low)}.loc-lg b.good{background:var(--good)}
+.loc-panel header{flex-wrap:wrap}.loc-panel header .legend{margin-left:auto}
+@media (max-width:1700px){body:not(.wall) .locs{grid-template-columns:repeat(var(--h),minmax(0,1fr));row-gap:8px}}
+@media (max-width:1080px){body:not(.wall) .locs{grid-template-columns:repeat(auto-fill,minmax(76px,1fr))}}
+@media (max-width:620px){body:not(.wall) .locs{grid-template-columns:repeat(4,minmax(0,1fr))}.loc-panel header .legend{margin-left:0}}
+
+/* ---- Management Summary: verdict and comparison ---- */
+.ex-verdict{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 14px}.ex-verdict b{font:700 calc(22px*var(--fs))/1.25 var(--f-display)}
+.ex-head.good .ex-verdict b{color:var(--good-text)}.ex-head.warn .ex-verdict b{color:var(--warn-text)}
+.ex-head .ex-late{font-size:max(var(--minfs),calc(12.5px*var(--fs)));color:var(--ink2);margin-top:4px}.ex-late b{color:var(--warn-text)}
+.ex-cmp{width:100%;border-collapse:collapse;font-size:calc(13px*var(--fs))}
+.ex-cmp th,.ex-cmp td{padding:7px 4px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+.ex-cmp thead th{padding-top:0;font-size:max(var(--minfs),calc(11.5px*var(--fs)));color:var(--muted);font-weight:600}
+.ex-cmp th[scope=row]{text-align:left;font-weight:400;white-space:normal;text-transform:none;letter-spacing:0;background:none;color:var(--ink);font-size:inherit}
+.grid.ex>.panel{display:flex;flex-direction:column}.grid.ex .ex-weeks{flex:1 1 auto;align-items:stretch}.grid.ex .ex-wk{height:100%}.grid.ex .ex-col{flex:1 1 auto;min-height:112px}.grid.ex>.panel>.hb{flex:1 1 auto;align-content:space-evenly}
+.ex-cmp tr:last-child th,.ex-cmp tr:last-child td{border-bottom:0}
+.ex-facts li.wide{display:block}.ex-facts li.wide small{display:block}
+
+/* ---- TV: live board ---- */
+.wb-tile.idle{border-top-color:var(--low)}.wb-tile.idle b{color:var(--muted)}
+.wb-lv .wb-tile{container-type:inline-size;padding:calc(1vh / var(--zoom,1)) 18px calc(1.1vh / var(--zoom,1))}
+.wb-lv .wb-tile b{font:700 clamp(30px,min(calc(7.4vh / var(--zoom,1)),24cqw),170px)/1.08 var(--f-display);font-variant-numeric:tabular-nums}
+.wb-lv .wb-tile .k{font-size:max(12px,calc(13.5px*var(--fs)));white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.wb-lv .wb-tile .s{font-size:max(12px,calc(13.5px*var(--fs)))}
+.wb-lmid{display:grid;grid-template-columns:minmax(0,1.75fr) minmax(0,1fr);gap:10px;flex:1 1 auto;min-height:0}.wb-lmid.solo{grid-template-columns:1fr}
+.wb-mapp{min-height:0;overflow:hidden;display:flex;flex-direction:column}
+.wb-map{flex:1 1 0;min-height:0;width:100%;display:block}
+.wb-map path{fill:color-mix(in srgb,var(--low) 26%,var(--surface));stroke:color-mix(in srgb,var(--low) 55%,var(--surface));stroke-width:.6}
+.wb-map circle{fill:var(--good);stroke:var(--surface);stroke-width:1.2}
+.wb-map circle.crit{fill:var(--crit)}.wb-map circle.warn{fill:var(--warn)}.wb-map circle.known{fill:var(--low)}.wb-map circle.idle{fill:none;stroke:var(--low)}
+.wb-map text{font:600 11px var(--f-body,inherit);fill:var(--ink);paint-order:stroke;stroke:var(--surface);stroke-width:2.6px;stroke-linejoin:round}
+.wb-map text.crit{fill:var(--crit-text);font-weight:800}.wb-map text.known{fill:var(--ink2);font-weight:500}
+.wb-side{display:flex;flex-direction:column;gap:10px;min-height:0}.wb-side>.panel{flex:1 1 0;min-height:0;overflow:hidden}.wb-side>.wb-duty{flex:0 0 auto;max-height:46%}
+.wb-needs li{font-size:calc(15px*var(--fs))}.wb-needs li span{font-weight:600;min-width:0}.wb-needs small{display:block;font-weight:400;font-size:max(12px,calc(13px*var(--fs)));color:var(--ink2)}
+body.wall .wb-strip{flex:0 0 auto;padding:6px 10px}
+.wb-strip .loc-b{height:calc(6vh / var(--zoom,1));max-width:calc(4vh / var(--zoom,1))}.wb-strip .loc b{font-size:max(12px,calc(12.5px*var(--fs)))}.wb-strip .loc em{font-size:max(12px,.64vw)}
+@media (prefers-reduced-motion:no-preference){.wb-map circle.crit{animation:wbdot 2.4s ease-in-out infinite}@keyframes wbdot{50%{stroke:var(--crit);stroke-width:5;stroke-opacity:.35}}}
+@media (max-width:1100px){.wb-lmid{grid-template-columns:1fr}.wb-map{flex:none;height:auto;aspect-ratio:1.7}body.wall .wb-strip .locs{grid-template-columns:repeat(auto-fill,minmax(72px,1fr))}.wb-side>.panel{flex:none}.wb-side>.wb-duty{max-height:none}}
+@media (max-width:620px){.wb-live{grid-template-columns:repeat(2,minmax(0,1fr))}.wb-lv .wb-tile b{font-size:30px}.wb-lv .wb-tile .s,.wb-lv .wb-tile .k{white-space:normal}}
+@media (max-width:1600px) and (min-width:1101px){.wb-strip .loc em{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
+@media (min-width:3400px){body.wall{--fs:2.3}}

@@ -388,3 +388,32 @@ async function upWho() {
     const w = SOCWHO; el.innerHTML = `Who may upload this: ${w.named ? "only the accounts an administrator named" : "roles <b>" + w.roles.map(esc).join(", ") + "</b>"}${w.accounts ? " · accounts: <b>" + w.accounts.map(esc).join(", ") + "</b>" : ""}. You are ${esc(w.as)}${w.you ? "" : " (not allowed)"}.`;
   } catch (_) { el.textContent = ""; }
 }
+
+/* ---- Locations, west to east: what is newly broken against what has been broken for a long time (Overview, Management Summary, TV) ----
+   crit = internet gone, or five or more devices went down within 24 hours; warn = something new; known = only older outages; idle = nothing monitored. */
+const LOC_NEW = 5;
+const locShort = k => String(k).replace(/^Branch\s+/i, "").replace(/^Tanjung (?=\S)/, "Tj. ");
+function locRows() {
+  const D = V.dev, Z = V.zbx_isp, isp = new Map(((Z && Z.byLoc) || []).map(x => [x.k, x])), codes = new Set(((D && D.unmapped) || []).map(x => x.code));   // host group codes that are not a location
+  return ((D && D.map) || []).filter(x => x.total && !codes.has(x.k)).map(x => {
+    const z = isp.get(x.k), linkDown = z ? z.down : 0, off = !!(z && z.down && !z.online), older = Math.max(0, x.down - x.d1 - x.d7);
+    const tone = off || x.d1 >= LOC_NEW ? "crit" : linkDown || x.d1 || x.d7 >= LOC_NEW ? "warn" : x.down ? "known" : x.up || x.deg ? "good" : "idle";
+    const txt = off ? "offline" : linkDown ? pl(linkDown, "link") + " down" : x.d1 ? "+" + fmt(x.d1) : x.down ? fmt(x.down) : tone === "idle" ? "–" : "✓";
+    return {...x, linkDown, off, older, tone, txt};
+  }).sort((a, b) => a.lon - b.lon);
+}
+const LOC_WORD = {crit: "new outage", warn: "changed this week", known: "long-standing", good: "all up", idle: "not monitored"};
+function locStrip() {
+  const rows = locRows(); if (rows.length < 2) return "";
+  const max = Math.max(...rows.map(x => x.total)), link = MODS.devices && !WALL.on;
+  return `<div class="locs" style="--n:${rows.length};--h:${Math.ceil(rows.length / 2)}">${rows.map(x => { const tag = link ? "button" : "div";
+    const tip = x.k + ": " + fmt(x.down) + " of " + fmt(x.total) + " devices down (" + fmt(x.d1) + " in the last 24 h, " + fmt(x.d7) + " this week, " + fmt(x.older) + " older)" + (x.linkDown ? ", " + pl(x.linkDown, "ISP link") + " down" : "");
+    return `<${tag} class="loc ${x.tone}" ${link ? `type="button" data-bell-go="devices" data-bell-site="${esc(x.k)}"` : ""} title="${esc(tip)}" aria-label="${esc(tip)}"><span class="loc-b"><span style="height:${Math.max(14, Math.sqrt(x.total / max) * 100).toFixed(0)}%"><i style="height:${x.down ? Math.max(8, x.down / x.total * 100).toFixed(0) : 0}%"></i></span></span><b>${esc(x.txt)}</b><em>${esc(locShort(x.k))}</em></${tag}>`; }).join("")}</div>`;
+}
+const locLegend = () => `<div class="legend loc-lg"><span><b class="crit"></b>${LOC_NEW}+ new in 24 h, or offline</span><span><b class="warn"></b>New or this week</span><span><b class="known"></b>Long-standing only</span><span><b class="good"></b>All up</span></div>`;
+function locPanel(cls) {
+  const body = locStrip(), a = V.dev && V.dev.all; if (!body) return "";
+  return `<section class="panel ${cls || ""} loc-panel"><header><h2>Locations</h2><span class="sub">west to east, number of devices down (+ = in the last 24 h) · <b>${fmt(a.d1)}</b> new today · ${fmt(a.d7)} this week · ${fmt(Math.max(0, a.down - a.d1 - a.d7))} older</span>${locLegend()}</header>${body}</section>`;
+}
+/* Days of the period without any threat data. Zero events on a day with web traffic means the threat report did not arrive, not a quiet day. */
+const noThreatDays = R => R && R.daily ? R.daily.filter(x => !x.total).length : 0;

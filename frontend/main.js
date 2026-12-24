@@ -112,7 +112,7 @@ function buildWallSlides(keepIdx) {
   if (cur.length) slides.push(cur);
   const rotating = WALL.rotate && wallRotationList().length > 1;
   const maxScreens = Math.max(1, +(CFG.params["ui.wall_max_screens"] || 2));
-  const showcase = S.tab === "ringkasan" && typeof wbConf === "function" && wbConf(curProfile()).mode === "showcase";
+  const showcase = S.tab === "ringkasan" && typeof wbConf === "function" && ["showcase", "live"].includes(wbConf(curProfile()).mode);
   WALL.slides = slides.length ? (rotating ? slides.slice(0, showcase ? Math.max(maxScreens, slides.length) : maxScreens) : slides) : [items];   // rotating: only the first screens of a menu; "Loop this page" shows them all
   WALL.idx = keepIdx ? Math.min(WALL.idx, WALL.slides.length - 1) : 0;
   showWallSlide(WALL.idx, false);
@@ -425,6 +425,8 @@ function applyLayout() {
     }
   });
   blocks.sort((a, b) => a.s - b.s || a.i - b.i);
+  const loc = blocks.find(b => b.key === "locations" && !byKey[b.key]);          // not placed by hand yet: right under the leading gauges
+  if (loc) { const rest = blocks.filter(b => b !== loc), at = rest.findIndex(b => !b.key.startsWith("w-viz-")); blocks.splice(0, blocks.length, ...rest); blocks.splice(at < 0 ? rest.length : at, 0, loc); }
   blocks.forEach(({key, blk, h2}) => {
     const r = byKey[key];
     if (r) {

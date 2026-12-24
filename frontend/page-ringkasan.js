@@ -59,6 +59,7 @@ function vRingkasan() {
   const dupKeys = [hasX && Xd.backlogCH ? "xdr_backlog" : "", hasD && D.all.down && D.chronic ? "dev_chronic" : ""].filter(Boolean), dupInsight = r => dupKeys.some(k => (r.key || "").startsWith(k));
   const s1 = hasT ? [{name: "Tickets In", c: "--s1", v: T.daily.map(x => x.in)}, {name: "Tickets Closed", c: "--s2", v: T.daily.map(x => x.done)}] : [];
   return `<div class="grid">
+  ${locPanel("c12")}
   ${attP}
   ${dutyP}
   ${nowP}
