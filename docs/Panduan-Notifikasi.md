@@ -9,7 +9,7 @@ Semua pengaturan ada di **Admin → Notifications** dan hanya bisa dibuka Super 
 3. **Telegram.**
    1. Di Telegram, buka `@BotFather`, kirim `/newbot`, lalu salin tokennya. Pakai bot khusus TERA. Bot yang juga dibaca aplikasi lain akan saling berebut pesan.
    2. Tab **Channels**: tempel token, klik **Connect**.
-   3. Kirim `/start` ke bot, atau masukkan bot ke grup lalu kirim `/start` di grup itu. Chat muncul di Channels; klik **Add** untuk mendaftarkannya.
+   3. Masukkan bot ke grup, lalu kirim `/start@nama_bot` di grup itu (atau `/start` langsung ke bot untuk perorangan). Grup muncul di Channels dalam beberapa detik; klik **Add**.
    4. Server perlu akses keluar ke `api.telegram.org` port 443.
 4. **WhatsApp (opsional).** Lihat bagian 4.
 5. **Receivers & Rules.** Daftarkan penerima, lalu klik **Send test**.
@@ -40,25 +40,34 @@ Penerima dengan pilihan lokasi hanya menerima temuan lokasi itu. Temuan yang men
 
 WAHA bukan layanan resmi WhatsApp. Pakai nomor terpisah, karena nomor bisa diblokir. TERA membatasi 15 pesan per jam dan 60 per hari; angkanya bisa diubah di Receivers & Rules.
 
-1. Isi `WAHA_API_KEY` di `.env` dengan string acak panjang.
+1. Isi `WAHA_API_KEY` di `.env` dengan string acak panjang. TERA membaca alamat dan kuncinya sendiri dari sini.
 2. Jalankan gerbangnya (image sekitar 4 GB, memakai sekitar 0,5 GB RAM saat diam):
 
    ```bash
-   docker compose --profile whatsapp up -d waha
+   docker compose --profile whatsapp up -d
    ```
-3. Tab **Channels** → WhatsApp: alamat `http://waha:3000`, kunci yang sama, sesi `default`, lalu **Save** dan **Start session**.
-4. Pindai kode QR dari ponsel: WhatsApp → Linked devices → Link a device.
+3. Tab **Channels** → WhatsApp: klik **Show QR code**, lalu pindai dari ponsel (WhatsApp → Linked devices → Link a device).
+4. Setelah tersambung, daftar grup nomor itu muncul. Klik **Add** pada grup yang dituju, atau **+ Add number** untuk nomor perorangan.
 
-## 5. Salinan database
+Ganti nomor: **Unlink phone**, lalu pindai lagi. Gerbang WAHA di server lain bisa diisi di **Use another gateway**.
+
+## 5. Jadwal laporan
+
+Tab **Scheduled Reports** → **+ Add schedule**: pilih laporan, frekuensi, jam, dan berkas. Satu jadwal bisa dikirim ke email, grup Telegram, dan grup WhatsApp sekaligus; centang tujuannya. Coba dengan **Send test**, lalu centang **Active**.
+
+Jam digest peringatan diatur terpisah di **Receivers & Rules**.
+
+## 6. Salinan database
 
 Bila database disalin ke server lain (misalnya PROD ke DEV), salinan itu tidak mengirim apa pun. Halaman Channels menampilkan keterangannya, dan pengiriman baru berjalan setelah Super Admin menekan **Send from this server**. Bila server memang dipindah, tekan tombol itu di server yang baru.
 
-## 6. Bila pesan tidak terkirim
+## 7. Bila pesan tidak terkirim
 
 | Keterangan | Tindakan |
 |---|---|
 | The worker is not running | `docker compose up -d worker` |
 | Sending is turned off | Channels → **Turn on** |
 | Telegram: Problem | Token salah, bot dipakai aplikasi lain, atau server tidak bisa ke `api.telegram.org` |
-| WhatsApp: Not connected | **Start session**, lalu pindai ulang QR |
+| WhatsApp: Not connected | **Show QR code**, lalu pindai ulang |
+| The WhatsApp service is not running | `docker compose --profile whatsapp up -d` |
 | Failed di Delivery Log | Buka **View** untuk alasannya, perbaiki, lalu kirim ulang |

@@ -56,3 +56,16 @@ def test_whatsapp_numbers():
 
 def test_email_escapes_text_from_the_data(cfg):
     assert "<script>" not in mailhtml.simple(cfg, "<script>x</script>")
+
+
+def test_whatsapp_gateway_from_env(monkeypatch):
+    monkeypatch.setattr(channels.vault, "get_json", lambda db, name: {})
+    monkeypatch.delenv("WAHA_API_KEY", raising=False)
+    assert channels.wa_config(None) == {}
+    monkeypatch.setenv("WAHA_API_KEY", "k" * 20)
+    monkeypatch.delenv("WAHA_URL", raising=False)
+    c = channels.wa_config(None)
+    assert c["auto"] and c["url"] == "http://waha:3000" and c["session"] == "default"
+    monkeypatch.setattr(channels.vault, "get_json", lambda db, name: {"url": "http://other:3000/", "key": "x"})
+    c = channels.wa_config(None)
+    assert not c["auto"] and c["url"] == "http://other:3000" and c["key"] == "x"

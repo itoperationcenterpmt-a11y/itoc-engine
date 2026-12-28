@@ -51,7 +51,8 @@ function vChannels() {
     : !E.alive ? `<div class="todohead warn ntfbar"><span>The worker is not running${E.worker_at ? " (last seen " + ntfAt(E.worker_at) + ")" : ""}. Messages wait until it starts.</span></div>`
     : `<div class="todohead ntfbar"><span>Sending is on.</span>${btnS("engine", "off", "Turn off")}</div>`;
   const wa = NTF.wa;
-  if (W.set && !wa) ntfWa();
+  if (W.set && !wa) ntfWa(); else if (wa && wa.state === "WORKING" && !NTF.groups) ntfGroups();
+  if (T.set) { clearTimeout(NTF.tgT); NTF.tgT = setTimeout(ntfSeen, 8000); }
   return admTitle("Channels", "Accounts TERA uses to send alerts, digests, and reports.") + ntfMsg() + bar +
     (c.public_url ? "" : `<div class="msg">Messages carry no link to TERA yet: set the public address (ui.public_url) under Targets &amp; Parameters.</div>`) + `<div class="icards">
     ${chCard("Telegram", !T.set ? ["idle", "Not set up"] : T.error ? ["crit", "Problem"] : ["good", "@" + T.bot], `
@@ -59,9 +60,9 @@ function vChannels() {
       <form class="form intform" data-ntf-form="tg">${intField("n_tok", T.set ? "Bot token (saved)" : "Bot token from @BotFather", `<input id="n_tok" data-f="token" type="password" autocomplete="off" placeholder="${T.set ? "Paste a new token to replace it" : "123456789:AA…"}">`, true)}
       <div class="acts wide"><button class="btn" type="submit">${T.set ? "Replace" : "Connect"}</button>${T.set ? btnS("tgdel", "", "Disconnect") : ""}</div></form>
       <p class="sub">Use a bot that no other application reads.</p>
-      ${T.seen.length ? `<h4 class="admsub">Chats that wrote to the bot</h4><ul class="ntfseen">${T.seen.map(x => `<li><span><b>${esc(x.title)}</b><span class="sub">${esc(x.type)} · ${esc(x.id)}</span></span>${btnS("addchat", x.id, "Add")}</li>`).join("")}</ul>` : T.set ? `<p class="sub">To register a chat, send /start to the bot or add it to a group and send /start there.</p>` : ""}`)}
-    ${chCard("WhatsApp", !W.set ? ["idle", "Not set up"] : waPill(wa), `<div id="waState">${W.set ? waBody(wa) : ""}</div>
-      <details ${W.set ? "" : "open"}><summary>Gateway (WAHA)</summary><form class="form intform" data-ntf-form="wa">
+      ${T.set ? `<h4 class="admsub">Send to a group or person</h4><p class="sub">Add the bot to the group, then send <b>/start@${esc(T.bot)}</b> there. It appears here within seconds.</p><ul class="ntfseen" id="tgSeen">${tgSeen(T.seen)}</ul>` : ""}`)}
+    ${chCard("WhatsApp", !W.set ? ["idle", "Not set up"] : waPill(wa), `<div id="waState" class="wastate">${W.set ? waBody(wa) : `<p class="sub">Once on the server: set WAHA_API_KEY in .env, then run<br><code>docker compose --profile whatsapp up -d</code></p>`}</div>
+      <details ${W.set && !W.auto ? "open" : ""}><summary>Use another gateway</summary><form class="form intform" data-ntf-form="wa">
         ${intField("n_wu", "Address", `<input id="n_wu" data-f="url" type="url" placeholder="http://waha:3000" value="${esc(W.url)}">`, true)}
         ${intField("n_wk", "API key" + (W.key_set ? " (saved)" : ""), `<input id="n_wk" data-f="key" type="password" autocomplete="off" placeholder="${W.key_set ? "empty = unchanged" : ""}">`)}
         ${intField("n_ws", "Session", `<input id="n_ws" data-f="session" type="text" value="${esc(W.session)}">`)}
@@ -70,16 +71,29 @@ function vChannels() {
     ${chCard("Email", c.email.set ? ["good", c.email.from] : ["idle", "Not set up"], `<p class="sub">The mail server for reports and alerts.</p><div class="acts">${`<button class="btn ghost sm" type="button" data-adm="smtp">Open email settings</button>`}</div>`)}</div>`;
 }
 const waPill = w => !w ? ["idle", "Checking…"] : w.state === "WORKING" ? ["good", w.me || "Connected"] : w.state === "SCAN_QR_CODE" ? ["warn", "Scan the QR code"] : w.state === "STARTING" ? ["warn", "Starting"] : ["crit", w.state === "ERROR" ? "Problem" : "Not connected"];
-const waBody = w => !w ? "" : w.error ? `<p class="errtx">${esc(w.error)}</p>` : w.qr ? `<img class="waqr" alt="WhatsApp QR code" src="${esc(w.qr)}"><p class="sub">On the phone: WhatsApp › Linked devices › Link a device.</p>` : w.state === "WORKING" || w.state === "STARTING" ? "" : `<div class="acts">${btnS("wastart", "", "Start session", "")}</div>`;
+const waBody = w => !w ? "" : w.error ? `<p class="errtx">${esc(w.error)}</p><div class="acts">${btnS("wacheck", "", "Check again")}</div>` : w.qr ? `<img class="waqr" alt="WhatsApp QR code" src="${esc(w.qr)}"><p class="sub">On the phone: WhatsApp › Linked devices › Link a device.</p>`
+  : w.state === "STARTING" ? `<p class="sub">Preparing the QR code…</p>` : w.state === "WORKING" ? `<h4 class="admsub">Send to a group or number</h4><div id="waGroups">${waGroups()}</div><div class="acts">${btnS("addnum", "", "+ Add number")}${btnS("wagroups", "", "Refresh groups")}${btnS("waout", "", "Unlink phone")}</div>`
+  : `<div class="acts">${btnS("wastart", "", "Show QR code", "")}</div>`;
+const tgSeen = rows => rows.map(x => `<li><span><b>${esc(x.title)}</b><span class="sub">${esc(x.type)}</span></span>${btnS("addchat", x.id, "Add")}</li>`).join("");
+const waGroups = () => !NTF.groups ? `<p class="sub">Loading groups…</p>` : NTF.groupsErr ? `<p class="errtx">${esc(NTF.groupsErr)}</p>` : !NTF.groups.length ? `<p class="sub">This number is not in a group yet. Add it to the group on WhatsApp, then refresh.</p>`
+  : `<ul class="ntfseen ntfgrp">${NTF.groups.map(g => `<li><span><b>${esc(g.name)}</b></span>${g.added ? `<span class="sub">Added</span>` : btnS("addgrp", g.id, "Add")}</li>`).join("")}</ul>`;
+/* new chats appear by themselves while the page is open; only the list is redrawn, so a token being typed stays */
+async function ntfSeen() {
+  if (S.tab !== "admin" || S.adm !== "channels" || !NTF.ch || !NTF.ch.telegram) return;
+  const c = document.hidden ? null : await api("/api/admin/channels").catch(() => null), el = $("tgSeen");
+  if (c && el && NTF.ch && NTF.ch.telegram) { NTF.ch.telegram.seen = c.telegram.seen; el.innerHTML = tgSeen(c.telegram.seen); }
+  if (el) NTF.tgT = setTimeout(ntfSeen, 8000);
+}
 async function ntfWa() {
   if (NTF.busy.wa) return; NTF.busy.wa = true;
   const was = NTF.wa && NTF.wa.state;
   try { NTF.wa = await api("/api/admin/channels/whatsapp/status"); } catch (e) { NTF.wa = {state: "ERROR", error: e.message}; }
   NTF.busy.wa = false; clearTimeout(NTF.waT);
-  if (S.tab !== "admin" || S.adm !== "channels") return;
+  if (S.tab !== "admin" || S.adm !== "channels") { if (NTF.wa.state !== "WORKING") NTF.wa = null; return; }      // an old QR code is useless: ask again on the next visit
   const el = $("waState");
   if (was === NTF.wa.state && el) el.innerHTML = waBody(NTF.wa); else render(false);          // a new QR code does not redraw the page, so typed text stays
-  if (["SCAN_QR_CODE", "STARTING"].includes(NTF.wa.state)) NTF.waT = setTimeout(ntfWa, 8000);
+  if (NTF.wa.state === "WORKING") ntfGroups();
+  if (["SCAN_QR_CODE", "STARTING"].includes(NTF.wa.state)) NTF.waT = setTimeout(ntfWa, 4000);
 }
 
 /* ---------- Receivers and rules ---------- */
@@ -92,7 +106,8 @@ function vRecipients() {
   const form = !e ? "" : `<form class="form formbox intform" data-ntf-form="rec">
       ${intField("r_ch", "Channel", `<select id="r_ch" data-f="channel">${intOpt([["telegram", "Telegram"], ["whatsapp", "WhatsApp"], ["email", "Email"]], e.channel)}</select>`)}
       ${intField("r_nm", "Name *", `<input id="r_nm" data-f="name" type="text" maxlength="80" value="${esc(e.name || "")}" placeholder="e.g. ITOC shift group" required>`)}
-      <div class="fld"><label for="r_tg" id="r_tgl">${tgLabel(e.channel)}</label><input id="r_tg" data-f="target" type="text" value="${esc(e.target || "")}" list="r_grp" required><datalist id="r_grp">${(NTF.groups || []).map(g => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join("")}</datalist></div>
+      <div class="fld" id="r_pkw" ${recPicks(e.channel, e.target).length ? "" : "hidden"}><label for="r_pk">Send to</label><select id="r_pk">${recPickOpts(e.channel, e.target)}</select></div>
+      <div class="fld" id="r_tgw" ${recPicked(e.channel, e.target) ? "hidden" : ""}><label for="r_tg" id="r_tgl">${tgLabel(e.channel)}</label><input id="r_tg" data-f="target" type="text" value="${esc(e.target || "")}" required></div>
       ${intField("r_al", "Alerts", `<select id="r_al" data-f="alerts">${intOpt(RALERT, e.alerts)}</select>`)}
       <div class="fld wide"><span class="lbl">Also</span><div class="chkgrid"><label class="chk"><input type="checkbox" id="r_dg" ${e.digest ? "checked" : ""}> Digest (${esc(R.digest_times.join(", ") || "no times set")})</label>
         <label class="chk"><input type="checkbox" id="r_es" ${e.escalation ? "checked" : ""}> Escalation: critical, not acknowledged</label>
@@ -117,7 +132,13 @@ function vRecipients() {
       ${intField("u_wd", "WhatsApp limit per day", `<input id="u_wd" data-f="wa_day" type="number" min="1" max="500" value="${R.wa_day}">`)}
       <div class="acts wide"><button class="btn" type="submit">Save rules</button></div></form>`;
 }
-const tgLabel = ch => ({telegram: "Chat ID *", whatsapp: "Number or group ID *", email: "Email address *"})[ch];
+const tgLabel = ch => ({telegram: "Chat ID *", whatsapp: "WhatsApp number *", email: "Email address *"})[ch];
+/* what can be picked instead of typed: groups of the linked WhatsApp number, chats that wrote to the bot; the saved target stays in the list */
+const recPicks = (ch, cur) => { const L = ch === "whatsapp" ? NTF.groups || [] : ch === "telegram" && NTF.ch && NTF.ch.telegram ? NTF.ch.telegram.seen.map(x => ({id: x.id, name: x.title})) : [], me = NTF.recEdit || {};
+  return cur && !L.some(g => g.id === cur) && (ch === "whatsapp" ? /@g\.us$/.test(cur) : ch === "telegram") ? [{id: cur, name: me.name || cur}, ...L] : L; };
+const recPicked = (ch, cur) => !!cur && recPicks(ch, cur).some(g => g.id === cur);
+const recPickOpts = (ch, cur) => recPicks(ch, cur).map(g => `<option value="${esc(g.id)}" ${g.id === cur ? "selected" : ""}>${esc(g.name)}</option>`).join("") + `<option value="" ${recPicked(ch, cur) ? "" : "selected"}>${ch === "whatsapp" ? "Phone number…" : "Other chat ID…"}</option>`;
+function recPickDraw() { const ch = $("r_ch"), t = $("r_tg"); if (!ch) return; const c = ch.value, v = t.value; $("r_pkw").hidden = !recPicks(c, v).length; $("r_pk").innerHTML = recPickOpts(c, v); $("r_tgw").hidden = recPicked(c, v); $("r_tgl").textContent = tgLabel(c); t.placeholder = c === "whatsapp" ? "0812…" : ""; }
 const recNew = o => ({channel: "telegram", name: "", target: "", topics: [], sites: [], alerts: "critical", digest: true, escalation: false, commands: false, enabled: true, ...o});
 
 /* ---------- Scheduled reports ---------- */
@@ -132,7 +153,7 @@ function vSchedules() {
   if (D.error) return `<div class="msg err">${esc(D.error)}</div>`;
   const has = (k) => e && (e.attach.includes(k) || e.fmt === k) ? "checked" : "", hide = ok => ok ? "" : "hidden";
   const form = !e ? "" : `<form class="form formbox intform" data-sch-form>
-    ${intField("schName", "Name *", `<input id="schName" type="text" value="${esc(e.name)}" required>`)}
+    <div class="fld ntfwide"><label for="schName">Name *</label><input id="schName" type="text" value="${esc(e.name)}" required></div>
     <div class="fld ntfwide"><label for="schKind">Report</label><select id="schKind">${intOpt(RKIND, e.report_kind)}</select></div>
     <div class="fld" data-sw="aud" ${hide(e.report_kind === "shift_summary")}><label for="schAud">Detail</label><select id="schAud">${intOpt([["ops", "Shift team (detail)"], ["mgmt", "Management (summary)"]], e.audience || "ops")}</select></div>
     <div class="fld"><label for="schSite">Location</label><select id="schSite"><option value="">All locations</option>${CFG.sites.map(x => `<option value="${esc(x)}" ${e.site === x ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></div>
@@ -141,9 +162,9 @@ function vSchedules() {
     <div class="fld" data-sw="monthly" ${hide(e.frequency === "monthly")}><label for="schDom">Day of the month (31 = last day)</label><input id="schDom" type="number" min="1" max="31" value="${esc(e.day_of_month || 1)}"></div>
     <div class="fld" data-sw="time" ${hide(e.frequency !== "shift")}><label for="schTime">Time (WIB)</label><input id="schTime" type="time" value="${esc(e.run_time || "08:00")}" required></div>
     <div class="fld"><span class="lbl">Files</span><div class="ntfpair">${[["pdf", "PDF"], ["xlsx", "Excel"], ["pptx", "PowerPoint"]].map(([k, l]) => `<label class="chk"><input type="checkbox" data-sf="${k}" ${has(k)}> ${l}</label>`).join("")}</div></div>
-    <div class="fld wide"><label for="schRec">Email addresses (separate with a comma)</label><input id="schRec" type="text" value="${esc(e.recipients || "")}" placeholder="name@pelindo.co.id, name@pelindo.co.id"></div>
-    <div class="fld wide"><span class="lbl">Receivers</span><div class="chkgrid">${rec.map(r => `<label class="chk"><input type="checkbox" data-st="${r.id}" ${(e.targets || []).includes(r.id) ? "checked" : ""}> ${esc(r.name)} <span class="sub">${CHN[r.channel]}${r.enabled ? "" : ", off"}</span></label>`).join("")}
-      <label class="chk"><input type="checkbox" id="schHook" ${["webhook", "both"].includes(e.channel) ? "checked" : ""}> Webhooks</label></div>${D.public_url ? "" : `<span class="sub">WhatsApp and webhooks get no download links until ui.public_url is set.</span>`}</div>
+    <div class="fld wide"><label for="schRec">Send by email to (separate with a comma)</label><input id="schRec" type="text" value="${esc(e.recipients || "")}" placeholder="name@pelindo.co.id, name@pelindo.co.id"></div>
+    ${["telegram", "whatsapp", "email"].map(ch => [ch, rec.filter(r => r.channel === ch)]).filter(([ch, L]) => L.length || ch !== "email").map(([ch, L]) => `<div class="fld wide"><span class="lbl">${ch === "email" ? "Saved email receivers" : "Send by " + CHN[ch] + " to"}</span>${L.length ? `<div class="chkgrid">${L.map(r => `<label class="chk"><input type="checkbox" data-st="${r.id}" ${(e.targets || []).includes(r.id) ? "checked" : ""}> ${esc(r.name)}${r.enabled ? "" : ` <span class="sub">off</span>`}</label>`).join("")}</div>` : `<span class="sub">No group or number yet.</span>`}</div>`).join("")}
+    <div class="fld wide"><div class="acts">${btnS("schrec", "", "+ Add group or number")}<label class="chk"><input type="checkbox" id="schHook" ${["webhook", "both"].includes(e.channel) ? "checked" : ""}> Webhooks</label></div>${D.public_url ? "" : `<span class="sub">WhatsApp and webhooks get no download links until ui.public_url is set.</span>`}</div>
     <div class="fld wide"><label class="chk"><input type="checkbox" id="schEn" ${e.enabled ? "checked" : ""}> Active: send automatically</label></div>
     <div class="acts wide"><button class="btn" type="submit">Save</button><button class="btn ghost" type="button" data-ntf="schprev">Preview</button><button class="btn ghost" type="button" data-ntf="schx">Cancel</button>${e.id ? `<button class="btn danger" type="button" data-ntf="schdel" data-id="${e.id}" style="margin-left:auto">Delete</button>` : ""}</div></form>`;
   const to = s => [...(["email", "both"].includes(s.channel) ? (s.recipients || "").split(",").map(x => x.trim()).filter(Boolean) : []), ...(s.targets || []).map(i => rn[i] ? rn[i].name : "").filter(Boolean), ...(["webhook", "both"].includes(s.channel) ? ["Webhooks"] : [])];
@@ -191,11 +212,17 @@ document.addEventListener("click", async e => {
     if (a === "engine") { if (id === "off" && !confirm("Turn off all sending? Messages wait in the delivery log.")) return; await send(A + "channels/engine", {on: id === "on"}); NTF.ch = null; ntfSay(true, id === "on" ? "Sending is on." : "Sending is off."); }
     else if (a === "tgdel") { if (!confirm("Disconnect the Telegram bot?")) return; await api(A + "channels/telegram", {method: "DELETE"}); NTF.ch = null; ntfSay(true, "Bot disconnected."); }
     else if (a === "addchat") { const c = NTF.ch.telegram.seen.find(x => x.id === id); NTF.recEdit = recNew({target: id, name: c.title}); NTF.msg = null; set({adm: "recipients"}); }
+    else if (a === "addgrp") { const g = NTF.groups.find(x => x.id === id); NTF.recEdit = recNew({channel: "whatsapp", target: id, name: g.name}); NTF.msg = null; set({adm: "recipients"}); }
+    else if (a === "addnum") { NTF.recEdit = recNew({channel: "whatsapp"}); NTF.msg = null; set({adm: "recipients"}); }
+    else if (a === "wacheck") { wait("Checking…"); NTF.wa = null; render(false); }
+    else if (a === "wagroups") { wait("Loading…"); NTF.groups = null; await ntfGroups(); b.disabled = false; b.textContent = "Refresh groups"; }
+    else if (a === "waout") { if (!confirm("Unlink this phone from TERA? WhatsApp messages stop until another phone is linked.")) return; wait("Unlinking…"); await send(A + "channels/whatsapp/logout", {}); NTF.wa = NTF.groups = null; render(false); }
+    else if (a === "schrec") { SCH.edit = {...SCH.edit, ...schBody()}; NTF.recEdit = recNew(); ntfGroups(); NTF.msg = null; set({adm: "recipients"}); }
     else if (a === "wastart") { wait("Starting…"); await send(A + "channels/whatsapp/start", {}); NTF.wa = {state: "STARTING"}; render(false); setTimeout(ntfWa, 2500); }
     else if (a === "recnew") { NTF.recEdit = recNew(); ntfGroups(); NTF.msg = null; render(false); }
     else if (a === "recedit") { NTF.recEdit = {...NTF.rec.rows.find(r => String(r.id) === id)}; ntfGroups(); NTF.msg = null; render(false); const f = document.querySelector('[data-ntf-form="rec"]'); if (f) f.scrollIntoView({block: "nearest"}); }
     else if (a === "recx") { NTF.recEdit = null; render(false); }
-    else if (a === "recdel") { if (!confirm("Delete this receiver?")) return; await api(A + "recipients/" + id, {method: "DELETE"}); NTF.rec = NTF.recEdit = null; SCH.rows = null; ntfSay(true, "Receiver deleted."); }
+    else if (a === "recdel") { if (!confirm("Delete this receiver?")) return; await api(A + "recipients/" + id, {method: "DELETE"}); NTF.rec = NTF.recEdit = NTF.ch = NTF.groups = SCH.rows = null; ntfSay(true, "Receiver deleted."); }
     else if (a === "rectest") { wait("Sending…"); const r = await send(A + "recipients/" + id + "/test", {}); NTF.rec = null; ntfSay(true, r.msg); }
     else if (a === "recdig") { const r = await api(A + "recipients/" + id + "/digest"); const x = NTF.rec.rows.find(y => String(y.id) === id); ntfPreview("Digest for " + x.name, x.channel === "email" ? r.html : "", r.chat); }
     else if (a === "schnew") { SCH.edit = schNew(id === "" ? {} : {name: SPRE[+id][0], ...SPRE[+id][1]}); NTF.msg = null; render(false); }
@@ -214,13 +241,17 @@ document.addEventListener("click", async e => {
   } catch (er) { if (er) ntfSay(false, er.message || String(er)); }
 });
 async function ntfGroups() {
-  if (NTF.groups || !NTF.ch && !(NTF.ch = await api("/api/admin/channels").catch(() => null)) || !NTF.ch.whatsapp.set) return;
-  NTF.groups = await api("/api/admin/channels/whatsapp/groups").then(r => r.rows, () => []);
-  const dl = $("r_grp"); if (dl) dl.innerHTML = NTF.groups.map(g => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join("");
+  if (!NTF.ch) { NTF.ch = await api("/api/admin/channels").catch(() => null); recPickDraw(); }
+  if (NTF.groups || NTF.busy.grp || !NTF.ch || !NTF.ch.whatsapp.set) return;
+  NTF.busy.grp = true; NTF.groupsErr = "";
+  NTF.groups = await api("/api/admin/channels/whatsapp/groups").then(r => r.rows, e => { NTF.groupsErr = e.message; return []; });
+  NTF.busy.grp = false; recPickDraw();
+  const el = $("waGroups"); if (el) el.innerHTML = waGroups();
 }
 document.addEventListener("change", e => {
   const t = e.target;
-  if (t.id === "r_ch") { $("r_tgl").textContent = tgLabel(t.value); $("r_cmw").hidden = t.value !== "telegram"; }
+  if (t.id === "r_ch") { $("r_tg").value = ""; $("r_cmw").hidden = t.value !== "telegram"; recPickDraw(); }
+  if (t.id === "r_pk") { $("r_tg").value = t.value; $("r_tgw").hidden = !!t.value; const n = $("r_nm"); if (t.value && !n.value.trim()) n.value = t.selectedOptions[0].textContent; if (!t.value) $("r_tg").focus(); }
   if (t.id === "schFreq" || t.id === "schKind") { const f = $("schFreq").value; Object.entries({aud: $("schKind").value === "shift_summary", weekly: f === "weekly", monthly: f === "monthly", time: f !== "shift"}).forEach(([k, on]) => { document.querySelector(`[data-sw="${k}"]`).hidden = !on; }); }
   const tf = t.closest && t.closest('[data-ntf-form="schtest"]'); if (tf && t.dataset.f === "recipient") tf.querySelector('[data-f="email"]').hidden = !!t.value;
   const of = t.closest && t.closest('[data-ntf-form="outf"]'); if (of && t.tagName === "SELECT") of.requestSubmit();
@@ -236,7 +267,8 @@ document.addEventListener("submit", async e => {
     else if (k === "rec") {
       const pick = (s, d) => [...f.querySelectorAll(`[${s}]:checked`)].map(x => x.dataset[d]), id = NTF.recEdit.id;
       const body = {name: v.name, channel: v.channel, target: v.target, alerts: v.alerts, digest: $("r_dg").checked, escalation: $("r_es").checked, commands: $("r_cm").checked && v.channel === "telegram", enabled: $("r_en").checked, topics: pick("data-rt", "rt"), sites: pick("data-rs", "rs")};
-      await send(A + "recipients" + (id ? "/" + id : ""), body, id ? "PUT" : "POST"); NTF.rec = NTF.recEdit = NTF.ch = SCH.rows = null; ntfSay(true, "Receiver saved.");
+      const r = await send(A + "recipients" + (id ? "/" + id : ""), body, id ? "PUT" : "POST"); if (SCH.edit && r.id) SCH.edit.targets = [...(SCH.edit.targets || []), r.id];      // added from a schedule: already ticked there
+      NTF.rec = NTF.recEdit = NTF.ch = NTF.groups = SCH.rows = null; if (SCH.edit) set({adm: "schedules"}); ntfSay(true, "Receiver saved.");
     }
     else if (k === "rules") { await send(A + "recipients/rules", {digest_times: String(v.digest).split(/[\s,;]+/).filter(Boolean), quiet_from: v.quiet_from, quiet_to: v.quiet_to, repeat_min: +v.repeat_min, escalate_min: +v.escalate_min, wa_hour: +v.wa_hour, wa_day: +v.wa_day}, "PUT"); NTF.rec = null; ntfSay(true, "Rules saved."); }
     else if (k === "outf") { NTF.f = {q: v.q.trim(), status: v.status, channel: v.channel}; NTF.out = null; render(false); }

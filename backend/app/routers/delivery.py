@@ -29,7 +29,7 @@ def channels(db: Session = Depends(get_db)):
             "email": {"set": bool(smtp.get("host") and smtp.get("from")), "from": smtp.get("from", "")},
             "telegram": {"set": bool(tg.get("token")), "bot": tg.get("bot", ""), "error": D.state(db, "tg_error").get("msg", ""),
                          "seen": [x for x in D.state(db, "tg_seen").get("rows", []) if x["id"] not in known]},
-            "whatsapp": {"set": bool(wa.get("url")), "url": wa.get("url", ""), "session": wa.get("session", "default"), "key_set": bool(wa.get("key"))}}
+            "whatsapp": {"set": bool(wa.get("url")), "auto": bool(wa.get("auto")), "url": "" if wa.get("auto") else wa.get("url", ""), "session": wa.get("session", "default"), "key_set": bool(wa.get("key")) and not wa.get("auto")}}
 
 
 class EngineIn(BaseModel):
@@ -96,7 +96,7 @@ def wa_set(body: WaIn, db: Session = Depends(get_db), user: User = Depends(requi
             check_url(url, "WAHA address")
         except ValueError as e:
             raise HTTPException(422, str(e))
-        vault.put_json(db, "waha", {"url": url, "session": body.session, "key": body.key or (CH.wa_config(db).get("key") or "")})
+        vault.put_json(db, "waha", {"url": url, "session": body.session, "key": body.key or vault.get_json(db, "waha").get("key") or ""})
     else:
         vault.delete(db, "waha")
     audit(db, user.username, "Changed the WhatsApp (WAHA) settings")
@@ -132,10 +132,23 @@ def wa_start(db: Session = Depends(get_db), user: User = Depends(require_admin))
     return {"ok": True}
 
 
+@router.post("/channels/whatsapp/logout")
+def wa_logout(db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    """Unlink the phone, for example to use another number."""
+    try:
+        CH.wa_logout(_wa(db))
+    except CH.SendError as e:
+        raise HTTPException(502, str(e))
+    audit(db, user.username, "Unlinked the WhatsApp number")
+    db.commit()
+    return {"ok": True}
+
+
 @router.get("/channels/whatsapp/groups")
 def wa_groups(db: Session = Depends(get_db)):
     try:
-        return {"rows": CH.wa_groups(_wa(db))}
+        have = {t for (t,) in db.execute(select(NotifyRecipient.target).where(NotifyRecipient.channel == "whatsapp"))}
+        return {"rows": [{**g, "added": g["id"] in have} for g in CH.wa_groups(_wa(db))]}
     except CH.SendError as e:
         raise HTTPException(502, str(e))
 
@@ -205,8 +218,9 @@ def _save(db: Session, action: str, user: User) -> dict:
 @router.post("/recipients")
 def rec_add(body: RecIn, db: Session = Depends(get_db), user: User = Depends(require_admin)):
     v = _clean(db, body)
-    db.add(NotifyRecipient(**v, created_at=load_config(db).now()))
-    return _save(db, f"Added notification receiver {v['name']} ({v['channel']})", user)
+    r = NotifyRecipient(**v, created_at=load_config(db).now())
+    db.add(r)
+    return {**_save(db, f"Added notification receiver {v['name']} ({v['channel']})", user), "id": r.id}
 
 
 @router.put("/recipients/{rid:int}")

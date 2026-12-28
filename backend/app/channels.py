@@ -95,8 +95,12 @@ def tg_file(token: str, chat: str, name: str, mime: str, data: bytes) -> None:
 
 # ---------------- WhatsApp through WAHA ----------------
 def wa_config(db: Session) -> dict:
+    """The gateway saved in Admin; without one, the WAHA service of this installation (WAHA_API_KEY in .env), so there is nothing to type."""
     c = vault.get_json(db, "waha")
-    return {"url": (c.get("url") or "").rstrip("/"), "key": c.get("key") or "", "session": c.get("session") or "default"} if c else {}
+    if c.get("url"):
+        return {"url": c["url"].rstrip("/"), "key": c.get("key") or "", "session": c.get("session") or "default", "auto": False}
+    key = os.environ.get("WAHA_API_KEY", "").strip()
+    return {"url": (os.environ.get("WAHA_URL", "").strip() or "http://waha:3000").rstrip("/"), "key": key, "session": os.environ.get("WAHA_SESSION", "").strip() or "default", "auto": True} if key else {}
 
 
 def wa_call(c: dict, method: str, path: str, body: dict | None = None, timeout: float = 20):
@@ -107,8 +111,8 @@ def wa_call(c: dict, method: str, path: str, body: dict | None = None, timeout: 
     try:
         check_url(c["url"], "WAHA address")
         r = httpx.request(method, c["url"] + path, json=body, timeout=timeout, headers={"X-Api-Key": c["key"], "Accept": "application/json"})
-    except ValueError as e:
-        raise SendError(str(e)) from None
+    except (ValueError, httpx.ConnectError, httpx.ConnectTimeout) as e:
+        raise SendError("The WhatsApp service is not running on the server" if c.get("auto") else str(e) if isinstance(e, ValueError) else "WAHA cannot be reached") from None
     except Exception as e:
         raise SendError(f"WAHA cannot be reached ({type(e).__name__})") from None
     try:
@@ -151,6 +155,12 @@ def wa_start(c: dict) -> None:
     else:
         code, j = wa_call(c, "POST", f"/api/sessions/{c['session']}/start")
     if code not in (200, 201, 422):                                 # 422 = already running
+        raise SendError(f"WAHA HTTP {code}")
+
+
+def wa_logout(c: dict) -> None:
+    code, _ = wa_call(c, "POST", f"/api/sessions/{c['session']}/logout")
+    if code not in (200, 201, 404, 422):                            # 404/422 = no linked phone
         raise SendError(f"WAHA HTTP {code}")
 
 

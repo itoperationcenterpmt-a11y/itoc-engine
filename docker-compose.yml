@@ -72,13 +72,13 @@ services:
     healthcheck: {disable: true}            # image memeriksa port 9000 yang hanya ada di api; worker tidak membuka port
     command: python -m app.worker
   waha:
-    profiles: ["whatsapp"]                   # opsional, gerbang WhatsApp: docker compose --profile whatsapp up -d waha (lihat docs/Panduan-Notifikasi.md)
+    profiles: ["whatsapp"]                   # opsional, gerbang WhatsApp: docker compose --profile whatsapp up -d (lihat docs/Panduan-Notifikasi.md)
     image: devlikeapro/waha@sha256:2fc1787ddbd343ed2e7d59482846d1b22aa5ca134e29aa8d42d0e88c54e24779   # versi 28 Okt 2026, yang sudah dicek dengan TERA
     restart: unless-stopped
     logging: *logs
     environment:
       TZ: Asia/Jakarta
-      WAHA_API_KEY: ${WAHA_API_KEY:-}        # kunci yang sama diisi di Admin → Notifications → Channels
+      WAHA_API_KEY: ${WAHA_API_KEY:-}        # TERA (api dan worker) membaca kunci yang sama dari .env
       WAHA_DASHBOARD_ENABLED: "false"
       WHATSAPP_SWAGGER_ENABLED: "false"
     volumes: [waha:/app/.sessions]           # sesi WhatsApp yang tertaut; port sengaja tidak dibuka
