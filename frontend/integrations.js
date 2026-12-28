@@ -1,7 +1,7 @@
 /* TERA Dashboard — Admin: Integrations, API Keys, Email (SMTP), Webhooks. Secrets are write-only and never shown again. */
 "use strict";
 const INT = {integrations: null, apikeys: null, smtp: null, webhooks: null, chatcmd: null, cmdIn: "/isp", cmdOut: "", cmdBusy: false, msg: null, newKey: null, hookEdit: null, keyForm: false, busy: {}};
-const intReset = () => { if (typeof AUD !== "undefined") AUD.loaded = false; INT.sharelinks = INT.integrations = INT.apikeys = INT.smtp = INT.webhooks = INT.chatcmd = INT.msg = INT.newKey = INT.hookEdit = INT.todo = INT.status = INT.roles = INT.roleEdit = null; INT.keyForm = false; };
+const intReset = () => { if (typeof ntfReset !== "undefined") ntfReset(); if (typeof AUD !== "undefined") AUD.loaded = false; INT.sharelinks = INT.integrations = INT.apikeys = INT.smtp = INT.webhooks = INT.chatcmd = INT.msg = INT.newKey = INT.hookEdit = INT.todo = INT.status = INT.roles = INT.roleEdit = null; INT.keyForm = false; };
 const intDt = s => s ? new Date(s).toLocaleString("id-ID", {dateStyle: "medium", timeStyle: "short"}) : "–";
 const intMsg = () => INT.msg ? `<div class="msg ${INT.msg.ok ? "ok" : "err"}">${esc(INT.msg.t)}</div>` : "";
 async function intLoad(name, path) {

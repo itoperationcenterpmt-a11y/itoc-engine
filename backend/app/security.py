@@ -196,10 +196,11 @@ def require_module(module: str):
 
 
 # Halaman Admin yang bisa dikunci untuk Super Admin (parameter admin.locked_pages). Awalan path API -> kunci halaman.
-ADMIN_PAGE_PATHS = {"integrasi": ("/api/admin/integrations",), "apikeys": ("/api/admin/apikeys",), "sso": ("/api/admin/sso",), "smtp": ("/api/admin/smtp",), "webhooks": ("/api/admin/webhooks",), "schedules": ("/api/admin/schedules",), "audit": ("/api/admin/audit",),
+ADMIN_PAGE_PATHS = {"integrasi": ("/api/admin/integrations",), "apikeys": ("/api/admin/apikeys",), "sso": ("/api/admin/sso",), "smtp": ("/api/admin/smtp",), "webhooks": ("/api/admin/webhooks",), "schedules": ("/api/admin/schedules",), "channels": ("/api/admin/channels",), "recipients": ("/api/admin/recipients",), "outbox": ("/api/admin/outbox", "/api/admin/report-archive"), "audit": ("/api/admin/audit",),
                     "pengguna": ("/api/admin/users",), "sharelinks": ("/api/admin/sharelinks",), "parameter": ("/api/admin/params",), "status": ("/api/admin/status",), "dilengkapi": ("/api/admin/todo",)}
 ADMIN_MASTER_PAGE = {"role": "roles", "module": "menu", "widget": "menu", "data_source": "integrasi", "site": "pemetaan", "zbx_loc": "pemetaan", "dev_code": "pemetaan", "prtg_sensor": "pemetaan", "isp": "pemetaan",
                      "person": "personel", "team": "tim", "shift": "tim", "sla_target": "parameter", "formula": "rumus"}
+ALWAYS_LOCKED = ("akses", "smtp", "channels", "recipients", "webhooks", "schedules", "outbox")   # where reports and alerts go: Super Admin only, whatever the parameter says
 DEFAULT_LOCKED = ["pengguna", "roles", "apikeys", "sso", "integrasi", "smtp", "webhooks", "schedules", "menu", "audit", "akses"]
 
 
@@ -216,7 +217,7 @@ def admin_page_of(path: str) -> str | None:
 def locked_pages(db: Session) -> list[str]:
     from .store import load_config
     v = load_config(db).p("admin.locked_pages", DEFAULT_LOCKED)
-    return v if isinstance(v, list) else DEFAULT_LOCKED
+    return list(dict.fromkeys([*(v if isinstance(v, list) else DEFAULT_LOCKED), *ALWAYS_LOCKED]))
 
 
 def require_admin_area(request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)) -> User:
@@ -227,7 +228,7 @@ def require_admin_area(request: Request, user: User = Depends(current_user), db:
         return user
     if request.method == "GET" and user.role.admin_view:
         page = admin_page_of(request.url.path)
-        if page is None or page in locked_pages(db) or page in ("akses",):
+        if page is None or page in locked_pages(db):
             raise HTTPException(403, "This page is restricted to Super Admin")
         return user
     raise HTTPException(403, "Super Admin only")

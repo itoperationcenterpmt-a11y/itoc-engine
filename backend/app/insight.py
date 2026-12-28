@@ -556,7 +556,9 @@ def d_data_quality(db: Session, cfg: Config) -> list[dict]:
     got = db.scalar(select(func.count()).select_from(M.PrtgHourly).where(M.PrtgHourly.ts >= _midnight(y), M.PrtgHourly.ts < _midnight(today), M.PrtgHourly.seen.is_(True))) or 0
     if n_sensor and got < 0.9 * n_sensor * 24:
         out.append(_ins(f"dq_prtg:{y}", "data", "warn", "PRTG data for yesterday is incomplete", f"{got} of {n_sensor * 24} expected hourly readings ({fmt(got / (n_sensor * 24) * 100)}%). Link availability for that day may be misstated.", "kelengkapan", {"readings": got, "expected": n_sensor * 24}))
-    bad = [s.label for s in db.scalars(select(M.DataSource).where(M.DataSource.enabled.is_(True), M.DataSource.mode == "api", M.DataSource.last_error.is_not(None)))]
+    # failing = no good sync for three intervals (15 minutes to 2 hours); one lost connection that the next sync repairs is not a finding
+    bad = [s.label for s in db.scalars(select(M.DataSource).where(M.DataSource.enabled.is_(True), M.DataSource.mode == "api", M.DataSource.last_error.is_not(None)))
+           if s.last_ok_at is None or cfg.now() - s.last_ok_at > timedelta(minutes=min(120, max(15, 3 * (s.interval_min or 5))))]
     if bad:
         out.append(_ins("dq_sources", "data", "crit", f"{len(bad)} data source{'s are' if len(bad) > 1 else ' is'} failing", ", ".join(bad[:5]) + ". Numbers from these sources are no longer updating. See Admin > Data Sources > Source Status.", "kelengkapan", {"sources": len(bad)}))
     unmapped = db.scalar(select(func.count()).select_from(M.ZbxLocMap).where(M.ZbxLocMap.site.is_(None)))

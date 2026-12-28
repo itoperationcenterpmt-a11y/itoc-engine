@@ -83,10 +83,7 @@ def _run_source(key: str) -> dict:
 
 
 def run_insights() -> dict:
-    """Run the insight analysis on stored data; new warning or critical insights are sent through webhooks (once per insight)."""
-    from sqlalchemy import select
-    from . import insight, notify
-    from .models import Insight
+    """Run the insight analysis on stored data; new warning or critical insights are queued for the receivers and webhooks (once per insight)."""
     with advisory_lock("insights") as got:                      # held across the rollback insight.run makes when one detector fails
         if not got:
             return {"ok": False, "msg": "Analysis is already running"}
@@ -95,7 +92,7 @@ def run_insights() -> dict:
 
 def _run_insights() -> dict:
     from sqlalchemy import select
-    from . import insight, notify
+    from . import alerts, insight, notify
     from .models import Insight
     t0 = time.time()
     with session_scope() as db:
@@ -107,6 +104,8 @@ def _run_insights() -> dict:
                 x.notified = True
             msg = f"{r['found']} findings, {len(r['new'])} new, {r['closed']} resolved" + (f"; errors: {'; '.join(r['errors'])}" if r["errors"] else "")
             db.add(SyncLog(source="Insight", at=cfg.now(), ok=not r["errors"], rows=r["found"], ms=int((time.time() - t0) * 1000), message=msg[:300]))
+            db.flush()
+            alerts.on_insights(db, cfg, fresh)                        # same transaction as the notified flag
             texts = [f"[{'CRITICAL' if x.severity == 'crit' else 'WARNING'}] {x.title}: {x.detail}" for x in fresh[:5]]
             if len(fresh) > 5:
                 texts.append(f"and {len(fresh) - 5} more insights")
@@ -162,7 +161,7 @@ def _housekeeping() -> None:
     How long to keep them is a parameter (0 = keep for ever); everything else is kept."""
     from datetime import timedelta
     from sqlalchemy import delete
-    from .models import WifiSession
+    from .models import NotifyMessage, ReportArchive, WifiSession
     with session_scope() as db:
         cfg = load_config(db)
         for model, col, key, default in ((SyncLog, SyncLog.at, "retention.sync_log_days", 90), (WifiSession, WifiSession.started_at, "retention.wifi_session_days", 400)):
@@ -172,6 +171,17 @@ def _housekeeping() -> None:
             n = db.execute(delete(model).where(col < cfg.now() - timedelta(days=days))).rowcount
             if n:
                 log.info("housekeeping: %s rows older than %s days removed from %s", n, days, model.__tablename__)
+        for model, key, default, keep in ((NotifyMessage, "retention.notify_days", 90, NotifyMessage.status.notin_(["queued", "sending"])), (ReportArchive, "retention.report_archive_days", 365, ReportArchive.frequency != "monthly")):
+            days = int(cfg.p(key, default) or 0)
+            if model is ReportArchive:                              # tests are only kept for a week
+                db.execute(delete(model).where(model.created_at < cfg.now() - timedelta(days=7), model.frequency == "test"))
+            if days > 0:
+                db.execute(delete(model).where(model.created_at < cfg.now() - timedelta(days=days), keep))
+
+
+def _notify_tick():
+    from .deliver import tick
+    tick()
 
 
 def start():
@@ -179,11 +189,16 @@ def start():
     _sched = BackgroundScheduler(timezone="UTC")
     _sched.add_job(_refresh, "interval", minutes=5, id="refresh")
     from datetime import datetime, timedelta, timezone
-    _sched.add_job(run_insights, "interval", minutes=30, id="insights", max_instances=1, coalesce=True, next_run_time=datetime.now(timezone.utc) + timedelta(minutes=1))
+    _sched.add_job(run_insights, "interval", minutes=5, id="insights", max_instances=1, coalesce=True, next_run_time=datetime.now(timezone.utc) + timedelta(minutes=1))
     from .routers.ops import run_due_schedules
     _sched.add_job(run_due_schedules, "interval", minutes=1, id="report_schedules", max_instances=1, coalesce=True)
     _sched.add_job(_housekeeping, "interval", days=1, id="housekeeping", max_instances=1, coalesce=True, next_run_time=datetime.now(timezone.utc) + timedelta(minutes=10))
+    from .alerts import run as notify_rules
+    _sched.add_job(notify_rules, "interval", minutes=1, id="notify_rules", max_instances=1, coalesce=True)
+    _sched.add_job(_notify_tick, "interval", seconds=10, id="notify_send", max_instances=1, coalesce=True)
     _sched.start()
+    from . import chatbot
+    chatbot.start()
     try:
         _refresh()
         _catch_up()
@@ -192,5 +207,7 @@ def start():
 
 
 def stop():
+    from . import chatbot
+    chatbot.stop()
     if _sched:
         _sched.shutdown(wait=False)

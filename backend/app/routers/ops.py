@@ -7,12 +7,13 @@
 """
 from datetime import datetime, timedelta
 from types import SimpleNamespace
+from urllib.parse import quote
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, field_validator
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 from ..calc import sla as SLA
-from .. import mailer, notify, report as REP, report_export as EXP
+from .. import notify, report as REP, report_export as EXP
 from ..calc.zbx_isp import _is_isp, host_locator
 from ..db import get_db, session_scope
 from ..insight import shift_summary
@@ -320,7 +321,7 @@ def incident_create(body: IncidentIn, db: Session = Depends(get_db), user: User 
     db.add(IncidentUpdate(incident_id=inc.id, at=now, author=user.full_name, kind="update", message=f"Incident created ({sev.upper()})." + (f" {body.summary.strip()}" if body.summary else "")))
     audit(db, user.username, f"Declared major incident #{inc.id}: {inc.title[:100]}")
     db.commit()
-    notify.fire("incident_new", f"[{sev.upper()} INCIDENT] {inc.title}" + (f" · Site: {inc.site}" if inc.site else "") + f" · Person in charge: {inc.commander}", {"id": inc.id})
+    notify.fire("incident_new", f"[{sev.upper()} INCIDENT] {inc.title}" + (f" · Site: {inc.site}" if inc.site else "") + f" · Person in charge: {inc.commander}", {"id": inc.id}, site=inc.site)
     bump_data()
     return {"ok": True, "id": inc.id}
 
@@ -329,7 +330,7 @@ def incident_create(body: IncidentIn, db: Session = Depends(get_db), user: User 
 def incident_patch(iid: int, body: IncidentPatch, db: Session = Depends(get_db), user: User = Depends(require_write)):
     inc = _incident_for(db, user, iid)
     cfg = load_config(db)
-    now = cfg.now()
+    now, solved = cfg.now(), False
     if body.severity in ("sev1", "sev2", "sev3"):
         inc.severity = body.severity
     if body.commander is not None:
@@ -343,12 +344,14 @@ def incident_patch(iid: int, body: IncidentPatch, db: Session = Depends(get_db),
         if body.status == "resolved":
             inc.resolved_at = now
             db.add(IncidentUpdate(incident_id=inc.id, at=now, author=user.full_name, kind="resolved", message="Incident resolved." + (f" Root cause: {inc.root_cause}" if inc.root_cause else "")))
-            notify.fire("incident_resolved", f"[RESOLVED] Incident #{inc.id}: {inc.title}" + (f" · Root cause: {inc.root_cause}" if inc.root_cause else ""), {"id": inc.id})
+            solved = True
         else:
             inc.resolved_at = None
             db.add(IncidentUpdate(incident_id=inc.id, at=now, author=user.full_name, kind="update", message=f"Status changed to {body.status}."))
     audit(db, user.username, f"Updated major incident #{inc.id} ({inc.status})")
     db.commit()
+    if solved:
+        notify.fire("incident_resolved", f"[RESOLVED] Incident #{inc.id}: {inc.title}" + (f" · Root cause: {inc.root_cause}" if inc.root_cause else ""), {"id": inc.id}, site=inc.site)
     bump_data()
     return {"ok": True}
 
@@ -366,14 +369,15 @@ def incident_add_update(iid: int, body: UpdateIn, db: Session = Depends(get_db),
         inc.status, inc.resolved_at = "resolved", now
     db.commit()
     if resolved:
-        notify.fire("incident_resolved", f"[RESOLVED] Incident #{inc.id}: {inc.title}", {"id": inc.id})
+        notify.fire("incident_resolved", f"[RESOLVED] Incident #{inc.id}: {inc.title}", {"id": inc.id}, site=inc.site)
     bump_data()
     return {"ok": True}
 
 
 # ==================== 5. SCHEDULED AUTOMATED REPORTS ====================
 SCHED_FREQ = ("shift", "daily", "weekly", "monthly")
-ATTACH = ("pdf", "xlsx")
+ATTACH = ("pdf", "xlsx", "pptx")
+CHANNELS = ("webhook", "email", "both", "chat")                   # chat: only the registered receivers in targets
 GRACE_H = {"shift": 2, "daily": 6, "weekly": 6, "monthly": 6}   # a run missed by a restart is caught up within this many hours, never days later
 
 
@@ -391,6 +395,14 @@ class SchedIn(BaseModel):
     recipients: str | None = None
     audience: str = "ops"
     attach: list[str] = []
+    targets: list[int] = []
+
+    @field_validator("channel")
+    @classmethod
+    def _chan(cls, v: str) -> str:
+        if v not in CHANNELS:
+            raise ValueError("Unknown delivery channel")
+        return v
 
     @field_validator("run_time")
     @classmethod
@@ -474,75 +486,105 @@ def is_due(cfg, s, now: datetime) -> dict | None:
     return o
 
 
-def _share_links(db: Session, cfg, owner: User, spec: dict, kinds: list[str]) -> list[str]:
-    """Links (72 hours, no sign-in) to the attachments, for chat channels that cannot carry files. Needs ui.public_url."""
+def _share_links(db: Session, cfg, owner: User, files: list) -> list[str]:
+    """Links (72 hours, no sign-in) to archived files, for channels that cannot carry files. Needs ui.public_url."""
     import secrets
     from ..models import ShareLink
     from .share import MAX_HOURS, _hash
     base = (cfg.p("ui.public_url", "") or "").strip().rstrip("/")
-    if not base or not kinds:
+    if not base or not files:
         return []
     out = []
-    for k in kinds:
-        token = secrets.token_urlsafe(32)
-        db.add(ShareLink(token_hash=_hash(token), created_by=owner.username, spec={**spec, "fmt": k}, created_at=cfg.now(), expires_at=cfg.now() + timedelta(hours=MAX_HOURS)))
-        out.append(f"{k.upper()}: {base}/api/share/{token}")
-    return out + [f"(berlaku {MAX_HOURS} jam)"]
+    for f in files:
+        token, ext = secrets.token_urlsafe(32), f.name.rsplit(".", 1)[-1]
+        db.add(ShareLink(token_hash=_hash(token), created_by=owner.username, spec={"type": "archive", "file": f.id, "fmt": ext, "kind": "scheduled"}, created_at=cfg.now(), expires_at=cfg.now() + timedelta(hours=MAX_HOURS)))
+        out.append(f"{ext.upper()}: {base}/api/share/{token}")
+    return out + [f"(valid for {MAX_HOURS} hours)"]
 
 
-def _run_schedule_obj(db: Session, s: ReportSchedule, occ: dict | None = None) -> str:
-    from .. import shift_report as SR
-    from ..models import ReportRun
+def compose_report(db: Session, s: ReportSchedule, o: dict, files: bool = True) -> dict:
+    """The report of one schedule for one period: subject, HTML email, chat text, and the attachments (name, bytes, type)."""
+    from .. import insight, mailhtml as MH, shift_report as SR
     cfg = load_config(db)
-    now = cfg.now()
-    o = occ or occurrence(cfg, s, now)
-    subject = f"[TERA Scheduled] {s.name} ({o['d_from']:%d %b %Y}" + (f" – {o['d_to']:%d %b %Y}" if o["d_to"] != o["d_from"] else "") + ")"
-    owner = db.query(User).join(Role, User.role_key == Role.key).filter(Role.is_admin.is_(True), User.active.is_(True)).first()
+    owner = db.query(User).join(Role, User.role_key == Role.key).filter(Role.is_admin.is_(True), User.active.is_(True)).order_by(User.id).first()
     if not owner:
         raise RuntimeError("No active Super Admin account found for scheduled report generation")
     attach = list(s.attach or [])
     if s.fmt in ATTACH and s.fmt not in attach:                 # older schedules chose one file in fmt
         attach.append(s.fmt)
-    files, links = [], []
+    span = f"{o['d_from']:%d %b %Y}" + (f" – {o['d_to']:%d %b %Y}" if o["d_to"] != o["d_from"] else "")
+    if s.frequency == "monthly":
+        span = f"{o['d_from']:%B %Y}"
+    render = {"pdf": EXP.to_pdf, "xlsx": EXP.to_xlsx, "pptx": EXP.to_pptx}
     if s.report_kind == "shift_summary":
         area = SR.area_for(db, s.site or "")
         m = SR.build(db, cfg, o["scope"], o["day"], area, s.site or "", s.audience or "ops", by="TERA (scheduled)")
-        for k in attach:
-            files.append((SR.file_name(m, k), EXP.to_pdf(m) if k == "pdf" else EXP.to_xlsx(m), EXP.MIME[k]))
-        if s.channel in ("webhook", "both"):
-            links = _share_links(db, cfg, owner, {"type": "shift", "scope": o["scope"], "day": o["day"].isoformat() if o["day"] else None, "area": area, "site": s.site or "",
-                                                  "audience": s.audience or "ops",
-                                                  "kind": "shift", "from": o["d_from"].isoformat(), "to": o["d_to"].isoformat()}, attach)
-        body_mail = SR.to_text(m, 0)
-        body_hook = SR.to_text(m, 3400, links)
+        names = [SR.file_name(m, k) for k in attach]
+        path = f"#insight?ins=report&scope={o['scope']}&area={area}&aud={s.audience or 'ops'}" + (f"&day={o['day']}" if o["day"] else "") + (f"&site={quote(s.site)}" if s.site else "")
+        html = MH.duty(cfg, m, path, names)
+        chat = lambda links: SR.to_text(m, 3400, links)
+        text_ = SR.to_text(m, 0).replace("*", "")
     else:
         f = SimpleNamespace(d_from=o["d_from"], d_to=o["d_to"], shift=o["shift"], site=s.site or "", prev=(o["d_from"] - (o["d_to"] - o["d_from"]) - timedelta(days=1), o["d_from"] - timedelta(days=1)),
                             risp="", rgrp="", rtech="")
-        model = REP.build(db, cfg, owner, f, kind=s.report_kind, preset="standar")
-        for k in attach:
-            files.append((f"tera-{s.report_kind}-{o['d_from'].isoformat()}.{k}", EXP.to_pdf(model) if k == "pdf" else EXP.to_xlsx(model), EXP.MIME[k]))
-        if s.channel in ("webhook", "both"):
-            links = _share_links(db, cfg, owner, {"from": o["d_from"].isoformat(), "to": o["d_to"].isoformat(), "shift": o["shift"], "site": s.site or "", "kind": s.report_kind,
-                                                  "preset": "standar", "rgrp": "", "rtech": "", "risp": ""}, attach)
-        body_mail = f"{model['subtitle']}\nPeriod: {model['period']}\nGenerated automatically by TERA Dashboard."
-        body_hook = body_mail + ("\n\nLampiran:\n" + "\n".join(links) if links else "")
+        if s.frequency == "monthly":                             # a month is compared with the calendar month before it
+            last = o["d_from"] - timedelta(days=1)
+            f.prev = (last.replace(day=1), last)
+        m = REP.build(db, cfg, owner, f, kind=s.report_kind, preset="standar")
+        names = [f"TERA_{s.report_kind}_{o['d_from'].isoformat()}_{o['d_to'].isoformat()}.{k}" for k in attach]
+        path = f"#{'executive' if s.report_kind == 'summary' else 'report'}?dari={o['d_from']}&sampai={o['d_to']}" + (f"&lokasi={quote(s.site)}" if s.site else "")
+        health = insight.site_health(db, cfg) if s.report_kind in ("summary", "full", "network") and not s.site else None
+        html = MH.report(cfg, m, health, path, names, s.name)
+        lead = MH.conclusion(m)
+        one = len({k["area"] for k in MH._all_kpis(m)}) == 1
+        lines = [f"- {'' if one else k['area'] + ', '}{k['name']}: {REP.fmt(k['value'], k['kind'])}" + (f" (target {REP.fmt(k['target'], k['kind'])})" if k.get("target") is not None else "") for k in MH._all_kpis(m)[:12] if k.get("value") is not None]
+        base = (cfg.p("ui.public_url", "") or "").strip().rstrip("/")
+        notes = MH.data_notes(cfg, m)
+        chat = lambda links: "\n".join([f"📊 *{s.name}*", m["period"] + (f" · {s.site}" if s.site else ""), "", *lead, "", "*Key figures*", *lines] + (["", "*Data notes*"] + [f"- {n}" for n in notes[:4]] if notes else [])
+                                       + (["", "*Files*", *links] if links else []) + (["", f"{base}/{path}"] if base else []))
+        text_ = chat([]).replace("*", "")
+    return {"subject": f"{s.name}: {span}" + (f", {s.site}" if s.site else ""), "html": html, "text": text_, "chat": chat, "names": names, "span": span, "owner": owner,
+            "files": [(n, render[k](m), EXP.MIME[k]) for n, k in zip(names, attach)] if files else []}
 
-    sent = []
-    has_hook = any("scheduled_report" in (w.events or []) for w in db.query(Webhook).filter_by(enabled=True))
-    if s.channel == "webhook" and not has_hook:                 # never report "sent" when nothing can receive it
+
+def _run_schedule_obj(db: Session, s: ReportSchedule, occ: dict | None = None) -> str:
+    """Build the report once, archive it, and queue it for every receiver. Sending and retries are done by the worker (deliver.py)."""
+    from .. import deliver as D
+    from ..models import NotifyRecipient, ReportArchive, ReportArchiveFile, ReportRun
+    cfg = load_config(db)
+    now = cfg.now()
+    o = occ or occurrence(cfg, s, now)
+    mails = list(dict.fromkeys(x.strip().lower() for x in (s.recipients or "").replace(";", ",").split(",") if "@" in x)) if s.channel in ("email", "both") else []
+    hooks = [w for w in db.query(Webhook).filter_by(enabled=True).order_by(Webhook.id) if "scheduled_report" in (w.events or [])] if s.channel in ("webhook", "both") else []
+    people = list(db.scalars(select(NotifyRecipient).where(NotifyRecipient.id.in_(s.targets or [0]), NotifyRecipient.enabled.is_(True)).order_by(NotifyRecipient.id)))
+    if s.channel == "webhook" and not hooks and not people:     # never report "sent" when nothing can receive it
         raise RuntimeError("No active webhook is subscribed to 'Scheduled report' (Admin > Notifications > Webhooks)")
-    if s.channel in ("webhook", "both") and has_hook:
-        notify.fire("scheduled_report", f"{subject}\n\n{body_hook}", {"schedule_id": s.id, "name": s.name, "period": o["key"]})
-        sent.append("webhook")
-    if s.channel in ("email", "both"):
-        rcpts = [x.strip() for x in (s.recipients or "").split(",") if "@" in x]
-        if not rcpts:
-            raise RuntimeError("No valid email recipients configured")
-        mailer.send(db, rcpts, subject, body_mail, files or None)
-        sent.append(f"email({len(rcpts)})")
+    if not (mails or hooks or people):
+        raise RuntimeError("This schedule has no receivers")
+    r = compose_report(db, s, o)
+    a = ReportArchive(created_at=now, schedule_id=s.id, name=s.name, period=r["span"], frequency=s.frequency, site=s.site, html=r["html"])
+    db.add(a)
+    db.flush()
+    rows = [ReportArchiveFile(archive_id=a.id, name=n, mime=t, size=len(d), data=d) for n, d, t in r["files"]]
+    db.add_all(rows)
+    db.flush()
+    links = _share_links(db, cfg, r["owner"], rows) if hooks or any(p.channel == "whatsapp" for p in people) else []
+    kw = {"subject": r["subject"], "event": "scheduled_report", "schedule_id": s.id, "period": o["key"]}
+    for x in mails + [p for p in people if p.channel == "email" and p.target.lower() not in mails]:
+        to = {"recipient": x} if isinstance(x, NotifyRecipient) else {"to_name": x, "target": x}
+        D.add(db, now, "report", "email", **to, body=r["text"], html=r["html"], archive_id=a.id, **kw)
+    for p in people:
+        if p.channel == "telegram":
+            D.add(db, now, "report", "telegram", recipient=p, body=r["chat"]([]), archive_id=a.id, **kw)
+        elif p.channel == "whatsapp":
+            D.add(db, now, "report", "whatsapp", recipient=p, body=r["chat"](links), **kw)
+    for w in hooks:
+        D.add(db, now, "report", "webhook", webhook=w, body=f"{r['subject']}\n\n{r['chat'](links)}", data={"schedule_id": s.id, "name": s.name, "period": o["key"]}, **kw)
+    n = len(set(mails) | {p.target.lower() for p in people if p.channel == "email"})
+    cnt = [f"{k} {v}" for k, v in (("email", n), ("Telegram", sum(p.channel == "telegram" for p in people)), ("WhatsApp", sum(p.channel == "whatsapp" for p in people)), ("webhook", len(hooks))) if v]
     s.last_run_at, s.last_period = now, o["key"]
-    s.last_status = ("Sent via " + " + ".join(sent) + (f" · {', '.join(attach)}" if attach else ""))[:210]
-    db.add(ReportRun(schedule_id=s.id, at=now, period=o["key"], ok=True, channels=" + ".join(sent), message=s.last_status))
+    s.last_status = f"Created for {r['span']}: {', '.join(cnt)}"[:210]
+    db.add(ReportRun(schedule_id=s.id, at=now, period=o["key"], ok=True, channels=" + ".join(cnt)[:60], message=s.last_status))
     return s.last_status
 
 
@@ -555,6 +597,9 @@ def run_due_schedules() -> None:
         if not got:
             return
         with session_scope() as db:
+            from ..deliver import paused
+            if paused(db):                                      # a copy of the database on another server does not send reports
+                return
             cfg = load_config(db)
             now = cfg.now()
             for s in list(db.scalars(select(ReportSchedule).where(ReportSchedule.enabled.is_(True)))):
@@ -584,8 +629,18 @@ def _skip_past(db: Session, s) -> None:
 
 @sched_admin.get("")
 def sched_list(db: Session = Depends(get_db)):
+    from ..models import NotifyMessage, NotifyRecipient
     rows = db.scalars(select(ReportSchedule).order_by(ReportSchedule.id.asc())).all()
-    return {"rows": [{
+    sent: dict = {}
+    for sid, per, st, n in db.execute(select(NotifyMessage.schedule_id, NotifyMessage.period, NotifyMessage.status, func.count()).where(NotifyMessage.schedule_id.in_([s.id for s in rows] or [0]), NotifyMessage.kind == "report")
+                                      .group_by(NotifyMessage.schedule_id, NotifyMessage.period, NotifyMessage.status)):
+        k = "sent" if st == "sent" else "failed" if st == "failed" else "waiting" if st in ("queued", "sending") else None
+        if k:
+            sent.setdefault((sid, per), {}).update({k: sent.get((sid, per), {}).get(k, 0) + n})
+    cfg = load_config(db)
+    return {"receivers": [{"id": r.id, "name": r.name, "channel": r.channel, "enabled": r.enabled} for r in db.scalars(select(NotifyRecipient).order_by(NotifyRecipient.channel, NotifyRecipient.name))],
+            "public_url": bool((cfg.p("ui.public_url", "") or "").strip()), "rows": [{
+        "targets": s.targets or [], "delivery": sent.get((s.id, s.last_period), {}),
         "id": s.id, "name": s.name, "enabled": s.enabled, "frequency": s.frequency, "run_time": s.run_time,
         "day_of_week": s.day_of_week, "day_of_month": s.day_of_month, "report_kind": s.report_kind, "fmt": s.fmt,
         "site": s.site or "", "channel": s.channel, "recipients": s.recipients or "", "audience": s.audience or "ops", "attach": s.attach or [],
@@ -647,3 +702,46 @@ def sched_run_now(sid: int, db: Session = Depends(get_db), user: User = Depends(
         db.add(ReportRun(schedule_id=s.id, at=load_config(db).now(), period="manual", ok=False, channels="", message=str(e)[:500]))
         db.commit()
         raise HTTPException(400, str(e))
+
+
+@sched_admin.post("/preview")
+def sched_preview(body: SchedIn, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    """The email and the chat text as they would be sent now, from the form as it is (nothing is stored or sent)."""
+    s = ReportSchedule(**body.model_dump())
+    s.name = s.name.strip() or "Scheduled report"
+    cfg = load_config(db)
+    r = compose_report(db, s, occurrence(cfg, s, cfg.now()), files=False)
+    return {"subject": r["subject"], "html": r["html"], "chat": r["chat"]([]), "files": r["names"], "period": r["span"]}
+
+
+class TestTo(BaseModel):
+    email: str = ""
+    recipient: int | None = None
+
+
+@sched_admin.post("/{sid}/test")
+def sched_test(sid: int, body: TestTo, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    """Send the report with its files to one address or one registered receiver only; the schedule itself is not touched."""
+    from .. import deliver as D
+    from ..models import NotifyRecipient, ReportArchive, ReportArchiveFile
+    s, cfg = db.get(ReportSchedule, sid), load_config(db)
+    if not s:
+        raise HTTPException(404, "Schedule not found")
+    p = db.get(NotifyRecipient, body.recipient) if body.recipient else None
+    mail = body.email.strip()
+    if not p and "@" not in mail:
+        raise HTTPException(422, "Enter an email address or choose a receiver")
+    r = compose_report(db, s, occurrence(cfg, s, cfg.now()))
+    a = ReportArchive(created_at=cfg.now(), schedule_id=None, name="Test: " + s.name[:190], period=r["span"], frequency="test", site=s.site, html=r["html"])
+    db.add(a)
+    db.flush()
+    rows = [ReportArchiveFile(archive_id=a.id, name=n, mime=t, size=len(d), data=d) for n, d, t in r["files"]]
+    db.add_all(rows)
+    db.flush()
+    ch = p.channel if p else "email"
+    text_ = r["text"] if ch == "email" else r["chat"](_share_links(db, cfg, r["owner"], rows) if ch == "whatsapp" else [])
+    m = D.add(db, cfg.now(), "test", ch, recipient=p, to_name=mail, target=mail, subject="[Test] " + r["subject"], body=text_, html=r["html"] if ch == "email" else None, event="scheduled_report", archive_id=a.id)
+    audit(db, user.username, f"Sent a test of schedule {s.name} to {m.to_name}")
+    if not D.attempt(db, m, cfg.now(), retry=False):
+        raise HTTPException(502, m.detail or "Not sent")
+    return {"ok": True, "msg": f"Test sent to {m.to_name}"}

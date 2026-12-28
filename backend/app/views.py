@@ -101,8 +101,12 @@ def _net(db, cfg, a, b, shift, site):
 def _soc(db, cfg, a, b):
     def run():
         m = SOC.merged(db, a, b)
-        return {"R": SOC.calc(m[0], cfg, a, b), "chk": SOC.check(db, cfg, a, b, m), "dup": {k: v for k, v in m[2].items() if a.isoformat() <= k <= b.isoformat()},
+        out = {"R": SOC.calc(m[0], cfg, a, b), "chk": SOC.check(db, cfg, a, b, m), "dup": {k: v for k, v in m[2].items() if a.isoformat() <= k <= b.isoformat()},
                 "repl": {k: v for k, v in m[4].items() if a.isoformat() <= k <= b.isoformat()}, "batches": m[3]}
+        for x in m[3]:                                              # the cache outlives this session: a rollback in it would expire the rows and break every page that reads the cache
+            if x in db:
+                db.expunge(x)
+        return out
     return cached(("soc", a, b), run)
 
 

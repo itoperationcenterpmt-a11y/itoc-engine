@@ -14,7 +14,7 @@ const FILE_DEPS = {
   "page-report.js": ["insight.js"],
   "vendor/leaflet/leaflet.js": [], "devices.js": ["vendor/leaflet/leaflet.js", "insight.js"], "wifi.js": ["insight.js"], "xdr.js": ["insight.js"], "cctv.js": ["insight.js"],
   "page-zbxisp.js": ["insight.js"], "groups.js": ["wifi.js", "xdr.js", "page-zbxisp.js", "insight.js"], "internet.js": ["page-soc.js"], "page-soc.js": ["insight.js"], "page-noc.js": ["insight.js", "page-zbxisp.js"], "page-servicedesk.js": ["insight.js"],
-  "page-ringkasan.js": ["insight.js", "wifi.js", "xdr.js", "page-zbxisp.js", "page-wall.js"], "page-executive.js": ["insight.js", "wifi.js", "xdr.js", "page-zbxisp.js"], "page-jadwal.js": ["page-handover.js"], "admin.js": ["integrations.js"], "integrations.js": ["admin.js"]
+  "page-ringkasan.js": ["insight.js", "wifi.js", "xdr.js", "page-zbxisp.js", "page-wall.js"], "page-executive.js": ["insight.js", "wifi.js", "xdr.js", "page-zbxisp.js"], "page-jadwal.js": ["page-handover.js"], "admin.js": ["integrations.js", "notifications.js"], "notifications.js": ["integrations.js"], "integrations.js": ["admin.js"]
 };
 const WIDGET_FILE = {dev: "devices.js", xdr: "xdr.js", cctv: "cctv.js", wifi: "wifi.js", zbx_isp: "page-zbxisp.js"};   // data key in V → script that renders its widgets
 const JS_LOADED = {};

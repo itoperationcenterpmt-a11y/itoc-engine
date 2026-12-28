@@ -1,11 +1,8 @@
-"""Notifikasi webhook. Tujuan, jenis, dan peristiwa diatur di Admin → Notifikasi → Webhook. Kegagalan hanya dicatat, tidak mengganggu proses utama."""
+"""Webhook payloads and events, and fire(): the entry point for things that should be announced. Queue and retries: deliver.py; rules: alerts.py."""
 import logging
-import threading
 from datetime import datetime
 import httpx
-from . import vault
 from .db import session_scope
-from .models import Webhook
 
 log = logging.getLogger("itoc.notify")
 EVENTS = {"handover_new": "New handover (all priorities)", "handover_high": "High-priority handover",
@@ -44,27 +41,13 @@ def safe_error(e: Exception) -> str:
     return type(e).__name__
 
 
-def _run(event: str, text: str, data: dict | None):
-    with session_scope() as db:
-        for w in db.query(Webhook).filter_by(enabled=True):
-            if event not in (w.events or []):
-                continue
-            try:
-                url = vault.dec(w.url_enc)
-                w.last_status = post(w.kind, url, event, text, data) if url else "URL unreadable (did the encryption key change?)"
-            except Exception as e:
-                log.warning("webhook %s: %s", w.name, safe_error(e))
-                w.last_status = ("Failed: " + safe_error(e))[:190]
-            w.last_at = datetime.utcnow()
-
-
-def fire(event: str, text: str, data: dict | None = None) -> None:
-    """Kirim di thread terpisah supaya permintaan pengguna tidak menunggu jaringan."""
-    threading.Thread(target=lambda: _safe(event, text, data), daemon=True).start()
-
-
-def _safe(event, text, data):
+def fire(event: str, text: str, data: dict | None = None, site: str | None = None, webhooks_only: bool = False) -> None:
+    """Queue a message for the webhooks that subscribe to the event and the receivers it concerns; the worker sends it (deliver.tick).
+    Called after the caller's commit. A failure here is logged and never breaks what the person was doing."""
+    from . import alerts
+    from .store import load_config
     try:
-        _run(event, text, data)
+        with session_scope() as db:
+            alerts.event(db, load_config(db), event, text, data, site, webhooks_only)
     except Exception:
         log.exception("notify %s", event)

@@ -4,7 +4,7 @@ const ADM = [
   ["akses", "Access", [["pengguna", "Users"], ["roles", "Roles"], ["apikeys", "API Keys"], ["sso", "SSO / Identity"]]],
   ["sumber", "Data Sources", [["integrasi", "Integrations"], ["status", "Source Status"], ["pemetaan", "Mapping"], ["dilengkapi", "Needs Completion"]]],
   ["operasional", "Operations", [["personel", "Personnel"], ["tim", "Teams & Shifts"], ["parameter", "Targets & Parameters"], ["rumus", "Formulas"]]],
-  ["notifikasi", "Notifications", [["smtp", "Email"], ["webhooks", "Webhooks"], ["schedules", "Scheduled Reports"], ["chatcmd", "Bot & Notifier API"]]],
+  ["notifikasi", "Notifications", [["channels", "Channels"], ["recipients", "Receivers & Rules"], ["schedules", "Scheduled Reports"], ["outbox", "Delivery Log"], ["smtp", "Email"], ["webhooks", "Webhooks"], ["chatcmd", "Chat Commands & API"]]],
   ["sistem", "System", [["tvview", "TV View"], ["appearance", "Branding & Icons"], ["menu", "Menus & Widgets"], ["audit", "Audit Log"], ["sharelinks", "Share Links"], ["akses", "Page Access"], ["backup", "Backup & Restore"]]]
 ];
 const COLN = {id: "ID", name: "Name", kind: "Type", aliases: "Aliases", active: "Active", sort: "Order", lat: "Latitude", lon: "Longitude", sys_name: "System Name", unit: "Unit", job: "Job Title",
@@ -61,12 +61,13 @@ function vRoles() {
 }
 
 /* ---------- Page access (Super Admin lock) ---------- */
+const ALWAYS = ["smtp", "channels", "recipients", "webhooks", "schedules", "outbox"];      // same list as security.ALWAYS_LOCKED
 function vAccess() {
   const locked = new Set(CFG.admin_locked || []);
   const rows = ADM.flatMap(([, gt, ps]) => ps.filter(p => p[0] !== "akses").map(([k, t]) => [k, gt, t]));
   return intMsg() + admTitle("Page Access", "Checked pages are visible to Super Admin only. Other roles that can open Admin (read-only) will not see them, and the server rejects their requests.") +
-    `<form class="form formbox" data-access-form><div class="chkgrid">${rows.map(([k, g, t]) => `<label class="chk"><input type="checkbox" data-lock="${esc(k)}" ${locked.has(k) ? "checked" : ""}> <b>${esc(t)}</b> <span class="sub">${esc(g)}</span></label>`).join("")}</div>
-    <div class="acts wide"><button class="btn" type="submit">Save</button><span class="sub">Page Access itself is always Super Admin only.</span></div></form>`;
+    `<form class="form formbox" data-access-form><div class="chkgrid wide">${rows.map(([k, g, t]) => `<label class="chk"><input type="checkbox" data-lock="${esc(k)}" ${locked.has(k) ? "checked" : ""} ${ALWAYS.includes(k) ? "disabled" : ""}> <b>${esc(t)}</b> <span class="sub">${esc(g)}</span></label>`).join("")}</div>
+    <div class="acts wide"><button class="btn" type="submit">Save</button><span class="sub">Page Access and the notification pages are always Super Admin only.</span></div></form>`;
 }
 
 /* ---------- Needs completion ---------- */
@@ -611,6 +612,9 @@ function vAdmin() {
   if (S.adm === "smtp") body = vSmtp();
   if (S.adm === "webhooks") body = vWebhooks();
   if (S.adm === "schedules") body = vSchedules();
+  if (S.adm === "channels") body = vChannels();
+  if (S.adm === "recipients") body = vRecipients();
+  if (S.adm === "outbox") body = vOutbox();
   if (S.adm === "chatcmd") body = vChatCmd();
   if (S.adm === "roles") body = vRoles();
   if (S.adm === "parameter") body = admTitle("Targets & Parameters", "Values used in calculations and display. Changes apply to every page immediately.") + paramForm() + `<h4 class="admsub">SLA Targets</h4>` + masterView("sla_target");

@@ -60,7 +60,13 @@ def open_link(token: str, db: Session = Depends(get_db)):
     if not user:
         raise HTTPException(404, "This link is not valid or has expired")
     s = row.spec
-    if s.get("type") == "shift":                                # a shift report attached to a scheduled message
+    if s.get("type") == "archive":                              # a file of a scheduled report, exactly as it was sent
+        from ..models import ReportArchiveFile
+        f = db.get(ReportArchiveFile, int(s["file"]))
+        if not f:
+            raise HTTPException(404, "This link is not valid or has expired")
+        data, name, mime = f.data, f.name, f.mime
+    elif s.get("type") == "shift":                                # a shift report attached to a scheduled message
         from .. import shift_report as SR
         data, name, mime = SR.make_file(db, cfg, user, s)
     else:

@@ -53,7 +53,7 @@ def config(user: User = Depends(current_user), db: Session = Depends(get_db)):
     c = load_config(db)
     P = c.params
     return {
-        "me": {"username": user.username, "name": user.full_name, "role": user.role_key, "site": effective_site(user, db), "is_admin": user.role.is_admin, "admin_view": user.role.admin_view,
+        "me": {"username": user.username, "name": user.full_name, "email": getattr(user, "email", None) or "", "role": user.role_key, "site": effective_site(user, db), "is_admin": user.role.is_admin, "admin_view": user.role.admin_view,
                "can_write": user.role.can_write, "must_change_pw": user.must_change_pw, "wifi_kill": wifi_calc.can_kill(user, c),
                "uploads": ["*"] if user.role.is_admin else (user.role.uploads or []), "profile": user.profile or "default"},
         "modules": [m for m in c.modules if can_see(user, m["key"])],
@@ -134,10 +134,10 @@ def ho_create(body: HoIn, user: User = Depends(require_write), db: Session = Dep
     bump_data()
     from .. import notify
     tone = next((p.get("tone") for p in c.p("ho.priorities") if p["value"] == h.priority), "")
-    txt = f"Handover {h.priority}: {h.title}" + (f" ({h.site})" if h.site else "") + f" · oleh {h.created_by}"
-    notify.fire("handover_new", txt)
+    txt = f"Handover {h.priority}: {h.title}" + (f" ({h.site})" if h.site else "") + f" · by {h.created_by}"
+    notify.fire("handover_new", txt)                         # a normal handover is in the digest of the receivers
     if tone == "crit":
-        notify.fire("handover_high", txt)
+        notify.fire("handover_high", txt, site=h.site)
     return views.ho_json(h)
 
 
@@ -154,12 +154,6 @@ def ho_close(hid: int, body: HoClose, user: User = Depends(require_write), db: S
     audit(db, user.username, "Menutup serah terima: " + h.title, tz=c.p("tz_offset_hours"))
     db.commit()
     bump_data()
-    from .. import notify
-    tone = next((p.get("tone") for p in c.p("ho.priorities") if p["value"] == h.priority), "")
-    txt = f"Handover {h.priority}: {h.title}" + (f" ({h.site})" if h.site else "") + f" · oleh {h.created_by}"
-    notify.fire("handover_new", txt)
-    if tone == "crit":
-        notify.fire("handover_high", txt)
     return views.ho_json(h)
 
 

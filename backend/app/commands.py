@@ -121,13 +121,14 @@ def _scope(cfg: Config, scope: str) -> str | None:
     return scope
 
 
-def run(db, cfg: Config, text: str, locked_site: str = "", can=None) -> str:
+def run(db, cfg: Config, text: str, locked_site: str = "", can=None, only_sites: list[str] | None = None) -> str:
+    """locked_site: every answer is about this location. only_sites: a location of this list must be named (a chat that belongs to several branches)."""
     toks = [t for t in re.split(r"[\s\-_]+", (text or "").strip().lower().lstrip("/")) if t]
     help_ = help_text(cfg)
     if not toks or toks[0] in ("help", "bantuan", "start", "?"):
         return help_
     if toks == ["cabang"] or toks == ["branch"]:
-        return "*Cabang untuk /eos-<nama>*\n" + ", ".join(s.lower().replace("branch ", "") for s in cfg.sites) + "."
+        return "*Cabang untuk /eos-<nama>*\n" + ", ".join(s.lower().replace("branch ", "") for s in only_sites or cfg.sites) + "."
     cmd, rest = toks[0], toks[1:]
     by_name = {}
     for c in _config(cfg)["commands"]:
@@ -180,6 +181,8 @@ def run(db, cfg: Config, text: str, locked_site: str = "", can=None) -> str:
     if can is not None and not kind_allowed(c["kind"], can):
         return f"Akun yang dipakai untuk perintah ini tidak punya akses ke bidang itu.\n" + HINT
     site, kind = "", c["kind"]
+    if only_sites and kind not in SITE_KINDS:
+        kind = "eos"
     if locked_site and kind not in SITE_KINDS:                 # a location-locked key (EOS, IT Care) gets its own location's view, never the all-locations summary
         kind = "eos"
     if kind in SITE_KINDS:
@@ -187,4 +190,7 @@ def run(db, cfg: Config, text: str, locked_site: str = "", can=None) -> str:
         if site is None:
             return err + "\n" + HINT
         site = locked_site or site
+        if only_sites and site not in only_sites:
+            eg = c["name"] if c["kind"] in SITE_KINDS else "eos"
+            return "Sebutkan cabangnya: " + ", ".join(f"/{eg}-" + s.lower().replace("branch ", "").replace(" ", "-") for s in only_sites)
     return shift_summary(db, cfg, None, scope, day, kind, site, MAX_CHARS)

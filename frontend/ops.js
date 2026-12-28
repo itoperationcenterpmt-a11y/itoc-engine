@@ -227,41 +227,6 @@ function vSso() {
     </form>`;
 }
 
-/* ==================== 6. ADMIN -> NOTIFICATIONS -> SCHEDULED REPORTS ==================== */
-const SCH = {rows: null, edit: null, msg: null};
-async function loadSchedules() {
-  try { SCH.rows = (await api("/api/admin/schedules")).rows || []; } catch (e) { SCH.rows = []; SCH.msg = {ok: false, t: e.message}; }
-  render(false);
-}
-function vSchedules() {
-  if (!SCH.rows) { loadSchedules(); return `<div class="empty sm">Loading scheduled reports…</div>`; }
-  const e = SCH.edit;
-  const form = !e ? "" : `<form class="form formbox" data-sch-form style="margin-bottom:12px">
-    <div class="fld"><label for="schName">Schedule Name *</label><input id="schName" type="text" value="${esc(e.name || "")}" placeholder="e.g. Shift Handover Digest" required></div>
-    <div class="fld"><label for="schFreq">Frequency</label><select id="schFreq">${[["shift", "Every Shift Change (08:00, 15:00, 22:00)"], ["daily", "Daily"], ["weekly", "Weekly"], ["monthly", "Monthly"]].map(([k, l]) => `<option value="${k}" ${e.frequency === k ? "selected" : ""}>${l}</option>`).join("")}</select></div>
-    <div class="fld"><label for="schTime">Run Time (WIB, HH:MM)</label><input id="schTime" type="text" value="${esc(e.run_time || "08:00")}" placeholder="08:00"></div>
-    <div class="fld"><label for="schKind">Report Content</label><select id="schKind">${[["shift_summary", "Duty Report (ITOC, or EOS / IT Care by location)"], ["summary", "Management Summary"], ["full", "Full Report"], ["noc", "ISP & Network"], ["servicedesk", "Ticketing"], ["cyber", "Cyber Security"], ["devices", "Devices"]].map(([k, l]) => `<option value="${k}" ${e.report_kind === k ? "selected" : ""}>${l}</option>`).join("")}</select></div>
-    <div class="fld"><label for="schDow">Day of week (weekly)</label><select id="schDow">${["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"].map((l, i) => `<option value="${i}" ${(e.day_of_week ?? 0) === i ? "selected" : ""}>${l}</option>`).join("")}</select></div>
-    <div class="fld"><label for="schDom">Day of month (monthly, 31 = last day)</label><input id="schDom" type="number" min="1" max="31" value="${esc(e.day_of_month || 1)}"></div>
-    <div class="fld"><label for="schAud">Shift report for</label><select id="schAud">${[["ops", "Shift team (detail)"], ["mgmt", "Management (summary)"]].map(([k, l]) => `<option value="${k}" ${(e.audience || "ops") === k ? "selected" : ""}>${l}</option>`).join("")}</select></div>
-    <div class="fld"><span class="lbl">Attachments</span><label class="chk"><input type="checkbox" id="schAttPdf" ${(e.attach || []).includes("pdf") || e.fmt === "pdf" ? "checked" : ""}> PDF</label><label class="chk"><input type="checkbox" id="schAttXlsx" ${(e.attach || []).includes("xlsx") || e.fmt === "xlsx" ? "checked" : ""}> Excel</label><span class="sub">Email carries the files; webhooks get download links (72 hours, needs ui.public_url).</span></div>
-    <div class="fld"><label for="schCh">Delivery Channel</label><select id="schCh">${[["webhook", "Webhooks (WhatsApp / Telegram / Teams)"], ["email", "Email (SMTP)"], ["both", "Both Email & Webhooks"]].map(([k, l]) => `<option value="${k}" ${e.channel === k ? "selected" : ""}>${l}</option>`).join("")}</select></div>
-    <div class="fld"><label for="schSite">Location (blank = ITOC all locations, Head Office = IT Care, a branch = EOS)</label><select id="schSite"><option value="">All locations</option>${CFG.sites.map(x => `<option value="${esc(x)}" ${e.site === x ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></div>
-    <div class="fld"><label for="schRec">Email Recipients (comma-separated)</label><input id="schRec" type="text" value="${esc(e.recipients || "")}" placeholder="ops@pelindo.co.id, noc@pelindo.co.id"></div>
-    <div class="fld wide"><label class="chk"><input type="checkbox" id="schEn" ${e.enabled !== false ? "checked" : ""}> Enabled</label></div>
-    <div class="acts wide"><button class="btn" type="submit">Save Schedule</button><button class="btn ghost" type="button" data-sch="cancel">Cancel</button>${e.id ? `<button class="btn danger" type="button" data-sch="del" data-id="${e.id}" style="margin-left:auto">Delete</button>` : ""}</div>
-  </form>`;
-  return admTitle("Scheduled Reports & Auto-Digest", "Automatically deliver shift summaries or PDF/Excel reports via Email or Webhooks on a recurring schedule.", `<button type="button" class="btn" data-sch="new">+ Add Schedule</button>`) +
-    (SCH.msg ? `<div class="msg ${SCH.msg.ok ? "ok" : "err"}">${esc(SCH.msg.t)}</div>` : "") + form +
-    tbl(["Name", "Schedule", "Content", "Channel", "Last Run", "Status", "Actions"], SCH.rows.map(s => [
-      {h: `<b>${esc(s.name)}</b>${s.enabled ? "" : ` <span class="tag warn">Paused</span>`}`},
-      s.frequency === "shift" ? "Every shift" : `${s.frequency} @ ${s.run_time}`,
-      `${s.report_kind}${s.report_kind === "shift_summary" ? " · " + (s.audience === "mgmt" ? "management" : "shift team") : ""}${(s.attach || []).length ? " + " + s.attach.join(", ") : ""}`, s.channel,
-      dtime(s.last_run_at), s.last_status || "–",
-      {h: `<span class="acts"><button type="button" class="btn ghost sm" data-sch="run" data-id="${s.id}">Run Now</button><button type="button" class="btn ghost sm" data-sch="edit" data-id="${s.id}">Edit</button></span>`}
-    ]), {empty: "No scheduled reports configured yet. Click + Add Schedule to create one."});
-}
-
 /* ==================== GLOBAL EVENT HANDLERS ==================== */
 document.addEventListener("click", async e => {
   if (!e.target.closest("#bellWrap")) { const p = $("bellPop"); if (p) p.hidden = true; }
@@ -307,20 +272,6 @@ document.addEventListener("click", async e => {
     catch (er) { SSO_ST.msg = {ok: false, t: er.message}; }
     render(false); return;
   }
-  // Schedules
-  if (b.dataset.sch) {
-    const a = b.dataset.sch, id = +b.dataset.id;
-    if (a === "new") { SCH.edit = {enabled: true, frequency: "daily", run_time: "08:00", report_kind: "shift_summary", fmt: "text", channel: "webhook"}; SCH.msg = null; render(false); }
-    else if (a === "edit") { SCH.edit = Object.assign({}, (SCH.rows || []).find(x => x.id === id)); SCH.msg = null; render(false); }
-    else if (a === "cancel") { SCH.edit = null; render(false); }
-    else if (a === "del") { if (!confirm("Delete this schedule?")) return; await api("/api/admin/schedules/" + id, {method: "DELETE"}); SCH.edit = null; SCH.rows = null; SCH.msg = {ok: true, t: "Schedule deleted."}; render(false); }
-    else if (a === "run") {
-      b.disabled = true; b.textContent = "Sending…";
-      try { const r = await send("/api/admin/schedules/" + id + "/run", {}); SCH.msg = {ok: true, t: "Sent: " + r.status}; SCH.rows = null; }
-      catch (er) { SCH.msg = {ok: false, t: er.message}; }
-      render(false);
-    }
-  }
 });
 document.addEventListener("input", e => {
   if (e.target.id === "srchQ") {
@@ -364,21 +315,5 @@ document.addEventListener("submit", async e => {
     } catch (er) { SSO_ST.msg = {ok: false, t: er.message}; }
     finally { SSO_ST.busy = false; render(false); }
     return;
-  }
-  if (f.matches("[data-sch-form]")) {
-    e.preventDefault(); e.stopImmediatePropagation();
-    const body = {
-      name: $("schName").value.trim(), enabled: $("schEn").checked, frequency: $("schFreq").value,
-      run_time: $("schTime").value.trim() || "08:00", report_kind: $("schKind").value, fmt: "text",
-      site: $("schSite").value || null, channel: $("schCh").value, recipients: $("schRec").value.trim() || null,
-      day_of_week: +$("schDow").value, day_of_month: Math.max(1, Math.min(31, +$("schDom").value || 1)), audience: $("schAud").value,
-      attach: [["pdf", "schAttPdf"], ["xlsx", "schAttXlsx"]].filter(([, id]) => $(id).checked).map(([k]) => k),
-    };
-    try {
-      if (SCH.edit && SCH.edit.id) await send("/api/admin/schedules/" + SCH.edit.id, body, "PUT");
-      else await send("/api/admin/schedules", body, "POST");
-      SCH.edit = null; SCH.rows = null; SCH.msg = {ok: true, t: "Schedule saved."};
-    } catch (er) { SCH.msg = {ok: false, t: er.message}; }
-    render(false);
   }
 }, true);

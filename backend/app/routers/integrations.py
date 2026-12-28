@@ -376,10 +376,13 @@ def smtp_test(body: TestMail, db: Session = Depends(get_db), user: User = Depend
     if "@" not in body.to:
         raise HTTPException(422, "Invalid email address")
     try:
-        mailer.send(db, [body.to.strip()], "TERA Dashboard test email", "The SMTP settings work.")
+        from ..mailhtml import simple
+        from ..store import load_config
+        text = "TERA test email\nThe mail server settings work. Scheduled reports and alerts are sent from this address."
+        mailer.send(db, [body.to.strip()], "TERA test email", text, html=simple(load_config(db), text))
     except Exception as e:
-        raise HTTPException(502, "Failed to send: " + str(e)[:200])
-    return {"ok": True, "msg": "Email uji terkirim ke " + body.to}
+        raise HTTPException(502, "Failed to send: " + mailer.explain(e)[:200])
+    return {"ok": True, "msg": "Test email sent to " + body.to}
 
 
 # ---------------- webhooks ----------------
@@ -470,4 +473,4 @@ def hook_test(wid: int, db: Session = Depends(get_db), user: User = Depends(requ
         raise HTTPException(502, "Failed to send: " + str(e)[:160])
     w.last_status, w.last_at = st, datetime.utcnow()
     db.commit()
-    return {"ok": True, "msg": "Terkirim (" + st + ")"}
+    return {"ok": True, "msg": "Sent (" + st + ")"}
