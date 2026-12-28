@@ -29,13 +29,37 @@ def test_digest_is_due_for_two_hours_only():
     assert alerts.due_digest(NIGHT, datetime(2026, 12, 5, 16, 5)) == datetime(2026, 12, 5, 16)
 
 
+class _Names:
+    LIST = {"Branch Belawan": ["belawan", "blw"], "Branch Dumai": ["dumai", "dum"], "Branch Makassar": ["makassar", "mak"], "Branch Tanjung Emas": ["srg", "tanjung emas", "tj emas"], "Head Office": ["head office", "mdn"]}
+
+    def of(self, site, internet):
+        return self.LIST[site] + (self.LIST["Head Office"] if internet and site == "Branch Belawan" else [])
+
+
 def test_receiver_filters():
-    everyone, belawan = NS(topics=[], sites=[]), NS(topics=["network"], sites=["Branch Belawan"])
-    assert alerts.wants(everyone, "network", None) and alerts.wants(everyone, "security", "Branch Dumai")
-    assert alerts.wants(belawan, "network", "Belawan")
-    assert not alerts.wants(belawan, "network", "Branch Dumai")
-    assert not alerts.wants(belawan, "security", "Branch Belawan")
-    assert not alerts.wants(belawan, "network", None)          # about all locations: not for a receiver of one branch
+    n = _Names()
+    everyone, isp = NS(topics=[], sites=[]), NS(topics=["isp_down", "isp_flap"], sites=["Branch Makassar", "Branch Tanjung Emas"])
+    assert alerts.wants(n, everyone, "isp_down", None) and alerts.wants(n, everyone, "xdr", "Branch Dumai")
+    assert alerts.wants(n, isp, "isp_down", "Branch Makassar")
+    assert alerts.wants(n, isp, "isp_flap", "Makassar (MAK - ASTINET)", "Link Makassar (MAK - ASTINET) keeps dropping")
+    assert alerts.wants(n, isp, "isp_flap", None, "Flapping ISP link: ISP-ASTINET-TANJUNG-EMAS")
+    assert not alerts.wants(n, isp, "isp_flap", None, "Flapping ISP link: ISP-ASTINET-DUMAI")
+    assert not alerts.wants(n, isp, "xdr", "Branch Makassar")
+    assert not alerts.wants(n, isp, "isp_down", None)            # about all locations: not for a receiver of some locations
+
+
+def test_shared_isp_only_for_internet_findings():
+    n, blw = _Names(), NS(topics=[], sites=["Branch Belawan"])
+    assert alerts.wants(n, blw, "isp_down", "Head Office") and not alerts.wants(n, blw, "dev_down", "Head Office")
+
+
+def test_types_of_findings():
+    t = lambda key, kind: alerts.type_of(NS(key=key, kind=kind))
+    assert t("zbxisp_site_down:Branch Sibolga", "network") == "isp_down" and t("zbxisp_single:Branch Dumai", "network") == "isp_one"
+    assert t("link_down:2656:2026-12-28", "links") == "isp_long" and t("link_cap_now:1", "capacity") == "isp_cap"
+    assert t("incident:Branch Dumai:2026122810", "devices") == "dev_down" and t("ndr_traffic_low:x", "security") == "ndr_traffic"
+    assert t("something_new:1", "tickets") == "tk_trend"
+    assert set(alerts.KIND_TYPE.values()) <= alerts.TYPE_KEYS
 
 
 def test_chat_text_to_telegram_html():
@@ -69,3 +93,42 @@ def test_whatsapp_gateway_from_env(monkeypatch):
     monkeypatch.setattr(channels.vault, "get_json", lambda db, name: {"url": "http://other:3000/", "key": "x"})
     c = channels.wa_config(None)
     assert not c["auto"] and c["url"] == "http://other:3000" and c["key"] == "x"
+
+
+DAILY = """📢 *LAPORAN SHIFT ITOC*
+Shift: Pagi, Sore, Malam
+Tanggal: 27/12/2026
+
+📊 *STATUS SISTEM*
+NOC : PERHATIAN (2 temuan kritis)
+SOC : NORMAL
+Total Tiket : 2 (On Hold : 0 | Closed : 1 | Open : 1 | In progress : 0)
+Tiket selesai pada periode ini : 1
+
+🎫 *TIKET*
+#11 Selesai <b>
+Status : Closed | Teknisi : A
+#12 Belum selesai
+Status : Open | Teknisi : B
+
+⚠️ *PENDING CASE (Handover)*
+Tidak ada.
+
+📈 *RINGKASAN MONITORING*
+Jaringan: availability link 99,78%.
+- Malahayati: down 31 menit
+Alert SOC (NDR) : C(7.527) H(5.810)
+
+🔎 *TEMUAN OTOMATIS*
+- [KRITIS] 144 devices went down together at Branch Belawan (4 kejadian)
+
+Link Pendukung : https://tera.example/#insight"""
+
+
+def test_daily_email_has_the_figures_of_the_chat_text():
+    from app import mailhtml as MH
+    h = MH.summary(NS(p=lambda k, d=None: d), DAILY, "Laporan Harian Operasional IT", "27 Desember 2026", "#x", [])
+    for part in ("NOC memerlukan perhatian", "Tercatat 2 tiket baru dan 1 tiket diselesaikan", "99,78%", "Malahayati: down 31 menit", "Critical 7.527", "(4 kejadian)", "Selesai &lt;b&gt;", "Tidak ada pekerjaan yang diteruskan", "Hormat kami"):
+        assert part in h, part
+    assert h.index("Belum selesai") < h.index("#11")             # what is not finished comes first
+    assert "tera.example" not in h and "*" not in h.split("<body")[1]

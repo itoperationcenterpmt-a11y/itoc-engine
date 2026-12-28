@@ -746,7 +746,7 @@ class NotifyRecipient(Base):
     name: Mapped[str] = mapped_column(String(80))
     channel: Mapped[str] = mapped_column(String(12))                       # telegram | whatsapp | email
     target: Mapped[str] = mapped_column(String(160))                       # chat id, number / group id, or address
-    topics: Mapped[list[str]] = mapped_column(ARRAY(String), default=list)  # empty = every topic
+    topics: Mapped[list[str]] = mapped_column(ARRAY(String), default=list)  # types of alerts (alerts.TYPES); empty = every type
     sites: Mapped[list[str]] = mapped_column(ARRAY(String), default=list)   # empty = every branch
     alerts: Mapped[str] = mapped_column(String(10), default="critical")    # critical (at once) | all (critical and warning at once) | none
     digest: Mapped[bool] = mapped_column(Boolean, default=True)

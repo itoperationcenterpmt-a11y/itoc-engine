@@ -1,5 +1,6 @@
 """HTML emails: tables and inline styles only, because mail programs ignore style sheets and scripts. Every value is escaped here.
 Reports: a conclusion of two or three sentences, the key figures with target and change, locations to look at, notes on missing data, a link to TERA."""
+import re
 from html import escape
 from .report import fmt
 
@@ -182,6 +183,111 @@ def duty(cfg, m: dict, path: str, files: list[str]) -> str:
     if w["note"]:
         body += h2("Notes") + para(e(w["note"]))
     return shell(cfg, m["subtitle"], meta, body + _tail(cfg, m, path, files))
+
+
+_TK = re.compile(r"^#(\S+) (.*)$")
+_ST = re.compile(r"^Status : (.*?) \| Teknisi : (.*)$")
+_COUNT = re.compile(r"^Total Tiket : (\S+) \(On Hold : (\S+) \| Closed : (\S+) \| Open : (\S+) \| In progress : (\S+)\)$")
+_HEADS = {"STATUS SISTEM": "Status Sistem", "PENDING CASE (Handover)": "Pekerjaan yang Diteruskan (Handover)", "RINGKASAN MONITORING": "Hasil Monitoring", "TEMUAN OTOMATIS": "Temuan yang Perlu Perhatian", "JARINGAN": "Jaringan", "PERANGKAT": "Perangkat", "TIKET": "Daftar Tiket"}
+_SEV = {"C": "Critical", "H": "High", "M": "Medium", "L": "Low", "N": "Informational"}
+_ROW = {"ISP Zabbix (ISP-*)": "Link ISP", "Jaringan": "Jaringan", "Alert NOC": "Alert NOC", "NDR (Palo Alto)": "NDR (Palo Alto)", "XDR (Trend Micro)": "XDR (Trend Micro)"}
+MAIL_TICKETS = 20
+
+
+def _sections(text: str) -> tuple[list[str], list[tuple[str, list[str]]]]:
+    """The Quick Summary text split into its header lines and its sections (a heading is a line between asterisks)."""
+    head, secs = [], []
+    for x in (y.strip() for y in text.split("\n")):
+        m = re.match(r"^\W*\*([^*]+)\*$", x)
+        if m and head:
+            secs.append((m[1].strip(), []))
+        elif x and not x.startswith("Link Pendukung"):
+            (secs[-1][1] if secs else head).append(x)
+    return head, secs
+
+
+def _facts(lines: list[str]) -> str:
+    """'Name: result' lines as a table of two columns; the '- ' lines under a result are its details."""
+    rows = []
+    for x in lines:
+        if x.startswith(("- ", "…")):
+            if not rows:
+                rows.append(["", "", []])
+            rows[-1][2].append(x.removeprefix("- "))
+            continue
+        k, sep, v = x.partition(": ")
+        if not sep or len(k) > 40:
+            k, v = "", x
+        n = re.findall(r"(\w+)\(([\d.]+)\)", v)                       # C(1) H(2) is written in full
+        if n and k.startswith("Alert"):
+            v = " · ".join(f"{_SEV.get(a, a)} {b}" for a, b in n)
+        rows.append([_ROW.get(k.strip(), k.strip().removeprefix("Status ")), v.strip(), []])
+    cell = lambda v, sub: (tag(v, "crit" if v.startswith("PERHATIAN") else "ok") if v in ("NORMAL", "OK") or v.startswith("PERHATIAN") else e(v[:1].upper() + v[1:])) + "".join(f'<div style="font-size:13px;color:{SUB};margin-top:3px">{e(y[:1].upper() + y[1:])}</div>' for y in sub)
+    return table(["Bidang", "Keterangan"], [[f"<b>{e(k)}</b>", cell(v, sub)] for k, v, sub in rows]) if rows else ""
+
+
+def _figures(items: list[tuple[str, str]]) -> str:
+    w = 100 // len(items)
+    return ('<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:4px 0 0;border:1px solid ' + LINE + ';border-collapse:collapse"><tr>'
+            + "".join(f'<td width="{w}%" align="center" style="padding:10px 4px;border:1px solid {LINE}"><div style="font-size:20px;font-weight:700;color:{NAVY}">{e(v)}</div><div style="font-size:12px;line-height:1.3;color:{SUB}">{e(k)}</div></td>' for k, v in items) + "</tr></table>")
+
+
+def summary(cfg, text: str, title: str, period: str, path: str, files: list[str]) -> str:
+    """The Quick Summary as a formal report by email: the same figures as the chat message, set in tables, the tickets that are not finished first."""
+    head, secs = _sections(text)
+    info = dict(x.split(": ", 1) for x in head if ": " in x)
+    S = dict(secs)
+    status, figures, done = [], None, ""
+    for x in S.get("STATUS SISTEM", []):
+        c = _COUNT.match(x)
+        if c:
+            figures = [("Total", c[1]), ("Closed", c[3]), ("In progress", c[5]), ("Open", c[4]), ("On hold", c[2])]
+        elif x.startswith("Tiket selesai"):
+            done = x.split(" : ")[-1]
+        else:
+            status.append(x.replace(" : ", ": ", 1))
+    bad = [x.split(": ")[0].removeprefix("Status ") for x in status if "PERHATIAN" in x]
+    where = f" di {info['Cabang']}" if info.get("Cabang") else ""
+    lead = f"Berikut kami sampaikan laporan operasional IT{where} untuk periode {period}."
+    if status:
+        lead += " " + (f"{' dan '.join(bad)} memerlukan perhatian." if bad else "Seluruh sistem yang dipantau berstatus normal.")
+    if figures and figures[0][1] == "0" and done in ("", "0"):
+        lead += " Tidak ada tiket pada periode ini."
+    elif figures:
+        lead += f" Tercatat {figures[0][1]} tiket baru" + (f" dan {done} tiket diselesaikan." if done else ".")
+    out = para("Yth. Bapak/Ibu,") + para(e(lead))
+    if status:
+        out += h2("Status Sistem") + _facts(status)
+    if figures:
+        out += h2("Ringkasan Tiket") + _figures(figures + ([("Diselesaikan", done)] if done else []))
+    if not secs:
+        out += "".join(para(e(x)) for x in head[2:])
+    for name, lines in secs:
+        if name in ("STATUS SISTEM", "TIKET") or not lines:
+            continue
+        out += h2(_HEADS.get(name, name.capitalize()))
+        if name == "TEMUAN OTOMATIS":
+            rows = [re.match(r"^- \[(\w+)\] (.*)$", x) for x in lines]
+            out += table(["Temuan", "Tingkat"], [[e(m[2]), tag(m[1].capitalize(), "crit" if m[1] == "KRITIS" else "warn")] for m in rows if m], num=(1,))
+        elif name.startswith("PENDING"):
+            out += bullets([e(x.removeprefix("- ")) for x in lines]) if lines[0].startswith("- ") else para(e(lines[0].replace("Tidak ada.", "Tidak ada pekerjaan yang diteruskan.")))
+        else:
+            out += _facts([x.replace(" : ", ": ", 1) for x in lines])
+    raw = S.get("TIKET", [])
+    tk = [(m[1], m[2], st[1], st[2]) for a, b in zip(raw, raw[1:]) if (m := _TK.match(a)) and (st := _ST.match(b))]
+    if tk:
+        rank = {"open": 0, "in progress": 1, "on hold": 2}
+        tk.sort(key=lambda r: rank.get(r[2].lower(), 3))
+        rows = [[f"#{e(a)}", e(b) + f'<div style="font-size:12px;color:{SUB}">{e(d)}</div>', tag(c, {0: "crit", 1: "warn", 2: "warn"}.get(rank.get(c.lower(), 3), "ok"))] for a, b, c, d in tk[:MAIL_TICKETS]]
+        out += h2("Daftar Tiket") + table(["No.", "Pekerjaan dan teknisi", "Status"], rows, num=(2,))
+        if len(tk) > MAIL_TICKETS:
+            out += f'<p style="margin:8px 0 0;font-size:13px;color:{SUB}">{len(tk) - MAIL_TICKETS} tiket lainnya dapat dilihat di TERA.</p>'
+    out += button(cfg, path, "Buka di TERA")
+    if files:
+        out += f'<p style="margin:12px 0 0;font-size:13px;color:{SUB}">Lampiran: {e(", ".join(files))}</p>'
+    out += f'<p style="margin:24px 0 0;font-size:15px;line-height:1.55;color:{INK}">Demikian laporan ini kami sampaikan. Atas perhatian Bapak/Ibu, kami ucapkan terima kasih.</p><p style="margin:16px 0 0;font-size:15px;line-height:1.5;color:{INK}">Hormat kami,<br><b>IT Operation Center</b></p>'
+    meta = [f"Periode: {period}"] + [f"{k}: {info[k]}" for k in ("Cabang", "Shift", "Team") if info.get(k)]
+    return shell(cfg, title, meta, out, f"Dikirim otomatis oleh {cfg.p('ui.brand_name', 'TERA')}.").replace('<html lang="en">', '<html lang="id">')
 
 
 # ---------------- alerts, digest, plain messages ----------------

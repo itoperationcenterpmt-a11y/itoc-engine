@@ -67,7 +67,7 @@ def test_xlsx_never_contains_formulas(fake_data):
 
 
 def _sched(freq, run_time="08:00", **kw):
-    return SimpleNamespace(frequency=freq, run_time=run_time, day_of_week=kw.get("dow"), day_of_month=kw.get("dom"), last_period=kw.get("last"))
+    return SimpleNamespace(frequency=freq, run_time=run_time, day_of_week=kw.get("dow"), day_of_month=kw.get("dom"), report_kind=kw.get("kind", "network"), last_period=kw.get("last"))
 
 
 def test_shift_schedule_reports_the_shift_that_just_ended(cfg):
@@ -105,3 +105,8 @@ def test_text_is_english_and_timeline_says_ongoing(fake_data):
     assert not any(w in t for w in ("masih", "Tiket", "Lokasi", "jam", "kemarin"))
     live = SR.build(None, fake_data, "s3", date(2026, 12, 6), "itoc", "", "ops")
     assert SR.to_text(live).count("up to now, period not over yet") <= 1
+
+
+def test_daily_summary_is_yesterday_from_midnight_to_midnight(cfg):
+    o = OPS.occurrence(cfg, _sched("daily", "07:00", kind="shift_summary"), datetime(2026, 12, 28, 9, 0))
+    assert (o["scope"], o["day"]) == ("day", date(2026, 12, 27))

@@ -5,7 +5,7 @@ import re
 import threading
 import time
 from collections import deque
-from . import channels as CH, commands, deliver as D
+from . import alerts as A, channels as CH, commands, deliver as D
 from .db import advisory_lock, session_scope
 from .models import NotifyRecipient
 from .store import audit, load_config
@@ -29,7 +29,7 @@ def _ok_rate(chat: str) -> bool:
 
 def answer(db, cfg, r: NotifyRecipient, text: str) -> str:
     """The receiver's topics and branches limit what the bot tells: no security figures without that topic, only its own branches."""
-    can = lambda m: m not in SEC_MODULES or not r.topics or "security" in r.topics
+    can = lambda m: m not in SEC_MODULES or not r.topics or bool(A.SECURITY & set(r.topics))
     sites = [s for s in cfg.sites if s in (r.sites or [])]
     return commands.run(db, cfg, text, sites[0] if len(sites) == 1 else "", can, sites if len(sites) > 1 else None)
 

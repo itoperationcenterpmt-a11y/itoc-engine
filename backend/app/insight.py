@@ -4,6 +4,7 @@ Methods: compare the latest value with what is normal (median and robust MAD dev
 trend slopes with a forecast against targets, repeat counts, SLA risk from ticket age, cross-source correlation at the same location, incident grouping,
 and a location health score. Every finding carries its numbers and comparison. Findings are stored in the insight table with a unique key; a finding that no
 longer appears is closed automatically. A dismissed finding stays hidden for the chosen number of days."""
+import re
 import statistics
 from urllib.parse import quote
 from datetime import date, datetime, timedelta
@@ -412,7 +413,7 @@ def d_wifi_zones(db: Session, cfg: Config) -> list[dict]:
     rows = db.execute(select(M.WifiAp.zone, func.count(), func.count().filter(~func.lower(func.coalesce(M.WifiAp.status, "")).startswith("online")))
                       .group_by(M.WifiAp.zone)).all()
     out = []
-    for z, tot, off in sorted(rows, key=lambda x: -(x[2] or 0))[:2]:
+    for z, tot, off in sorted(rows, key=lambda x: -(x[2] or 0))[:6]:
         if off and off >= 3 and off / tot >= 0.3:
             out.append(_ins(f"wifi_zone:{z}", "wifi", "warn", f"{off} of {tot} Access Points in zone {z or '-'} are offline", "Offline Access Points are concentrated in one zone, which usually points to a switch, PoE, or power problem there.", "wifi", {"offline": off, "total": tot}, z))
     return out
@@ -434,7 +435,7 @@ def d_milestone(db: Session, cfg: Config) -> list[dict]:
         x = by.setdefault(srv or "-", [0, 0])
         x[0] += 1
         x[1] += 1 if ip and ip in down else 0
-    for srv, (tot, off) in sorted(by.items(), key=lambda x: -x[1][1])[:2]:
+    for srv, (tot, off) in sorted(by.items(), key=lambda x: -x[1][1])[:6]:
         if off >= 5 and off / max(tot, 1) >= 0.15:
             out.append(_ins(f"ms_off:{srv}", "cctv", "warn" if off / tot < 0.4 else "crit", f"{off} of {tot} cameras on {srv} are offline", "A high offline share on one server usually means a recorder, switch, or uplink problem rather than single cameras.", "cctv", {"offline": off, "total": tot}, srv))
     return out
@@ -463,8 +464,9 @@ def d_flapping_devices(db: Session, cfg: Config) -> list[dict]:
     """Hosts with many down events in 7 days (maintenance hosts excluded)."""
     now = cfg.now()
     maint = {h for (h,) in db.execute(select(M.ZbxHost.hostid).where(M.ZbxHost.status == "maintenance"))}
-    rows = db.execute(select(M.ZbxEvent.hostid, M.ZbxEvent.host_name, func.count()).where(M.ZbxEvent.start_at >= now - timedelta(days=7)).group_by(M.ZbxEvent.hostid, M.ZbxEvent.host_name).having(func.count() >= 6).order_by(func.count().desc()).limit(8)).all()
-    return [_ins(f"dev_flap:{hid}", "devices", "warn", f"Device {nm} keeps going down", f"{n} down events in the last 7 days. Check power, cabling, and the uplink.", "devices", {"events_7_days": n}) for hid, nm, n in rows if hid not in maint][:5]
+    site_of = _site_of(db)
+    rows = db.execute(select(M.ZbxEvent.hostid, M.ZbxEvent.host_name, func.count(), func.max(M.ZbxEvent.code)).where(M.ZbxEvent.start_at >= now - timedelta(days=7)).group_by(M.ZbxEvent.hostid, M.ZbxEvent.host_name).having(func.count() >= 6).order_by(func.count().desc()).limit(8)).all()
+    return [_ins(f"dev_flap:{hid}", "devices", "warn", f"Device {nm} keeps going down", f"{n} down events in the last 7 days. Check power, cabling, and the uplink.", "devices", {"events_7_days": n}, site_of(code)) for hid, nm, n, code in rows if hid not in maint][:5]
 
 
 def d_incidents(db: Session, cfg: Config) -> list[dict]:
@@ -488,7 +490,7 @@ def d_incidents(db: Session, cfg: Config) -> list[dict]:
                 out.append(_ins(f"incident:{site}:{start:%Y%m%d%H}", "devices", "crit" if len(hosts) >= 20 else "warn", f"{len(hosts)} devices went down together at {site}",
                                 f"All started within {max(1, int((cur[-1][0] - start).total_seconds() / 60))} min from {start:%H:%M} on {start:%d/%m}. Treated as one incident, likely a shared cause such as power or an uplink.", "devices", {"devices": len(hosts)}, site))
             cur = [e] if e else []
-    return sorted(out, key=lambda i: -i["metric"]["devices"])[:4]
+    return sorted(out, key=lambda i: -i["metric"]["devices"])[:10]
 
 
 def d_wifi(db: Session, cfg: Config) -> list[dict]:
@@ -769,7 +771,7 @@ def _window(cfg: Config, scope: str, day: date | None) -> tuple[datetime, dateti
 
 def _ndr_part(db: Session, a: datetime, end: datetime) -> dict | None:
     """NDR figures from the daily Palo Alto batches that fall inside the window (the source has no finer resolution)."""
-    rows = db.execute(text("SELECT DISTINCT ON (day) day, threats FROM soc_day WHERE day >= :a AND day <= :b ORDER BY day, batch_id DESC"), {"a": a.date(), "b": end.date()}).all()
+    rows = db.execute(text("SELECT DISTINCT ON (day) day, threats FROM soc_day WHERE day >= :a AND day <= :b ORDER BY day, batch_id DESC"), {"a": a.date(), "b": (end - timedelta(seconds=1)).date()}).all()
     if not rows:
         return None
     total = ch = alert = 0
@@ -927,7 +929,7 @@ def _eos_summary(db: Session, cfg: Config, scope: str, day: date | None, site: s
             seen.add(r.title)
             pick.append(r)
     if pick and f_max:
-        L += ["", t["find"]] + [f"- [{t['crit'] if r.severity == 'crit' else t['warn']}] {r.title}" for r in pick[:f_max]]
+        L += ["", t["find"]] + _found(t, pick, f_max)
     return "\n".join(L + _link_lines(cfg, t, scope, day, "eos", site, now))
 
 
@@ -947,6 +949,14 @@ AREA_KINDS = ("cctv", "wifi", "device", "link", "isp")           # one area each
 AREA_FINDINGS = {"cctv": {"cctv"}, "wifi": {"wifi"}, "device": {"devices"}, "link": {"links", "capacity", "network"}, "isp": {"links", "capacity", "network"}}
 
 
+def _found(t: dict, rows: list, f_max: int) -> list[str]:
+    """The findings as lines; incidents at the same location are one line with their number."""
+    out: dict = {}
+    for r in rows:
+        out.setdefault(re.sub(r"^\d+ (?=devices went down together)", "", r.title), [r, 0])[1] += 1
+    return [f"- [{t['crit'] if r.severity == 'crit' else t['warn']}] {r.title}" + (f" ({n} kejadian)" if n > 1 else "") for r, n in list(out.values())[:f_max]]
+
+
 def _findings_lines(db: Session, t: dict, a: datetime, end: datetime, kinds: set, site: str, f_max: int) -> list[str]:
     rows = db.scalars(select(M.Insight).where(M.Insight.severity.in_(["crit", "warn"]), M.Insight.kind.in_(sorted(kinds)), M.Insight.first_seen < end, or_(M.Insight.resolved_at.is_(None), M.Insight.resolved_at > a), M.Insight.status != "dismissed")
                       .order_by(M.Insight.severity, M.Insight.last_seen.desc()).limit(150)).all()
@@ -955,7 +965,7 @@ def _findings_lines(db: Session, t: dict, a: datetime, end: datetime, kinds: set
         if r.title not in seen and (not site or r.site == site or site in r.title or site in (r.detail or "")):
             seen.add(r.title)
             pick.append(r)
-    return (["", t["find"]] + [f"- [{t['crit'] if r.severity == 'crit' else t['warn']}] {r.title}" for r in pick[:f_max]]) if pick and f_max else []
+    return (["", t["find"]] + _found(t, pick, f_max)) if pick and f_max else []
 
 
 def _dev_lines(t: dict, D: dict, H: dict, d1: date, d2: date, site: str, n_down: int) -> list[str]:
@@ -1106,9 +1116,9 @@ def _area_summary(db: Session, cfg: Config, scope: str, day: date | None, kind: 
 LEVELS = [(15, 8), (10, 6), (6, 4), (3, 3), (0, 2), (0, 0)]       # (tickets listed, findings listed): what is dropped first when a message has to fit a limit
 
 
-def shift_summary(db: Session, cfg: Config, top: list[dict] | None = None, scope: str = "duty", day: date | None = None, kind: str = "full", site: str = "", max_chars: int = 0) -> str:
-    """The summary; with max_chars (a chat message limit) the ticket list and the findings are shortened step by step until it fits, never cut in the middle."""
-    for tk_max, f_max in LEVELS:
+def shift_summary(db: Session, cfg: Config, top: list[dict] | None = None, scope: str = "duty", day: date | None = None, kind: str = "full", site: str = "", max_chars: int = 0, tickets: int = 0) -> str:
+    """The summary (tickets: how many are listed instead of the usual number); with max_chars (a chat message limit) the ticket list and the findings are shortened step by step until it fits, never cut in the middle."""
+    for tk_max, f_max in [(tickets, 12)] if tickets else LEVELS:
         out = _summary(db, cfg, scope, day, kind, site, tk_max, f_max)
         if not max_chars or len(out) <= max_chars:
             return out
@@ -1190,7 +1200,7 @@ def _summary(db: Session, cfg: Config, scope: str, day: date | None, kind: str, 
     if soc:
         nd = _ndr_part(db, a, end)
         if nd:
-            L.append(t["ndr"].format(t=_f(nd["total"]), c=_f(nd["ch"]), a=_f(nd["alert"])) + t["ndr_days"].format(f=f"{nd['from']:%d/%m}", t=f"{nd['to']:%d/%m}"))
+            L.append(t["ndr"].format(t=_f(nd["total"]), c=_f(nd["ch"]), a=_f(nd["alert"])) + t["ndr_days"].format(f=f"{nd['from']:%d/%m}", t=f"{nd['to']:%d/%m}").replace(f"{nd['to']:%d/%m}–{nd['to']:%d/%m}", f"{nd['to']:%d/%m}"))
             if nd["cats"]:
                 L.append(t["ndr_cat"].format(x=", ".join(f"{c} ({_f(v)})" for c, v in nd["cats"])))
         else:
@@ -1209,7 +1219,7 @@ def _summary(db: Session, cfg: Config, scope: str, day: date | None, kind: str, 
     want = None if kind == "full" else (KINDS_NOC if kind == "noc" else KINDS_SOC)
     shown = [r for r in pick if r.severity in ("crit", "warn") and (want is None or r.kind in want)]
     if shown and f_max:
-        L += ["", t["find"]] + [f"- [{t['crit'] if r.severity == 'crit' else t['warn']}] {r.title}" for r in shown[:f_max]]
+        L += ["", t["find"]] + _found(t, shown, f_max)
     return "\n".join(L + _link_lines(cfg, t, scope, day, kind, "", now))
 
 
@@ -1234,6 +1244,7 @@ def run(db: Session, cfg: Config) -> dict:
                     continue                          # still dismissed: stay hidden
                 row.status, row.ack_by = "new", None
             row.last_seen, row.kind, row.severity, row.title, row.detail, row.metric = now, i["kind"], i["severity"], i["title"], i["detail"], i["metric"]
+            row.site = i["site"] or row.site
         else:
             db.add(M.Insight(key=k, kind=i["kind"], severity=i["severity"], title=i["title"], detail=i["detail"], tab=i["tab"], metric=i["metric"], site=i["site"], first_seen=now, last_seen=now, status="new"))
             new.append(i)

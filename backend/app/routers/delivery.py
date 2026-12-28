@@ -187,8 +187,8 @@ def _clean(db: Session, b: RecIn) -> dict:
         raise HTTPException(422, "Unknown channel")
     if b.alerts not in ("critical", "all", "none"):
         raise HTTPException(422, "Unknown alert setting")
-    if set(b.topics) - set(A.TOPICS) or set(b.sites) - set(load_config(db).sites):
-        raise HTTPException(422, "Unknown topic or location")
+    if set(b.topics) - A.TYPE_KEYS or set(b.sites) - set(load_config(db).sites):
+        raise HTTPException(422, "Unknown type or location")
     v["target"], v["commands"] = t, b.commands and b.channel == "telegram"
     return v
 
@@ -202,7 +202,7 @@ def _rec(r: NotifyRecipient, last=None) -> dict:
 def recipients(db: Session = Depends(get_db)):
     ids = select(func.max(NotifyMessage.id)).where(NotifyMessage.recipient_id.is_not(None), NotifyMessage.status.in_(["sent", "failed"])).group_by(NotifyMessage.recipient_id)
     last = {m.recipient_id: {"at": iso(m.sent_at or m.created_at), "status": m.status, "detail": m.detail} for m in db.scalars(select(NotifyMessage).where(NotifyMessage.id.in_(ids)))}
-    return {"rows": [_rec(r, last.get(r.id)) for r in db.scalars(select(NotifyRecipient).order_by(NotifyRecipient.name))], "topics": A.TOPICS, "rules": D.rules(db)}
+    return {"rows": [_rec(r, last.get(r.id)) for r in db.scalars(select(NotifyRecipient).order_by(NotifyRecipient.name))], "types": [{"key": k, "group": g, "label": l, "crit": c} for k, g, l, _, c in A.TYPES], "rules": D.rules(db)}
 
 
 def _save(db: Session, action: str, user: User) -> dict:

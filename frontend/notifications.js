@@ -6,7 +6,7 @@ const ntfReset = () => { NTF.ch = NTF.rec = NTF.out = NTF.arc = NTF.msg = NTF.re
 const CHN = {telegram: "Telegram", whatsapp: "WhatsApp", email: "Email", webhook: "Webhook"};
 const MKIND = {alert: "Alert", recovery: "Recovery", escalation: "Escalation", digest: "Digest", event: "Event", report: "Report", command: "Chat answer", test: "Test"};
 const MSTAT = {sent: ["good", "Sent"], failed: ["crit", "Failed"], waiting: ["warn", "Waiting"], cancelled: ["idle", "Cancelled"], skipped: ["idle", "Not repeated"]};
-const RKIND = [["summary", "Management Summary"], ["shift_summary", "Duty Report"], ["full", "Full Report"], ["network", "Network (ISP, WiFi & Web)"], ["noc", "ISP & Network SLA"], ["servicedesk", "Ticketing"], ["cyber", "Cyber Security"], ["devices", "Devices"], ["cctv", "Video Surveillance"], ["wifi", "Wireless / WiFi"]];
+const RKIND = [["summary", "Management Summary"], ["shift_summary", "Shift Summary (Quick Summary)"], ["full", "Full Report"], ["network", "Network (ISP, WiFi & Web)"], ["noc", "ISP & Network SLA"], ["servicedesk", "Ticketing"], ["cyber", "Cyber Security"], ["devices", "Devices"], ["cctv", "Video Surveillance"], ["wifi", "Wireless / WiFi"]];
 const DOWN = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const ntfAt = s => s ? dtime(Date.parse(s.slice(0, 19) + "Z")) : "–";
 const ntfMsg = () => NTF.msg ? `<div class="msg ${NTF.msg.ok ? "ok" : "err"}" role="status">${esc(NTF.msg.t)}</div>` : "";
@@ -97,7 +97,17 @@ async function ntfWa() {
 }
 
 /* ---------- Receivers and rules ---------- */
-const RALERT = [["critical", "Critical only"], ["all", "Critical and warning"], ["none", "None"]];
+const RALERT = [["critical", "Critical only"], ["all", "Critical and warning"], ["none", "Nothing (digest only)"]];
+const RPRE = [["", "Everything"], ["isp_down isp_one isp_long", "ISP down"], ["@Internet", "All internet"], ["dev_down dev_flap site_multi", "Devices"], ["cctv", "CCTV"], ["@Cyber security", "SOC"], ["tk_sla tk_trend", "Ticketing"]];
+const recTypes = () => (NTF.rec && NTF.rec.types) || [];
+const recWhat = keys => { if (!keys.length) return "Everything"; const T = recTypes(), out = [];      // a complete group is named once
+  [...new Set(T.map(t => t.group))].forEach(g => { const all = T.filter(t => t.group === g), on = all.filter(t => keys.includes(t.key)); if (on.length === all.length) out.push(g); else out.push(...on.map(t => t.label)); }); return out.join("; "); };
+/* one sentence that says what this receiver will get, and what will not come at once because it never becomes critical */
+const recSum = (keys, sites, level) => { const T = recTypes().filter(t => !keys.length || keys.includes(t.key)), never = level === "critical" ? T.filter(t => !t.crit) : [];
+  return `<b>${esc(recWhat(keys))}</b> from <b>${sites.length ? esc(sites.map(s => s.replace(/^Branch /, "")).join(", ")) : "all locations"}</b>.` + (level === "none" ? " Only in the digest." : never.length && keys.length ? ` <span class="errtx">Never critical, so not sent at once: ${esc(never.map(t => t.label).join("; "))}. Choose "Critical and warning" to get them.</span>` : ""); };
+function recSumDraw() { const g = (s, d) => [...document.querySelectorAll(`[${s}]:checked`)].map(x => x.dataset[d]); $("r_sum").innerHTML = recSum(g("data-rt", "rt"), g("data-rs", "rs"), $("r_al").value); }
+/* picking types on a new receiver means "send me these": warnings are included until the level is chosen by hand */
+function recTypesChanged() { if (NTF.recEdit && !NTF.recEdit.id && !NTF.recEdit.lvl) $("r_al").value = document.querySelector("[data-rt]:checked") ? "all" : "critical"; recSumDraw(); }
 function vRecipients() {
   if (!NTF.rec) { ntfLoad("rec", "recipients"); return intLoading(); }
   if (NTF.rec.error) return `<div class="msg err">${esc(NTF.rec.error)}</div>`;
@@ -108,20 +118,21 @@ function vRecipients() {
       ${intField("r_nm", "Name *", `<input id="r_nm" data-f="name" type="text" maxlength="80" value="${esc(e.name || "")}" placeholder="e.g. ITOC shift group" required>`)}
       <div class="fld" id="r_pkw" ${recPicks(e.channel, e.target).length ? "" : "hidden"}><label for="r_pk">Send to</label><select id="r_pk">${recPickOpts(e.channel, e.target)}</select></div>
       <div class="fld" id="r_tgw" ${recPicked(e.channel, e.target) ? "hidden" : ""}><label for="r_tg" id="r_tgl">${tgLabel(e.channel)}</label><input id="r_tg" data-f="target" type="text" value="${esc(e.target || "")}" required></div>
-      ${intField("r_al", "Alerts", `<select id="r_al" data-f="alerts">${intOpt(RALERT, e.alerts)}</select>`)}
+      <div class="fld wide"><span class="lbl">What to send</span><div class="acts ntfpre">${RPRE.map(([k, l]) => `<button type="button" class="btn ghost sm" data-rpre="${k}">${l}</button>`).join("")}</div>
+        <div class="ntftypes">${[...new Set(D.types.map(t => t.group))].map(g => `<fieldset><legend>${esc(g)}</legend>${D.types.filter(t => t.group === g).map(t => `<label class="chk"><input type="checkbox" data-rt="${t.key}" ${e.topics.includes(t.key) ? "checked" : ""}> ${esc(t.label)}</label>`).join("")}</fieldset>`).join("")}</div></div>
+      <div class="fld wide"><span class="lbl">From which locations (none ticked = all)</span><div class="chkgrid ntfsites">${CFG.sites.map(s => `<label class="chk"><input type="checkbox" data-rs="${esc(s)}" ${e.sites.includes(s) ? "checked" : ""}> ${esc(s.replace(/^Branch /, ""))}</label>`).join("")}</div></div>
+      <div class="fld ntfwide"><label for="r_al">Send at once</label><select id="r_al" data-f="alerts">${intOpt(RALERT, e.alerts)}</select></div>
+      <p class="sub wide" id="r_sum" role="status">${recSum(e.topics, e.sites, e.alerts)}</p>
       <div class="fld wide"><span class="lbl">Also</span><div class="chkgrid"><label class="chk"><input type="checkbox" id="r_dg" ${e.digest ? "checked" : ""}> Digest (${esc(R.digest_times.join(", ") || "no times set")})</label>
         <label class="chk"><input type="checkbox" id="r_es" ${e.escalation ? "checked" : ""}> Escalation: critical, not acknowledged</label>
         <label class="chk" id="r_cmw" ${e.channel === "telegram" ? "" : "hidden"}><input type="checkbox" id="r_cm" ${e.commands ? "checked" : ""}> May ask the bot (/noc, /eos-belawan)</label>
         <label class="chk"><input type="checkbox" id="r_en" ${e.enabled ? "checked" : ""}> Active</label></div></div>
-      <div class="fld wide"><span class="lbl">Topics (none checked = all)</span><div class="chkgrid">${Object.entries(D.topics).map(([k, l]) => `<label class="chk"><input type="checkbox" data-rt="${k}" ${e.topics.includes(k) ? "checked" : ""}> ${esc(l)}</label>`).join("")}</div></div>
-      <div class="fld wide"><span class="lbl">Locations (none checked = all)</span><div class="chkgrid ntfsites">${CFG.sites.map(s => `<label class="chk"><input type="checkbox" data-rs="${esc(s)}" ${e.sites.includes(s) ? "checked" : ""}> ${esc(s.replace(/^Branch /, ""))}</label>`).join("")}</div></div>
       <div class="acts wide"><button class="btn" type="submit">Save</button><button class="btn ghost" type="button" data-ntf="recx">Cancel</button>${e.id ? `<button class="btn danger" type="button" data-ntf="recdel" data-id="${e.id}" style="margin-left:auto">Delete</button>` : ""}</div></form>`;
   const card = r => `<article class="mcard ${r.enabled ? "" : "off"}"><div class="mh"><b>${esc(r.name)}</b><span class="mid">${CHN[r.channel]}</span></div>
-      <dl class="ntfdl"><dt>To</dt><dd>${esc(r.target)}</dd><dt>Alerts</dt><dd>${esc((RALERT.find(a => a[0] === r.alerts) || [])[1])}${r.escalation ? ", escalation" : ""}</dd><dt>Digest</dt><dd>${r.digest ? "Yes" : "No"}</dd>
-      <dt>Topics</dt><dd>${names(D.topics, r.topics, "All")}</dd><dt>Locations</dt><dd>${names({}, r.sites, "All")}</dd>
+      <dl class="ntfdl"><dt>To</dt><dd>${esc(r.target)}</dd><dt>What</dt><dd>${esc(recWhat(r.topics))}</dd><dt>Locations</dt><dd>${names({}, r.sites, "All")}</dd><dt>At once</dt><dd>${esc((RALERT.find(a => a[0] === r.alerts) || [])[1])}${r.escalation ? ", escalation" : ""}</dd><dt>Digest</dt><dd>${r.digest ? "Yes" : "No"}</dd>
       ${r.last ? `<dt>Last</dt><dd>${pill(r.last.status === "sent" ? "good" : "crit", r.last.status === "sent" ? "Sent" : "Failed")} ${ntfAt(r.last.at)}</dd>` : ""}</dl>
       <span class="acts">${btnS("rectest", r.id, "Send test")}${btnS("recdig", r.id, "Preview digest")}${btnS("recedit", r.id, "Edit")}</span></article>`;
-  return admTitle("Receivers & Rules", "Who gets alerts and digests, for which topics and locations.", `<button class="btn" type="button" data-ntf="recnew">+ Add receiver</button>`) + ntfMsg() + form +
+  return admTitle("Receivers & Rules", "Who gets which alerts, from which locations.", `<button class="btn" type="button" data-ntf="recnew">+ Add receiver</button>`) + ntfMsg() + form +
     `<div class="mcards ntfcards">${D.rows.map(card).join("") || `<div class="empty sm">No receivers yet.</div>`}</div>
     <h4 class="admsub">Rules</h4><form class="form formbox intform" data-ntf-form="rules">
       ${intField("u_dg", "Digest times (WIB)", `<input id="u_dg" data-f="digest" type="text" value="${esc(R.digest_times.join(", "))}" placeholder="08:00, 16:00">`)}
@@ -142,7 +153,7 @@ function recPickDraw() { const ch = $("r_ch"), t = $("r_tg"); if (!ch) return; c
 const recNew = o => ({channel: "telegram", name: "", target: "", topics: [], sites: [], alerts: "critical", digest: true, escalation: false, commands: false, enabled: true, ...o});
 
 /* ---------- Scheduled reports ---------- */
-const SPRE = [["Daily duty report", {frequency: "daily", run_time: "08:30", report_kind: "shift_summary", attach: ["pdf"]}], ["Weekly ISP & network report", {frequency: "weekly", day_of_week: 0, run_time: "08:00", report_kind: "network", attach: ["pdf"]}],
+const SPRE = [["Daily summary (Full Day)", {frequency: "daily", run_time: "08:30", report_kind: "shift_summary", attach: ["pdf"]}], ["Weekly ISP & network report", {frequency: "weekly", day_of_week: 0, run_time: "08:00", report_kind: "network", attach: ["pdf"]}],
   ["Monthly management report", {frequency: "monthly", day_of_month: 1, run_time: "08:00", report_kind: "summary", attach: ["pdf", "pptx"]}]];
 const schNew = o => ({name: "", enabled: false, frequency: "daily", run_time: "08:00", report_kind: "shift_summary", fmt: "text", channel: "email", recipients: "", audience: "ops", attach: ["pdf"], targets: [], site: "", ...o});
 const schWhen = s => s.frequency === "shift" ? "Every shift change" : s.frequency === "weekly" ? `${DOWN[s.day_of_week ?? 0]}, ${s.run_time}` : s.frequency === "monthly" ? `Day ${s.day_of_month || 1} of the month, ${s.run_time}` : `Every day, ${s.run_time}`;
@@ -155,7 +166,7 @@ function vSchedules() {
   const form = !e ? "" : `<form class="form formbox intform" data-sch-form>
     <div class="fld ntfwide"><label for="schName">Name *</label><input id="schName" type="text" value="${esc(e.name)}" required></div>
     <div class="fld ntfwide"><label for="schKind">Report</label><select id="schKind">${intOpt(RKIND, e.report_kind)}</select></div>
-    <div class="fld" data-sw="aud" ${hide(e.report_kind === "shift_summary")}><label for="schAud">Detail</label><select id="schAud">${intOpt([["ops", "Shift team (detail)"], ["mgmt", "Management (summary)"]], e.audience || "ops")}</select></div>
+    <div class="fld" data-sw="aud" ${hide(e.report_kind === "shift_summary")}><label for="schAud">Detail</label><select id="schAud">${intOpt([["ops", "Shift team (Quick Summary text)"], ["mgmt", "Management (short Duty Report)"]], e.audience || "ops")}</select></div>
     <div class="fld"><label for="schSite">Location</label><select id="schSite"><option value="">All locations</option>${CFG.sites.map(x => `<option value="${esc(x)}" ${e.site === x ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></div>
     ${intField("schFreq", "Send", `<select id="schFreq">${intOpt([["shift", "At every shift change"], ["daily", "Every day"], ["weekly", "Every week"], ["monthly", "Every month"]], e.frequency)}</select>`)}
     <div class="fld" data-sw="weekly" ${hide(e.frequency === "weekly")}><label for="schDow">Day</label><select id="schDow">${DOWN.map((l, i) => `<option value="${i}" ${(e.day_of_week ?? 0) === i ? "selected" : ""}>${l}</option>`).join("")}</select></div>
@@ -206,6 +217,8 @@ function vOutbox() {
 
 /* ---------- events ---------- */
 document.addEventListener("click", async e => {
+  const q = e.target.closest("[data-rpre]");
+  if (q) { const k = q.dataset.rpre, on = k[0] === "@" ? recTypes().filter(t => t.group === k.slice(1)).map(t => t.key) : k.split(" "); document.querySelectorAll("[data-rt]").forEach(x => { x.checked = on.includes(x.dataset.rt); }); recTypesChanged(); return; }
   const b = e.target.closest("[data-ntf]"); if (!b) return;
   const a = b.dataset.ntf, id = b.dataset.id, A = "/api/admin/", wait = t => { b.disabled = true; b.textContent = t; };
   try {
@@ -251,6 +264,9 @@ async function ntfGroups() {
 document.addEventListener("change", e => {
   const t = e.target;
   if (t.id === "r_ch") { $("r_tg").value = ""; $("r_cmw").hidden = t.value !== "telegram"; recPickDraw(); }
+  if (t.dataset && t.dataset.rt) recTypesChanged();
+  if (t.id === "r_al") { NTF.recEdit.lvl = 1; recSumDraw(); }
+  if (t.dataset && t.dataset.rs) recSumDraw();
   if (t.id === "r_pk") { $("r_tg").value = t.value; $("r_tgw").hidden = !!t.value; const n = $("r_nm"); if (t.value && !n.value.trim()) n.value = t.selectedOptions[0].textContent; if (!t.value) $("r_tg").focus(); }
   if (t.id === "schFreq" || t.id === "schKind") { const f = $("schFreq").value; Object.entries({aud: $("schKind").value === "shift_summary", weekly: f === "weekly", monthly: f === "monthly", time: f !== "shift"}).forEach(([k, on]) => { document.querySelector(`[data-sw="${k}"]`).hidden = !on; }); }
   const tf = t.closest && t.closest('[data-ntf-form="schtest"]'); if (tf && t.dataset.f === "recipient") tf.querySelector('[data-f="email"]').hidden = !!t.value;

@@ -444,7 +444,7 @@ def _month_day(y: int, mo: int, dom: int):
 
 def occurrence(cfg, s, now: datetime) -> dict:
     """The latest scheduled moment at or before now, the period it reports on, and a key so one period is sent once.
-    shift: at each shift change, about the shift that just ended. daily: the last complete duty day. weekly: the 7 duty days before.
+    shift: at each shift change, about the shift that just ended. daily: the last complete duty day; the daily summary covers yesterday 00:00-24:00, the Full day of the Quick Summary. weekly: the 7 duty days before.
     monthly: the previous calendar month."""
     from datetime import date as _d
     clk = cfg.clock
@@ -475,6 +475,9 @@ def occurrence(cfg, s, now: datetime) -> dict:
     occ = _at(now.date(), s.run_time)
     if occ > now:
         occ -= timedelta(days=1)
+    if s.report_kind == "shift_summary":
+        day = occ.date() - timedelta(days=1)
+        return {"at": occ, "key": f"daily:{occ.date()}", "scope": "day", "day": day, "d_from": day, "d_to": day, "shift": 0}
     day = clk.duty_date(occ) - timedelta(days=1)
     return {"at": occ, "key": f"daily:{occ.date()}", "scope": "duty", "day": day, "d_from": day, "d_to": day, "shift": 0}
 
@@ -502,6 +505,9 @@ def _share_links(db: Session, cfg, owner: User, files: list) -> list[str]:
     return out + [f"(valid for {MAX_HOURS} hours)"]
 
 
+ID_MONTHS = ("Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember")
+
+
 def compose_report(db: Session, s: ReportSchedule, o: dict, files: bool = True) -> dict:
     """The report of one schedule for one period: subject, HTML email, chat text, and the attachments (name, bytes, type)."""
     from .. import insight, mailhtml as MH, shift_report as SR
@@ -521,9 +527,20 @@ def compose_report(db: Session, s: ReportSchedule, o: dict, files: bool = True) 
         m = SR.build(db, cfg, o["scope"], o["day"], area, s.site or "", s.audience or "ops", by="TERA (scheduled)")
         names = [SR.file_name(m, k) for k in attach]
         path = f"#insight?ins=report&scope={o['scope']}&area={area}&aud={s.audience or 'ops'}" + (f"&day={o['day']}" if o["day"] else "") + (f"&site={quote(s.site)}" if s.site else "")
-        html = MH.duty(cfg, m, path, names)
-        chat = lambda links: SR.to_text(m, 3400, links)
-        text_ = SR.to_text(m, 0).replace("*", "")
+        id_ = lambda d: f"{d.day} {ID_MONTHS[d.month - 1]} {d.year}"
+        when = f"{ID_MONTHS[o['d_from'].month - 1]} {o['d_from'].year}" if s.frequency == "monthly" else id_(o["d_from"]) + (f" – {id_(o['d_to'])}" if o["d_to"] != o["d_from"] else "")
+        if s.frequency == "shift":
+            when += ", shift " + next((x["name"] for x in cfg.shifts if x["no"] == o["shift"]), "")
+        title = f"Laporan {'Shift' if s.frequency == 'shift' else {'daily': 'Harian', 'weekly': 'Mingguan', 'monthly': 'Bulanan'}[s.frequency]} Operasional IT"
+        if (s.audience or "ops") == "ops":                       # the shift team reads the Quick Summary: the same text in every channel; the Duty Report is the attached file
+            body = insight.shift_summary(db, cfg, None, o["scope"], o["day"], "eos" if s.site else "full", s.site or "", 3400)
+            html = MH.summary(cfg, insight.shift_summary(db, cfg, None, o["scope"], o["day"], "eos" if s.site else "full", s.site or "", tickets=400), title, when, path, names)
+            chat = lambda links: body + ("\n\n📎 *FILE*\n" + "\n".join(links) if links else "")
+            text_ = body.replace("*", "")
+        else:
+            html = MH.duty(cfg, m, path, names)
+            chat = lambda links: SR.to_text(m, 3400, links)
+            text_ = SR.to_text(m, 0).replace("*", "")
     else:
         f = SimpleNamespace(d_from=o["d_from"], d_to=o["d_to"], shift=o["shift"], site=s.site or "", prev=(o["d_from"] - (o["d_to"] - o["d_from"]) - timedelta(days=1), o["d_from"] - timedelta(days=1)),
                             risp="", rgrp="", rtech="")

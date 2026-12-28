@@ -29,6 +29,8 @@ Semua pengaturan ada di **Admin → Notifications** dan hanya bisa dibuka Super 
 | Eskalasi | Temuan kritis yang belum di-acknowledge setelah 30 menit dikirim sekali ke penerima eskalasi |
 | Gagal kirim | Dicoba lagi setelah 1, 5, 15, 60, dan 180 menit |
 
+**Memilih jenis dan lokasi.** Di **Receivers & Rules**, tombol **ISP down**, **All internet**, **Devices**, **CCTV**, **SOC**, dan **Ticketing** mencentang jenis yang sesuai; centang bisa diubah satu per satu. Tanpa centang berarti semua jenis. Di bawahnya pilih lokasi. **Send at once** menentukan tingkat yang langsung dikirim; bila sebuah jenis tidak pernah menjadi critical, form memberi tahu dan menyarankan "Critical and warning".
+
 Penerima dengan pilihan lokasi hanya menerima temuan lokasi itu. Temuan yang menyangkut semua lokasi dikirim ke penerima tanpa pilihan lokasi.
 
 ## 3. Riwayat dan arsip
@@ -54,6 +56,8 @@ Ganti nomor: **Unlink phone**, lalu pindai lagi. Gerbang WAHA di server lain bis
 ## 5. Jadwal laporan
 
 Tab **Scheduled Reports** → **+ Add schedule**: pilih laporan, frekuensi, jam, dan berkas. Satu jadwal bisa dikirim ke email, grup Telegram, dan grup WhatsApp sekaligus; centang tujuannya. Coba dengan **Send test**, lalu centang **Active**.
+
+**Shift Summary** memakai isi Quick Summary. Jadwal harian melaporkan kemarin pukul 00.00–24.00 (Full Day). Telegram dan WhatsApp menerima teks yang sama dengan layar Quick Summary; email menerima angka yang sama dalam bentuk laporan formal. Berkas terlampir adalah Duty Report.
 
 Jam digest peringatan diatur terpisah di **Receivers & Rules**.
 
