@@ -23,21 +23,19 @@ def union(ivs: list) -> list[list]:
 
 
 def type_of(code: str, name: str) -> str:
-    """Kind of network device, from its device code or its name."""
+    """Group of a network device, from the device code in its Zabbix name (PMT-GRK-C-MSW-004 -> MSW). Five groups on purpose: the exact code is a column of the Excel list."""
     c, n = (code or "").upper(), (name or "").upper()
-    if c == "AP":
-        return "Access Point"
-    if c == "AT":
-        return "Antena / radio"
+    if c in ("AP", "AT") or "-AP-" in n:                            # PMT-HO-O-LT8-AP-001-DIRUT ends with the room, so its code is not AP
+        return "Access Point & radio"
     if c in ("ASW", "CSW", "MSW", "USW") or "-SW-" in n:
         return "Switch"
     if c in ("NGFW", "NGWF", "FW", "PAN") or "NGFW" in n:
-        return "Firewall"
+        return "Firewall & bandwidth"
     if c in ("BWM", "BW"):
-        return "Bandwidth Management"
+        return "Firewall & bandwidth"
     if c == "ISP" or n.startswith("ISP"):
         return "Link ISP"
-    return "Server" if c.startswith("SVR") else "Lainnya"
+    return "Server & lainnya"                                       # servers, I/O controllers and intercoms of the gates, consoles
 
 
 def site_of(code: str, cmap: dict, amap: dict, sites: list[str]) -> str:

@@ -4,7 +4,7 @@
 
 ## When it runs
 
-The worker runs the analysis every 30 minutes (and one minute after the worker starts). A Super Admin can run it manually with **Analyze now** on the Insights page. The result and the time of the last run are listed in Admin → System → Source Status (source "Insight").
+The worker runs the analysis every 5 minutes (and one minute after the worker starts). A Super Admin can run it manually with **Analyze now** on the Insights page. The result and the time of the last run are listed in Admin → System → Source Status (source "Insight").
 
 ## How findings are judged
 

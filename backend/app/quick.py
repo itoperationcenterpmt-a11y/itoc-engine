@@ -243,9 +243,9 @@ def excel(models: list[dict]) -> bytes:
             hd, wd, fm = agg(k)
             sheet(f"{ti} per {k.lower()}", top(f"{ti} per {k.lower()}"), hd, [line(g) for g in rows], wd, fm)
         D = sorted(m["devs"], key=lambda x: (x["since"] is None, -x["h"], x["loc"], x["name"]))
-        sheet(f"{ti} {u}", top(f"Semua {u}"), ["Nama", "Cabang", "Jenis", "Zona", "Subzona", "IP", "Kondisi", "Down sejak", "Lama down (jam)", "Kejadian", "Down di periode (jam)", "Availability"],
-              [[x["name"], x["loc"], x["type"] if m["kind"] == "network" else x["code"], x["zone"], x["sub"], x["ip"], "Down" if x["since"] else "Online", x["since"], (m["end"] - x["since"]).total_seconds() / 3600 if x["since"] else None,
-                x["n"], x["h"], 1 - x["h"] / m["span"]] for x in D], [44, 24, 18, 10, 14, 16, 10, 18, 12, 10, 14, 13], {8: "dd/mm/yyyy hh:mm", 9: "0.0", 11: "0.0", 12: "0.00%"})
+        sheet(f"{ti} {u}", top(f"Semua {u}"), ["Nama", "Cabang", "Jenis", "Kode", "Zona", "Subzona", "IP", "Kondisi", "Down sejak", "Lama down (jam)", "Kejadian", "Down di periode (jam)", "Availability"],
+              [[x["name"], x["loc"], x["type"] if m["kind"] == "network" else "Kamera", x["code"], x["zone"], x["sub"], x["ip"], "Down" if x["since"] else "Online", x["since"], (m["end"] - x["since"]).total_seconds() / 3600 if x["since"] else None,
+                x["n"], x["h"], 1 - x["h"] / m["span"]] for x in D], [44, 24, 22, 10, 10, 14, 16, 10, 18, 12, 10, 14, 13], {9: "dd/mm/yyyy hh:mm", 10: "0.0", 12: "0.0", 13: "0.00%"})
         if m["mass"]:
             nm = {x["id"]: x["name"] for x in m["devs"]}
             sheet(f"{ti} gangguan massal", top("5 atau lebih down di satu cabang dalam 5 menit"), ["Waktu", "Cabang", "Jumlah", "Pulih", "Lama (jam)", "Belum pulih", "Nama"],
@@ -262,7 +262,7 @@ def file_name(kind: str, m_or_day, ext: str, site: str = "", part: int = 0) -> s
     """TERA_CCTV_Belawan_2026-12-02_1.jpg"""
     import re
     s = "_" + re.sub(r"[^A-Za-z0-9]+", "-", short(site)).strip("-") if site else ""
-    return f"TERA_{ {'cctv': 'CCTV', 'network': 'Network', 'full': 'Summary', 'eos': 'Branch'}.get(kind, kind)}{s}_{m_or_day}{f'_{part}' if part else ''}.{ext}"
+    return f"TERA_{ {'cctv': 'CCTV', 'network': 'Network', 'full': 'Summary', 'eos': 'Branch' if site else 'EOS', 'noc': 'NOC', 'soc': 'SOC', 'wifi': 'WiFi', 'device': 'Devices', 'link': 'Links', 'isp': 'ISP'}.get(kind, kind)}{s}_{m_or_day}{f'_{part}' if part else ''}.{ext}"
 
 
 # ---------------- pictures ----------------
@@ -270,8 +270,29 @@ _FIND = (("^(\\d+) devices went down together at (.+)$", "{} perangkat down bers
          ("^(\\d+) links at (.+) are affected together$", "{} link terganggu bersamaan"), ("^(Several) systems are affected at (.+)$", "Beberapa sistem terganggu"))
 
 
+_SAYS = (("^Link (.+) may reach (\\d+)% capacity in about (\\d+) days?$", "{0}", "pemakaian mencapai {1}% kapasitas dalam sekitar {2} hari"), ("^Link (.+) peak utilization is ([\\d.,]+)% of capacity$", "{0}", "puncak pemakaian {1}% dari kapasitas"),
+         ("^Link (.+) keeps dropping$", "{0}", "link sering putus"), ("^Flapping ISP link: (.+)$", "{0}", "link sering putus"), ("^Link (.+) downtime is far above normal$", "{0}", "downtime jauh di atas biasanya"), ("^Downtime link (.+) jauh di atas biasanya$", "{0}", "downtime jauh di atas biasanya"),
+         ("^Link / web availability: (.+) has been down for over an hour$", "{0}", "down lebih dari 1 jam"), ("^Dual-link redundancy lost at (.+?)(?: \\(Zabbix ISP\\))?$", "{0}", "tinggal satu link ISP yang hidup"), ("^Network availability is falling toward the target$", "Availability jaringan", "turun mendekati target"),
+         ("^Device (.+) keeps going down$", "{0}", "sering down"), ("^Devices down \\((.+)\\) are far above normal$", "Perangkat {0}", "jumlah down jauh di atas biasanya"), ("^(\\d+) Milestone server\\(s\\) failed to sync$", "Milestone", "{0} server gagal sinkron"),
+         ("^(\\d+) of (\\d+) Access Points in zone (.+) are offline$", "{2}", "{0} dari {1} Access Point offline"), ("^(\\d+) of (\\d+) Access Points are offline$", "WiFi", "{0} dari {1} Access Point offline"), ("^WiFi clients dropped sharply$", "WiFi", "jumlah client turun tajam"),
+         ("^NDR \\(Palo Alto\\): traffic through (.+) firewall was (.+)x higher than usual on (.+)$", "Firewall {0}", "trafik {1}x di atas biasanya pada {2}"), ("^NDR \\(Palo Alto\\): critical and high events spiked on (.+)$", "NDR Palo Alto", "event critical/high melonjak pada {0}"),
+         ("^XDR \\(Trend Micro\\): host (.+) keeps appearing in alerts$", "{0}", "terus muncul di alert XDR"), ("^XDR \\(Trend Micro\\): (\\d+) of (\\d+) open critical or high alerts have no ticket$", "XDR Trend Micro", "{0} dari {1} alert critical/high terbuka belum punya tiket"),
+         ("^Tickets at (.+) are (.+) the usual$", "{0}", "tiket {1} dari biasanya"), ("^(\\d+) open tickets will pass their SLA within 2 hours$", "Tiket", "{0} tiket melewati SLA dalam 2 jam"), ("^Tickets are up (.+)% on the previous week$", "Tiket", "naik {0}% dari minggu lalu"),
+         ("^Resolution time has worsened for 3 weeks in a row$", "Tiket", "waktu penyelesaian memburuk 3 minggu berturut-turut"), ("^SLA of tickets closed each week is falling$", "Tiket", "SLA mingguan terus turun"))
+
+
+def _says(title: str) -> tuple[str, str]:
+    """(place, what) of one finding; a title without a translation stays as it is."""
+    import re
+    for rx, place, what in _SAYS:
+        if h := re.match(rx, title):
+            v = [x.translate(str.maketrans(",.", ".,")) if re.fullmatch(r"[\d,]+\.\d+", x) else short(x) for x in h.groups()]
+            return place.format(*v), what.format(*v)
+    return "", title
+
+
 def findings(titles: list[str]) -> list[tuple[str, str]]:
-    """(place, what) of the critical findings in Indonesian; repeated ones at the same place become one line."""
+    """(place, what) of findings in Indonesian; repeated ones at the same place become one line."""
     import re
     g: dict = {}
     for x in titles:
@@ -282,7 +303,7 @@ def findings(titles: list[str]) -> list[tuple[str, str]]:
         else:
             h = re.match(r"^XDR \(Trend Micro\): (\d+) critical or high alerts open for more than (\d+) hours$", x)
             f = re.match(r"^(\d+) data sources? (?:is|are) failing$", x)
-            g[("XDR Trend Micro", f"{h[1]} alert terbuka lebih dari {h[2]} jam") if h else ("Sumber data", f"{f[1]} gagal sinkron") if f else ("", x)] = []
+            g[("XDR Trend Micro", f"{h[1]} alert terbuka lebih dari {h[2]} jam") if h else ("Sumber data", f"{f[1]} gagal sinkron") if f else _says(x)] = []
     out = []
     for (i, place), v in g.items():
         if not isinstance(i, int):
@@ -337,7 +358,9 @@ def images(db, cfg, kind: str, scope: str, day_, site: str = "", models: list[di
     if kind == "full":
         o = _daily_facts(db, cfg, scope, day_)
         return [quickimg.daily(o)] if o else []
+    if kind not in KINDS and not (kind == "eos" and site):
+        from . import quickpage
+        o = quickpage.facts(db, cfg, kind, scope, day_, site)
+        return [quickimg.sheet(o)] if o else []
     return [p for m in (models if models is not None else models_for(db, cfg, kind, scope, day_, site)) for p in quickimg.area_pages(m)]
 
-
-IMAGE_KINDS = ("full", "eos", *KINDS)

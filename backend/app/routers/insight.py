@@ -135,9 +135,8 @@ def _pictured(db: Session, user: User, scope: str, kind: str, site: str):
         kind = "eos"
     site = (lock or site) if kind in SITE_KINDS else ""
     from ..commands import kind_allowed
-    from ..quick import IMAGE_KINDS
-    if kind not in IMAGE_KINDS or (kind == "eos" and not site):
-        raise HTTPException(422, "This summary has no images")
+    if kind not in SUMMARY_KINDS:
+        raise HTTPException(422, "Unknown summary type")
     if not kind_allowed(kind, lambda m: can_see(user, m)):
         raise HTTPException(403, "This account has no access to this summary type")
     if site and site not in cfg.sites:
@@ -147,7 +146,7 @@ def _pictured(db: Session, user: User, scope: str, kind: str, site: str):
 
 @router.get("/summary/images", dependencies=[Depends(rate_limit("insimg", 30, 60))])
 def summary_images(scope: str = "duty", day: date | None = None, kind: str = "full", site: str = "", db: Session = Depends(get_db), user: User = Depends(current_user)):
-    """The pictures of a summary (JPEG, as data URLs): the overview of the full summary, two pages for CCTV or network, or the pages of one branch."""
+    """The pictures of a summary (JPEG, as data URLs): one page, or two for CCTV, network, and one branch."""
     from base64 import b64encode
     from .. import quick
     cfg, kind, site = _pictured(db, user, scope, kind, site)
@@ -161,9 +160,9 @@ def summary_file(scope: str = "duty", day: date | None = None, kind: str = "full
     from .. import quick, quickimg
     from ..report_export import MIME
     cfg, kind, site = _pictured(db, user, scope, kind, site)
-    if fmt not in ("pdf", "xlsx") or (fmt == "xlsx" and kind == "full"):
-        raise HTTPException(422, "Unknown file type")
     ms = quick.models_for(db, cfg, kind, scope, day, site)
+    if fmt not in ("pdf", "xlsx") or (fmt == "xlsx" and not ms):   # Excel holds the device lists behind CCTV, network, and one branch
+        raise HTTPException(422, "Unknown file type")
     pages = quick.images(db, cfg, kind, scope, day, site, ms) if fmt == "pdf" else []
     if fmt == "pdf" and not pages:
         raise HTTPException(404, "There is no data for this period")

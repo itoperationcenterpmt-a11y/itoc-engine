@@ -57,7 +57,7 @@ async function insSum() {
 }
 /* Images of the summary: drawn on the server, kept as blobs so a click opens the full size. */
 const SPIC = {key: null, busy: false, list: [], err: ""};
-const sumHasPics = () => { const k = S.sumKind || "full"; return ["full", "cctv", "network"].includes(k) || (k === "eos" && !!(CFG.me.site || S.sumSite)); };
+const sumHasXl = () => { const k = S.sumKind || "full"; return ["cctv", "network"].includes(k) || (k === "eos" && !!(CFG.me.site || S.sumSite)); };      /* the device lists behind the picture */
 async function sumPics() {
   const key = sumQ();
   SPIC.key = key; SPIC.busy = true; SPIC.err = "";
@@ -69,13 +69,20 @@ async function sumPics() {
   const el = $("sumPics"); if (el) el.innerHTML = sumPicsBody();
 }
 function sumPicsBody() {
-  const xl = (S.sumKind || "full") !== "full", copy = !!(navigator.clipboard && navigator.clipboard.write && window.ClipboardItem);
-  if (SPIC.busy) return `<h4 class="admsub">Images</h4><div class="empty sm">Preparing the images…</div>`;
-  if (SPIC.err) return `<h4 class="admsub">Images</h4><div class="msg err">${esc(SPIC.err)}</div>`;
-  if (!SPIC.list.length) return "";
-  return `<h4 class="admsub">Images</h4><div class="sumpics ${xl ? "" : "wide"}">${SPIC.list.map((x, i) => `<figure><a href="${x.url}" target="_blank" rel="noopener"><img src="${x.url}" alt="Summary image ${i + 1}"></a><figcaption class="acts">${copy ? `<button type="button" class="btn ghost sm" data-pic-copy="${i}">Copy image</button>` : ""}<a class="btn ghost sm" href="${x.url}" download="${esc(x.name)}">Download</a></figcaption></figure>`).join("")}</div>
-    <div class="acts"><button type="button" class="btn ghost" data-sum-file="pdf">PDF</button>${xl ? `<button type="button" class="btn ghost" data-sum-file="xlsx">Excel</button>` : ""}</div>`;
+  const copy = !!(navigator.clipboard && navigator.clipboard.write && window.ClipboardItem);
+  if (SPIC.busy) return `<div class="empty sm">Preparing the image…</div>`;
+  if (SPIC.err) return `<div class="msg err">${esc(SPIC.err)}</div>`;
+  if (!SPIC.list.length) return `<div class="empty sm">No data for this period.</div>`;
+  return SPIC.list.map((x, i) => `<figure><a href="${x.url}" target="_blank" rel="noopener"><img src="${x.url}" alt="Summary image ${i + 1}"></a><figcaption class="acts">${copy ? `<button type="button" class="btn ghost sm" data-pic-copy="${i}">Copy image</button>` : ""}<a class="btn ghost sm" href="${x.url}" download="${esc(x.name)}">Download</a></figcaption></figure>`).join("");
 }
+/* The controls of Duty Report and Quick Summary: the same fields, in the same place, with the same actions below. */
+const insOpt = (rows, v) => rows.map(([k, l]) => `<option value="${esc(k)}" ${k === v ? "selected" : ""}>${esc(l)}</option>`).join("");
+const insFld = (id, label, body) => `<div class="fld"><label for="${id}">${label}</label>${body}</div>`;
+const insSel = (id, label, opts, off = "") => insFld(id, label, `<select id="${id}" ${off}>${opts}</select>`);
+const insDate = (id, v) => insFld(id, "Date", `<input type="date" id="${id}" value="${esc(v || nowShift().date)}" max="${esc(nowShift().today)}" min="${esc(CFG.params.data_start)}">`);
+const insNote = (id, v, hint, ph) => `<details class="insnote" ${v ? "open" : ""}><summary>Add a note</summary><textarea id="${id}" rows="2" maxlength="600" aria-label="Note" placeholder="${ph}">${esc(v || "")}</textarea><span class="sub">${hint}</span></details>`;
+const insBranches = v => insOpt([["", "All branches"], ...CFG.sites.map(x => [x, x])], v);
+const SUM_KIND = [["Overview", [["full", "Full summary"], ["noc", "NOC"], ["soc", "SOC"], ["eos", "EOS"]]], ["One area", [["cctv", "CCTV"], ["network", "Network devices"], ["isp", "ISP links"], ["wifi", "WiFi"], ["link", "Links and web"], ["device", "All devices"]]]];
 async function picCopy(i, btn) {                                                     /* the clipboard only takes PNG */
   const bm = await createImageBitmap(SPIC.list[i].blob), c = document.createElement("canvas"); c.width = bm.width; c.height = bm.height; c.getContext("2d").drawImage(bm, 0, 0);
   try { await navigator.clipboard.write([new ClipboardItem({"image/png": new Promise(ok => c.toBlob(ok, "image/png"))})]); btn.textContent = "Copied"; } catch (_) { btn.textContent = "Not allowed, use Download"; }
@@ -112,28 +119,24 @@ async function insRepFile(fmt, btn, url) {
   } finally { btn.innerHTML = old; btn.disabled = false; }
 }
 function insRepBody(I) {
-  const wins = I.windows || [], sc = repScope(), lock = I.locked || CFG.me.site || "", area = S.repArea || "itoc", info = S.repInfo || {};
+  const wins = I.windows || [], sc = repScope(), lock = I.locked || CFG.me.site || "", area = S.repArea || "itoc";
   if (S.repText === undefined && !S.repBusy) { S.repBusy = true; setTimeout(() => insRep().finally(() => { S.repBusy = false; }), 0); }
-  const where = lock ? `<span class="sub">Location: <b>${esc(lock)}</b>${info.area ? " · " + (info.area === "itcare" ? "IT Care" : "EOS") : ""}</span>`
-    : `<label class="sub">Area <select id="repArea" aria-label="Report area">${REP_AREA.map(([k, l]) => `<option value="${k}" ${k === area ? "selected" : ""}>${l}</option>`).join("")}</select></label>` +
-      (area === "eos" ? `<label class="sub">Branch <select id="repSite" aria-label="Branch"><option value="">All branches</option>${CFG.sites.map(x => `<option ${x === (S.repSite || "") ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></label>` : "");
-  return `<div class="insbar">${where}
-      <label class="sub">For <select id="repAud" aria-label="Report reader">${REP_AUD.map(([k, l]) => `<option value="${k}" ${k === (S.repAud || "ops") ? "selected" : ""}>${l}</option>`).join("")}</select></label>
-      <label class="sub">Period <select id="repScope" aria-label="Report period">${wins.map(w => `<option value="${esc(w.key)}" ${w.key === sc ? "selected" : ""}>${esc(w.label)}</option>`).join("")}</select></label>
-      ${REP_NODAY.includes(sc) ? "" : `<label class="sub">Date <input type="date" id="repDay" value="${esc(S.repDay || nowShift().date)}" max="${esc(nowShift().today)}" min="${esc(CFG.params.data_start)}"></label>`}</div>
-    <div class="fld wide"><label for="repNote">Operator notes <span class="sub">included in the text, PDF and Excel</span></label><textarea id="repNote" rows="2" maxlength="600" placeholder="For example: the generator was tested at 03:00">${esc(S.repNote || "")}</textarea></div>
-    ${S.repErr ? failed(S.repErr, "rep") : `<pre class="sumtxt" id="repTxt">${esc(S.repText === undefined ? "Preparing the report…" : repFull(S.repText))}</pre>`}
-    <div class="acts"><button type="button" class="btn" data-rep-copy>Copy text</button><button type="button" class="btn ghost" data-rep-file="pdf">Download PDF</button><button type="button" class="btn ghost" data-rep-file="xlsx">Download Excel</button><button type="button" class="btn ghost" data-rep-go>Regenerate</button></div>`;
+  return `<div class="insform">${lock ? insFld("repLock", "Location", `<input id="repLock" value="${esc(lock)}" disabled>`) : insSel("repArea", "Area", insOpt(REP_AREA, area)) + (area === "eos" ? insSel("repSite", "Branch", insBranches(S.repSite || "")) : "")}
+      ${insSel("repAud", "For", insOpt(REP_AUD, S.repAud || "ops"))}${insSel("repScope", "Period", insOpt(wins.map(w => [w.key, w.label]), sc))}${REP_NODAY.includes(sc) ? "" : insDate("repDay", S.repDay)}</div>
+    ${insNote("repNote", S.repNote, "Included in the text, PDF and Excel.", "For example: the generator was tested at 03:00")}
+    <div class="acts insacts"><button type="button" class="btn" data-rep-copy>Copy text</button><button type="button" class="btn ghost" data-rep-file="pdf">PDF</button><button type="button" class="btn ghost" data-rep-file="xlsx">Excel</button><button type="button" class="btn ghost" data-rep-go>Refresh</button></div>
+    ${S.repErr ? failed(S.repErr, "rep") : `<pre class="sumtxt" id="repTxt">${esc(S.repText === undefined ? "Preparing the report…" : repFull(S.repText))}</pre>`}`;
 }
 const insBar = v => `<span class="hbar"><i style="width:${Math.max(2, v)}%;background:var(${v >= 80 ? "--good" : v >= 60 ? "--warn" : "--crit"})"></i></span>`;
 function vInsight() {
   const I = V.insight, grid = h => `<div class="grid">${h}</div>`;
   if (!I) return grid(`<section class="panel c12">${empty()}</section>`);
   if (S.sumPending && (S.insTab || "") === "summary") { S.sumPending = false; setTimeout(insSum, 0); }
-  const lock = I.locked || "", tabs = [["findings", "Findings (" + I.open.filter(insShown).length + ")"], ...(lock ? [] : [["rankings", "Rankings"], ["health", "Location Health"]]), ["report", "Duty Report"], ["summary", "Quick Summary"], ["history", "History"]];
+  const lock = I.locked || "", tabs = [["findings", "Findings (" + I.open.filter(insShown).length + ")"], ...(lock ? [] : [["rankings", "Rankings"], ["health", "Location Health"]]), ["history", "History"], ["summary", "Quick Summary"], ["report", "Duty Report"]];
   const c = I.counts, tab = tabs.some(t => t[0] === S.insTab) ? S.insTab : "findings";      /* Rankings and Location Health compare every location: not for an account locked to one */
-  const kp = `<div class="kpis k6">${kpi("Critical", fmt(c.crit), "", {cls: c.crit ? "warnv" : ""})}${kpi("Warning", fmt(c.warn), "", {cls: c.warn ? "warnv" : ""})}${kpi("Info", fmt(c.info), "")}${kpi("New", fmt(I.new), "")}${kpi("Dismissed", fmt((I.dismissed || []).length), "")}${kpi("Last analysis", I.updated ? hm(I.updated) : "-", (I.updated ? dtime(I.updated).replace(/, \d\d:\d\d$/, "") + " · " : "") + "runs every 30 min")}</div>`;
-  const nav = `<div class="seg insnav">${tabs.map(([k, l]) => `<button type="button" data-ins-tab="${k}" aria-pressed="${k === tab}">${esc(l)}</button>`).join("")}</div>`;
+  const kp = `<div class="kpis k6">${kpi("Critical", fmt(c.crit), "", {cls: c.crit ? "warnv" : ""})}${kpi("Warning", fmt(c.warn), "", {cls: c.warn ? "warnv" : ""})}${kpi("Info", fmt(c.info), "")}${kpi("New", fmt(I.new), "")}${kpi("Dismissed", fmt((I.dismissed || []).length), "")}${kpi("Last analysis", I.updated ? hm(I.updated) : "-", (I.updated ? dtime(I.updated).replace(/, \d\d:\d\d$/, "") + " · " : "") + "runs every 5 min")}</div>`;
+  const text = tab === "summary" || tab === "report", seg = (name, on) => `<div class="seg insnav" role="group" aria-label="${name}">${tabs.filter(t => ["summary", "report"].includes(t[0]) === on).map(([k, l]) => `<button type="button" data-ins-tab="${k}" aria-pressed="${k === tab}">${esc(l)}</button>`).join("")}</div>`;
+  const nav = `<div class="insnavs">${seg("Analysis", false)}${seg("Text to share", true)}</div>`;                 /* what TERA found, and what the shift sends */
   let body = "";
   if (tab === "findings") {
     const sev = S.insSev || "", area = S.insKind || "", src = area === "SOC" ? S.insSrc || "" : "", rows = I.open.filter(insShown).filter(r => (!sev || r.sev === sev) && (!area || INS_GROUP[r.kind] === area) && (!src || r.tab === src)), areas = [...new Set(I.open.map(r => INS_GROUP[r.kind] || "Other"))];
@@ -153,15 +156,14 @@ function vInsight() {
     body = insRepBody(I);
   } else if (tab === "summary") {
     if (lock && !SUM_SITE.includes(S.sumKind || "full")) S.sumKind = "eos";                /* a location-locked account gets its own location's view */
-    if (sumHasPics() && SPIC.key !== sumQ() && !S.sumPending) setTimeout(sumPics, 0);
+    if (SPIC.key !== sumQ() && !S.sumPending) setTimeout(sumPics, 0);
     const sc = S.sumScope || "duty", wins = I.windows || [], eos = SUM_SITE.includes(S.sumKind || "full"), br = CFG.me.site || S.sumSite || "";
-    body = `
-      <div class="insbar"><label class="sub">Type <select id="sumKind" aria-label="Summary type">${[["full", "Full"], ["noc", "NOC"], ["soc", "SOC (NDR and XDR)"], ["eos", "EOS (tickets, network, devices)"], ["isp", "ISP (Zabbix ISP-* & PRTG)"], ["cctv", "CCTV (Milestone and Zabbix)"], ["network", "Network (AP, switch, radio, firewall)"], ["wifi", "WiFi (Access Points and clients)"], ["device", "Devices (Zabbix)"], ["link", "Links and web availability"]].filter(([k]) => !lock || SUM_SITE.includes(k)).map(([k, l]) => `<option value="${k}" ${k === (S.sumKind || "full") ? "selected" : ""}>${l}</option>`).join("")}</select></label>
-      ${eos ? `<label class="sub">Branch <select id="sumSite" aria-label="Branch" ${CFG.me.site ? "disabled" : ""}><option value="">All branches</option>${CFG.sites.map(s => `<option ${s === br ? "selected" : ""}>${esc(s)}</option>`).join("")}</select></label>` : ""}
-      <label class="sub">Period <select id="sumScope" aria-label="Summary period">${wins.map(w => `<option value="${esc(w.key)}" ${w.key === sc ? "selected" : ""}>${esc(w.label)}</option>`).join("")}</select></label>
-      ${["24h", "7d", "30d"].includes(sc) ? "" : `<label class="sub">Date <input type="date" id="sumDay" value="${esc(S.sumDay || nowShift().date)}" max="${esc(nowShift().today)}" min="${esc(CFG.params.data_start)}"></label>`}</div>
-      <div class="fld wide"><label for="sumNote">Notes / instructions <span class="sub">added at the end of the text, not saved</span></label><textarea id="sumNote" rows="2" placeholder="For example: please follow up with the EOS of each branch">${esc(S.sumNote || "")}</textarea></div>
-      <pre class="sumtxt" id="sumTxt">${esc(sumFull(S.sumText || I.summary))}</pre><div class="acts"><button type="button" class="btn" data-ins-copy>Copy text</button><button type="button" class="btn ghost" data-ins-refresh>Regenerate</button></div>${sumHasPics() ? `<div id="sumPics">${SPIC.key === sumQ() ? sumPicsBody() : `<h4 class="admsub">Images</h4><div class="empty sm">Preparing the images…</div>`}</div>` : ""}`;
+    const kinds = SUM_KIND.map(([g, ks]) => [g, ks.filter(([k]) => !lock || SUM_SITE.includes(k))]).filter(([, ks]) => ks.length);
+    body = `<div class="insform">${insSel("sumKind", "Summary", kinds.map(([g, ks]) => `<optgroup label="${g}">${insOpt(ks, S.sumKind || "full")}</optgroup>`).join(""))}
+      ${eos ? insSel("sumSite", "Branch", insBranches(br), CFG.me.site ? "disabled" : "") : ""}${insSel("sumScope", "Period", insOpt(wins.map(w => [w.key, w.label]), sc))}${["24h", "7d", "30d"].includes(sc) ? "" : insDate("sumDay", S.sumDay)}</div>
+      ${insNote("sumNote", S.sumNote, "Added at the end of the text, not saved.", "For example: please follow up with the EOS of each branch")}
+      <div class="acts insacts"><button type="button" class="btn" data-ins-copy>Copy text</button><button type="button" class="btn ghost" data-sum-file="pdf">PDF</button>${sumHasXl() ? `<button type="button" class="btn ghost" data-sum-file="xlsx">Excel</button>` : ""}<button type="button" class="btn ghost" data-ins-refresh>Refresh</button></div>
+      <div class="insview"><pre class="sumtxt" id="sumTxt">${esc(sumFull(S.sumText || I.summary))}</pre><div class="sumpics" id="sumPics">${SPIC.key === sumQ() ? sumPicsBody() : `<div class="empty sm">Preparing the image…</div>`}</div></div>`;
   } else {
     const st = Object.entries(I.stats || {}).sort((a, b) => b[1].total - a[1].total);
     body = `<div class="grid" style="padding:0">${panel("c12", "Resolved in the last 14 days", "", I.done.length ? tbl(["Resolved", "Finding", "Detail"], I.done.map(r => [dtime(r.resolved), r.title, r.detail]), {tall: true}) : `<div class="empty sm">Nothing resolved yet.</div>`)}
@@ -169,7 +171,7 @@ function vInsight() {
       ${panel("c5", "Tuning", "", tbl(["Type", "Findings", "Dismissed", "Rate"], st.map(([k, v]) => [INS_KIND[k] || k, v.total, v.dismissed, pc(v.dismissed / v.total, 0)]), {r: [1, 2, 3], empty: "No data yet."}))}</div>`;
   }
   const how = `<details class="panel c12 how"><summary>How it works</summary><p class="sub">The analysis runs every 5 minutes on stored data, with no external service. The latest value is compared with what is normal (median and deviation of the previous 4 to 8 weeks, same weekday when there is a weekly pattern). A finding appears only when the difference is large and the absolute change is meaningful. Trends use the slope of the last 21 days to forecast when a target is crossed. Devices in maintenance are excluded. A finding that stops appearing is closed automatically.${CFG.me.is_admin ? `</p><button type="button" class="btn ghost sm" data-ins-run>Run analysis now</button>` : "</p>"}</details>`;
-  return (S.msg ? `<div class="msg ok">${esc(S.msg)}</div>` : "") + kp + grid(`<section class="panel c12"><div class="insbar">${nav}</div>${body}</section>` + how);
+  return (S.msg ? `<div class="msg ok">${esc(S.msg)}</div>` : "") + (tab === "findings" ? kp : "") + grid(`<section class="panel c12">${nav}${body}</section>` + (text ? "" : how));
 }
 document.addEventListener("click", async e => {
   const q = a => e.target.closest(a), $a = q("[data-ins-ack]"), $d = q("[data-ins-dis]"), $ok = q("[data-ins-dis-ok]"), $x = q("[data-ins-dis-x]"), $h = q("[data-ins-ho]"), $re = q("[data-ins-reopen]"), $run = q("[data-ins-run]"), $t = q("[data-ins-tab]"), $s = q("[data-ins-sev]"), $k = q("[data-ins-kind]"), $sr = q("[data-ins-src]"), $c = q("[data-ins-copy]"), $rf = q("[data-ins-refresh]");

@@ -145,8 +145,8 @@ def _footer(p: Page, y: int, source: str, x_src: float, a: str = "end"):
     p.text(x_src, y + 5, source, 14, MUTE, 500, a)
 
 
-def _page(m: dict, title: str, part: str) -> Page:
-    p = Page(W, H)
+def _page(m: dict, title: str, part: str, h_page: int = H, source: str = "") -> Page:
+    p = Page(W, h_page)
     _brand(p, 290, (830, -20, 301, 500))
     d, h = period(m)
     p.text(48, 160, "Quick Summary", 21, PALE, 600)
@@ -154,8 +154,8 @@ def _page(m: dict, title: str, part: str) -> Page:
     p.text(1083, 160, part, 15, PALE, 700, "end")
     p.text(1083, 205, d, 22, "#FFFFFF", 800, "end")
     p.text(1083, 232, h + (" · berjalan" if m["live"] else ""), 16, PALE, 500, "end")
-    p.image("pita", 0, 1418, 1131, 136)
-    _footer(p, 1572, "Sumber: TERA · Zabbix" + (", Milestone" if m["kind"] == "cctv" else ""), 1083)
+    p.image("pita", 0, h_page - 182, 1131, 136)
+    _footer(p, h_page - 28, "Sumber: " + (source or "TERA · Zabbix" + (", Milestone" if m["kind"] == "cctv" else "")), 1083)
     return p
 
 
@@ -399,6 +399,90 @@ def area_pages(m: dict) -> list[bytes]:
     if m["empty"] or not m.get("all"):
         return []
     return [_one_branch(m).jpeg()] if m["site"] else [_overview(m, 2).jpeg(), _detail(m).jpeg()]
+
+
+# ---------------- one page of blocks (quickpage.py) ----------------
+_ROW = {"bars": (66, 32, 1), "finds": (66, 29, 2), "list": (66, 26, 2), "table": (92, 32, 1)}       # height of the head, height of a row, rows side by side
+
+
+def _height(kind: str, n: int) -> float:
+    top, rh, cols = _ROW[kind]
+    return top + rh * -(-n // cols) + (4 if kind != "table" else 0) if n else 96
+
+
+def _block(p: Page, y: float, b: tuple, n: int) -> float:
+    kind, title, note, rows, cols = b
+    h, x, w = _height(kind, n), 48, 1035
+    more = len(rows) - n
+    _head(p, y, h, title, " · ".join(v for v in (note, f"{num(more)} lainnya di TERA" if more else "") if v))
+    if not n:
+        p.text(x + 24, y + 72, "Tidak ada.", 14.5, MUTE)
+        return h
+    if kind == "table":
+        k = len(cols)
+        ends = [x + 330 + 130 * i for i in range(k - 2)]            # the columns between the name and the bar
+        p.text(x + 24, y + 68, cols[0], 12.5, MUTE, 700)
+        for e, c in zip(ends, cols[1:-1]):
+            p.text(e, y + 68, c, 12.5, MUTE, 700, "end")
+        bx, bw = ends[-1] + 40, x + w - 24 - 66 - ends[-1] - 40
+        p.text(bx, y + 68, cols[-1], 12.5, MUTE, 700)
+        p.line(x + 24, y + 78, x + w - 24, y + 78)
+        for i, r in enumerate(rows[:n]):
+            yy = y + 78 + 32 * i + 21
+            p.fit(x + 24, yy, r[0], 15, INK, 700, 230 if k > 3 else 220)
+            for j, (e, v) in enumerate(zip(ends, r[1:-1])):
+                p.text(e, yy, v, 15, FAINT if v == "–" else NAVY if j == 0 else INK, 700, "end")
+            p.box(bx, yy - 10, bw, 10, 5, LINE)
+            p.box(bx, yy - 10, bw * r[-1], 10, 5, col(r[-1]))
+            p.text(x + w - 24, yy, pct(r[-1]), 14, NAVY, 700, "end")
+            if i < n - 1:
+                p.line(x + 24, y + 78 + 32 * (i + 1), x + w - 24, y + 78 + 32 * (i + 1), "#F0F4F9")
+        return h
+    if kind == "list":
+        half = -(-n // 2)
+        for i, (name, sub, right, c) in enumerate(rows[:n]):
+            x0, yy = 72 + (i // half) * 510, y + 70 + 26 * (i % half)
+            p.dot(x0 + 4, yy - 5, 4, c)
+            p.fit(x0 + 16, yy, name, 13.5, INK, 600, 258)
+            p.fit(x0 + 284, yy, sub, 13.5, MUTE, 500, 104)
+            p.text(x0 + 476, yy, right, 13.5, NAVY, 700, "end")
+        return h
+    half = -(-n // 2)
+    for i, r in enumerate(rows[:n]):
+        yy = y + 72 + 32 * i
+        if kind == "finds":
+            place, what, c = r
+            x0, yy = 72 + (i // half) * 510, y + 71 + 29 * (i % half)
+            p.dot(x0 + 5, yy - 5, 5, c)
+            room = 454                                              # the place gives way first, but never below what is readable
+            wide = min(p.width(place, 14.5, 800), max(170, room - 8 - p.width(what, 14.5, 500))) if place else -8
+            if place:
+                p.fit(x0 + 20, yy, place, 14.5, INK, 800, wide + .5)
+            p.fit(x0 + 28 + wide, yy, what, 14.5, MUTE, 500, room - 8 - wide)
+        else:
+            name, share, val, c = r
+            p.fit(x + 24, yy, name, 14.5, INK, 700, 350)
+            p.box(x + 390, yy - 12, 490, 14, 4, LINE)
+            p.box(x + 390, yy - 12, max(490 * share, 4), 14, 4, c)
+            p.text(x + w - 24, yy, val, 14.5, NAVY, 700, "end")
+    return h
+
+
+def sheet(o: dict) -> bytes:
+    """A page of key figures and blocks. The page is as long as its content; when there is too much, the longest blocks give up rows and say how many are left out."""
+    B = o["blocks"]
+    n = [min(len(b[3]), 12) if b[0] in ("bars", "finds") else len(b[3]) for b in B]
+    tall = lambda: sum(_height(b[0], k) + 16 for b, k in zip(B, n))
+    room = FOOT - 464
+    while tall() > room:
+        i = max(range(len(B)), key=lambda j: _height(B[j][0], n[j]) * (.6 if B[j][0] == "table" else 1))       # a table of branches keeps more than a list of names
+        n[i] -= _ROW[B[i][0]][2]
+    p = _page(o, o["title"], o["part"], max(900, round(464 + tall() + 160)), o["source"])
+    _kpis(p, 316, o["kpis"])
+    y = 464.0
+    for b, k in zip(B, n):
+        y += _block(p, y, b, k) + 16
+    return p.jpeg()
 
 
 def daily(o: dict) -> bytes:

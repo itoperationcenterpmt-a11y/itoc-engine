@@ -91,7 +91,7 @@ def test_excel_has_every_device_and_no_formula():
     D = many() + [{**dev(99), "name": "=HYPERLINK(1)"}]
     ws = load_workbook(BytesIO(quick.excel([model(D)])))["Jaringan perangkat"]
     names = [r[0].value for r in ws.iter_rows(min_row=4)]
-    assert ws["E4"].value is None                                   # an empty cell stays empty
+    assert ws["F4"].value is None                                   # an empty cell stays empty
     assert len(names) == len(D) and "'=HYPERLINK(1)" in names
 
 
@@ -99,6 +99,28 @@ def test_findings_in_indonesian():
     f = quick.findings(["48 devices went down together at Branch Belawan", "27 devices went down together at Branch Belawan", "All ISP links down at Branch Badas (Zabbix)", "17 of 22 cameras on Bagendang are offline",
                         "XDR (Trend Micro): 15 critical or high alerts open for more than 72 hours", "Something new"])
     assert f == [("Belawan", "2x perangkat down massal (48, 27)"), ("Badas", "Semua link ISP down"), ("Bagendang", "17 dari 22 kamera offline"), ("XDR Trend Micro", "15 alert terbuka lebih dari 72 jam"), ("", "Something new")]
+
+
+def test_findings_name_the_place_first():
+    f = quick.findings(["Link Benoa peak utilization is 157% of capacity", "NDR (Palo Alto): traffic through Badas firewall was 1,865.9x higher than usual on 26/12", "3 of 8 Access Points in zone TJ PINANG are offline"])
+    assert f == [("Benoa", "puncak pemakaian 157% dari kapasitas"), ("Firewall Badas", "trafik 1.865,9x di atas biasanya pada 26/12"), ("TJ PINANG", "3 dari 8 Access Point offline")]
+
+
+def test_network_devices_have_five_groups():
+    f = DT.type_of
+    assert [f(c, n) for c, n in (("AP", ""), ("AT", ""), ("DIRUT", "PMT-HO-O-LT8-AP-001-DIRUT"), ("MSW", ""), ("", "BLW-SW-Gate"), ("NGFW", ""), ("BWM", ""), ("ISP", ""), ("SVRM", ""), ("IOC", ""), (None, None))] == [
+        "Access Point & radio"] * 3 + ["Switch"] * 2 + ["Firewall & bandwidth"] * 2 + ["Link ISP"] + ["Server & lainnya"] * 3
+
+
+@pytest.mark.parametrize("n", [0, 1, 7, 400])
+def test_sheet_fits_any_amount_of_rows(n):
+    """The page of the other types: never longer than the template, never without a block."""
+    long = "A very long name of a device that never fits in its column " * 2
+    rows = {"finds": (long, long, "#E5484D"), "bars": (long, .5, "1.234", "#E5484D"), "list": (long, long, "12 hari", "#E5484D"), "table": (long, "1/2", "–", "3", .5)}
+    o = {"kind": "noc", "a": A, "end": END, "live": False, "span": 24.0, "title": "NOC", "part": "", "source": "TERA", "kpis": [("1", "a", "b", "#E5484D")] * 4,
+         "blocks": [(k, "Title", "note", [r] * n, ["Cabang", "Online", "Tiket", "ISP", "%"] if k == "table" else None) for k, r in rows.items()]}
+    im = Image.open(BytesIO(quickimg.sheet(o)))
+    assert im.width == 1414 and 1125 <= im.height <= 2000
 
 
 def test_mail_shows_pictures_inside_and_attaches_the_rest(monkeypatch):

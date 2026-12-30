@@ -70,7 +70,7 @@ Centang **Images in the message** untuk menyertakan gambar:
 
 Bila WhatsApp menolak sebuah gambar atau berkas, teksnya tetap terkirim. Berkas yang ditolak diganti tautan 72 jam bila `ui.public_url` sudah diisi. Keterangannya ada di Delivery Log.
 
-Gambar yang sama bisa dibuat dan disalin di **Insights → Quick Summary**, dengan Type Full, CCTV, Network, atau EOS untuk satu cabang.
+Gambar yang sama bisa dibuat dan disalin di **Insights → Quick Summary**, untuk semua jenis ringkasan. Excel tersedia untuk CCTV, Network devices, dan EOS satu cabang.
 
 Jam digest peringatan diatur terpisah di **Receivers & Rules**.
 

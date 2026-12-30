@@ -113,7 +113,7 @@
 ],
 "modules": [
  {"key": "ringkasan", "label": "Overview", "icon": "dashboard", "sort": 1, "filters": {"p": 1, "s": 1, "l": 1, "c": 1}, "note": "SOC figures on this page follow the period only."},
- {"key": "insight", "label": "Insights", "parent": "report", "icon": "bulb", "sort": 8, "filters": {"p": 0, "s": 0, "l": 0, "c": 0}, "note": "Automatic findings, rankings, location health, and a shift summary, calculated from stored data every 30 minutes.", "why": "Insights are calculated from historical data, so the period, shift, and location filters do not apply."},
+ {"key": "insight", "label": "Insights", "parent": "report", "icon": "bulb", "sort": 8, "filters": {"p": 0, "s": 0, "l": 0, "c": 0}, "note": "Automatic findings, rankings, location health, and a shift summary, calculated from stored data every 5 minutes.", "why": "Insights are calculated from historical data, so the period, shift, and location filters do not apply."},
  {"key": "servicedesk", "label": "Ticketing", "icon": "ticket", "sort": 2, "filters": {"p": 1, "s": 1, "l": 1, "c": 1}, "note": "Shift and period follow the ticket creation time; location = Group in ManageEngine."},
  {"key": "network", "label": "Network", "icon": "network", "sort": 3, "filters": {"p": 1, "s": 1, "l": 1, "c": 0}, "note": "Combined summary of PRTG (links) and Ruckus (WiFi). Period, shift, and location filters apply to PRTG data; WiFi data is the current state."},
  {"key": "cyber", "label": "Cyber Security", "icon": "shield", "sort": 4, "filters": {"p": 1, "s": 0, "l": 0, "c": 0}, "note": "Combined summary of NDR (Palo Alto Panorama) and XDR (Trend Micro). The period filter applies to both."},
