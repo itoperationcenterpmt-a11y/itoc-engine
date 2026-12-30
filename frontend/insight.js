@@ -49,10 +49,37 @@ const sumFull = t => {
   }
   return out + ((S.sumNote || "").trim() ? "\n\n📢 *CATATAN/INSTRUKSI*\n" + S.sumNote.trim() : "");
 };
-const SUM_SITE = ["eos", "cctv", "wifi", "device", "link", "isp"];                 /* summaries that can be limited to one branch */
+const SUM_SITE = ["eos", "cctv", "network", "wifi", "device", "link", "isp"];      /* summaries that can be limited to one branch */
+const sumQ = () => { const sc = S.sumScope || "duty"; return "scope=" + sc + (S.sumDay && !["24h", "7d", "30d"].includes(sc) ? "&day=" + S.sumDay : "") + "&kind=" + (S.sumKind || "full") + (SUM_SITE.includes(S.sumKind || "full") ? "&site=" + encodeURIComponent(CFG.me.site || S.sumSite || "") : ""); };
 async function insSum() {
-  const sc = S.sumScope || "duty", q = "scope=" + sc + (S.sumDay && !["24h", "7d", "30d"].includes(sc) ? "&day=" + S.sumDay : "") + "&kind=" + (S.sumKind || "full") + (SUM_SITE.includes(S.sumKind || "full") ? "&site=" + encodeURIComponent(CFG.me.site || S.sumSite || "") : "");
-  try { const x = await api("/api/insights/summary?" + q); set({sumText: x.text}); } catch (er) { alert(er.message); }
+  SPIC.key = null;
+  try { const x = await api("/api/insights/summary?" + sumQ()); set({sumText: x.text}); } catch (er) { alert(er.message); }
+}
+/* Images of the summary: drawn on the server, kept as blobs so a click opens the full size. */
+const SPIC = {key: null, busy: false, list: [], err: ""};
+const sumHasPics = () => { const k = S.sumKind || "full"; return ["full", "cctv", "network"].includes(k) || (k === "eos" && !!(CFG.me.site || S.sumSite)); };
+async function sumPics() {
+  const key = sumQ();
+  SPIC.key = key; SPIC.busy = true; SPIC.err = "";
+  let list = [], err = "";
+  try { list = (await api("/api/insights/summary/images?" + key)).images.map(x => { const blob = new Blob([Uint8Array.from(atob(x.src.split(",")[1]), c => c.charCodeAt(0))], {type: "image/jpeg"}); return {name: x.name, blob, url: URL.createObjectURL(blob)}; }); } catch (e) { err = e.message; }
+  if (SPIC.key !== key) { list.forEach(x => URL.revokeObjectURL(x.url)); return; }
+  SPIC.list.forEach(x => URL.revokeObjectURL(x.url));
+  SPIC.list = list; SPIC.err = err; SPIC.busy = false;
+  const el = $("sumPics"); if (el) el.innerHTML = sumPicsBody();
+}
+function sumPicsBody() {
+  const xl = (S.sumKind || "full") !== "full", copy = !!(navigator.clipboard && navigator.clipboard.write && window.ClipboardItem);
+  if (SPIC.busy) return `<h4 class="admsub">Images</h4><div class="empty sm">Preparing the images…</div>`;
+  if (SPIC.err) return `<h4 class="admsub">Images</h4><div class="msg err">${esc(SPIC.err)}</div>`;
+  if (!SPIC.list.length) return "";
+  return `<h4 class="admsub">Images</h4><div class="sumpics ${xl ? "" : "wide"}">${SPIC.list.map((x, i) => `<figure><a href="${x.url}" target="_blank" rel="noopener"><img src="${x.url}" alt="Summary image ${i + 1}"></a><figcaption class="acts">${copy ? `<button type="button" class="btn ghost sm" data-pic-copy="${i}">Copy image</button>` : ""}<a class="btn ghost sm" href="${x.url}" download="${esc(x.name)}">Download</a></figcaption></figure>`).join("")}</div>
+    <div class="acts"><button type="button" class="btn ghost" data-sum-file="pdf">PDF</button>${xl ? `<button type="button" class="btn ghost" data-sum-file="xlsx">Excel</button>` : ""}</div>`;
+}
+async function picCopy(i, btn) {                                                     /* the clipboard only takes PNG */
+  const bm = await createImageBitmap(SPIC.list[i].blob), c = document.createElement("canvas"); c.width = bm.width; c.height = bm.height; c.getContext("2d").drawImage(bm, 0, 0);
+  try { await navigator.clipboard.write([new ClipboardItem({"image/png": new Promise(ok => c.toBlob(ok, "image/png"))})]); btn.textContent = "Copied"; } catch (_) { btn.textContent = "Not allowed, use Download"; }
+  setTimeout(() => { btn.textContent = "Copy image"; }, 2500);
 }
 /* Duty Report: one report for the shift team or management, for ITOC (all locations), EOS (a branch) or IT Care (Head Office). An account locked to a location always gets its own. */
 const REP_AREA = [["itoc", "ITOC (all locations)"], ["eos", "EOS (branch)"], ["itcare", "IT Care (Head Office)"]], REP_AUD = [["ops", "Shift team (detail)"], ["mgmt", "Management (summary)"]];
@@ -74,14 +101,14 @@ async function insRep(quiet) {
     set({repText: x.text, repInfo: x, repErr: ""});
   } catch (er) { set({repText: "", repErr: er.message}); }
 }
-async function insRepFile(fmt, btn) {
+async function insRepFile(fmt, btn, url) {
   const old = btn.innerHTML; btn.disabled = true; btn.textContent = "Preparing…";
   try {
     const q = repQ(); q.set("format", fmt);
-    const r = await fetch("/api/insights/shift-report?" + q, {credentials: "same-origin"});
+    const r = await fetch(url || "/api/insights/shift-report?" + q, {credentials: "same-origin"});
     if (!r.ok) { let msg = "Server error (HTTP " + r.status + ")"; try { const j = await r.json(); if (typeof j.detail === "string") msg = j.detail; } catch (_) {} throw new Error(msg); }
     const blob = await r.blob(), a = document.createElement("a"), nm = ((r.headers.get("content-disposition") || "").match(/filename="([^"]+)"/) || [])[1];
-    a.href = URL.createObjectURL(blob); a.download = nm || "duty-report." + fmt; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    a.href = URL.createObjectURL(blob); a.download = nm || (url ? "quick-summary." : "duty-report.") + fmt; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   } finally { btn.innerHTML = old; btn.disabled = false; }
 }
 function insRepBody(I) {
@@ -126,14 +153,15 @@ function vInsight() {
     body = insRepBody(I);
   } else if (tab === "summary") {
     if (lock && !SUM_SITE.includes(S.sumKind || "full")) S.sumKind = "eos";                /* a location-locked account gets its own location's view */
+    if (sumHasPics() && SPIC.key !== sumQ() && !S.sumPending) setTimeout(sumPics, 0);
     const sc = S.sumScope || "duty", wins = I.windows || [], eos = SUM_SITE.includes(S.sumKind || "full"), br = CFG.me.site || S.sumSite || "";
     body = `
-      <div class="insbar"><label class="sub">Type <select id="sumKind" aria-label="Summary type">${[["full", "Full"], ["noc", "NOC"], ["soc", "SOC (NDR and XDR)"], ["eos", "EOS (tickets, network, devices)"], ["isp", "ISP (Zabbix ISP-* & PRTG)"], ["cctv", "CCTV (Milestone and Zabbix)"], ["wifi", "WiFi (Access Points and clients)"], ["device", "Devices (Zabbix)"], ["link", "Links and web availability"]].filter(([k]) => !lock || SUM_SITE.includes(k)).map(([k, l]) => `<option value="${k}" ${k === (S.sumKind || "full") ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+      <div class="insbar"><label class="sub">Type <select id="sumKind" aria-label="Summary type">${[["full", "Full"], ["noc", "NOC"], ["soc", "SOC (NDR and XDR)"], ["eos", "EOS (tickets, network, devices)"], ["isp", "ISP (Zabbix ISP-* & PRTG)"], ["cctv", "CCTV (Milestone and Zabbix)"], ["network", "Network (AP, switch, radio, firewall)"], ["wifi", "WiFi (Access Points and clients)"], ["device", "Devices (Zabbix)"], ["link", "Links and web availability"]].filter(([k]) => !lock || SUM_SITE.includes(k)).map(([k, l]) => `<option value="${k}" ${k === (S.sumKind || "full") ? "selected" : ""}>${l}</option>`).join("")}</select></label>
       ${eos ? `<label class="sub">Branch <select id="sumSite" aria-label="Branch" ${CFG.me.site ? "disabled" : ""}><option value="">All branches</option>${CFG.sites.map(s => `<option ${s === br ? "selected" : ""}>${esc(s)}</option>`).join("")}</select></label>` : ""}
       <label class="sub">Period <select id="sumScope" aria-label="Summary period">${wins.map(w => `<option value="${esc(w.key)}" ${w.key === sc ? "selected" : ""}>${esc(w.label)}</option>`).join("")}</select></label>
       ${["24h", "7d", "30d"].includes(sc) ? "" : `<label class="sub">Date <input type="date" id="sumDay" value="${esc(S.sumDay || nowShift().date)}" max="${esc(nowShift().today)}" min="${esc(CFG.params.data_start)}"></label>`}</div>
       <div class="fld wide"><label for="sumNote">Notes / instructions <span class="sub">added at the end of the text, not saved</span></label><textarea id="sumNote" rows="2" placeholder="For example: please follow up with the EOS of each branch">${esc(S.sumNote || "")}</textarea></div>
-      <pre class="sumtxt" id="sumTxt">${esc(sumFull(S.sumText || I.summary))}</pre><div class="acts"><button type="button" class="btn" data-ins-copy>Copy text</button><button type="button" class="btn ghost" data-ins-refresh>Regenerate</button></div>`;
+      <pre class="sumtxt" id="sumTxt">${esc(sumFull(S.sumText || I.summary))}</pre><div class="acts"><button type="button" class="btn" data-ins-copy>Copy text</button><button type="button" class="btn ghost" data-ins-refresh>Regenerate</button></div>${sumHasPics() ? `<div id="sumPics">${SPIC.key === sumQ() ? sumPicsBody() : `<h4 class="admsub">Images</h4><div class="empty sm">Preparing the images…</div>`}</div>` : ""}`;
   } else {
     const st = Object.entries(I.stats || {}).sort((a, b) => b[1].total - a[1].total);
     body = `<div class="grid" style="padding:0">${panel("c12", "Resolved in the last 14 days", "", I.done.length ? tbl(["Resolved", "Finding", "Detail"], I.done.map(r => [dtime(r.resolved), r.title, r.detail]), {tall: true}) : `<div class="empty sm">Nothing resolved yet.</div>`)}
@@ -160,6 +188,8 @@ document.addEventListener("click", async e => {
     else if ($rf) insSum();
     else if (q("[data-rep-go]") || q('[data-retry="rep"]')) { set({repErr: "", repText: "Preparing the report…"}); insRep(); }
     else if (q("[data-rep-file]")) await insRepFile(q("[data-rep-file]").dataset.repFile, q("[data-rep-file]"));
+    else if (q("[data-sum-file]")) await insRepFile(q("[data-sum-file]").dataset.sumFile, q("[data-sum-file]"), "/api/insights/summary/file?" + sumQ() + "&fmt=" + q("[data-sum-file]").dataset.sumFile);
+    else if (q("[data-pic-copy]")) await picCopy(+q("[data-pic-copy]").dataset.picCopy, q("[data-pic-copy]"));
     else if (q("[data-rep-copy]")) { const b = q("[data-rep-copy]"); try { await navigator.clipboard.writeText(($("repTxt") || {}).textContent || ""); b.textContent = "Copied"; } catch (er) { const r = document.createRange(); r.selectNode($("repTxt")); getSelection().removeAllRanges(); getSelection().addRange(r); b.textContent = "Selected, press Ctrl+C"; } }
     else if ($c) { const t = $("sumTxt").textContent; try { await navigator.clipboard.writeText(t); $c.textContent = "Copied"; } catch (er) { const r = document.createRange(); r.selectNode($("sumTxt")); getSelection().removeAllRanges(); getSelection().addRange(r); $c.textContent = "Selected, press Ctrl+C"; } }
   } catch (er) { if (er) alert(er.message); }

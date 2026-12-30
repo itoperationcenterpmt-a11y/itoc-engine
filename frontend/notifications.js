@@ -6,7 +6,7 @@ const ntfReset = () => { NTF.ch = NTF.rec = NTF.out = NTF.arc = NTF.msg = NTF.re
 const CHN = {telegram: "Telegram", whatsapp: "WhatsApp", email: "Email", webhook: "Webhook"};
 const MKIND = {alert: "Alert", recovery: "Recovery", escalation: "Escalation", digest: "Digest", event: "Event", report: "Report", command: "Chat answer", test: "Test"};
 const MSTAT = {sent: ["good", "Sent"], failed: ["crit", "Failed"], waiting: ["warn", "Waiting"], cancelled: ["idle", "Cancelled"], skipped: ["idle", "Not repeated"]};
-const RKIND = [["summary", "Management Summary"], ["shift_summary", "Shift Summary (Quick Summary)"], ["full", "Full Report"], ["network", "Network (ISP, WiFi & Web)"], ["noc", "ISP & Network SLA"], ["servicedesk", "Ticketing"], ["cyber", "Cyber Security"], ["devices", "Devices"], ["cctv", "Video Surveillance"], ["wifi", "Wireless / WiFi"]];
+const RKIND = [["summary", "Management Summary"], ["shift_summary", "Shift Summary (Quick Summary)"], ["qs_cctv", "CCTV (Quick Summary)"], ["qs_network", "Network devices (Quick Summary)"], ["full", "Full Report"], ["network", "Network (ISP, WiFi & Web)"], ["noc", "ISP & Network SLA"], ["servicedesk", "Ticketing"], ["cyber", "Cyber Security"], ["devices", "Devices"], ["cctv", "Video Surveillance"], ["wifi", "Wireless / WiFi"]];
 const DOWN = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const ntfAt = s => s ? dtime(Date.parse(s.slice(0, 19) + "Z")) : "–";
 const ntfMsg = () => NTF.msg ? `<div class="msg ${NTF.msg.ok ? "ok" : "err"}" role="status">${esc(NTF.msg.t)}</div>` : "";
@@ -20,7 +20,7 @@ const btnS = (act, id, label, cls = "ghost") => `<button class="btn ${cls} sm" t
 
 const ntfChat = t => esc(t).replace(/(^|[^\w*])\*(\S[^*\n]*?)\*(?![\w*])/g, "$1<b>$2</b>").replace(/(^|[^\w])_(\S[^_\n]*?)_(?![\w])/g, "$1<i>$2</i>");      // *bold* and _italic_ as the chat apps show them
 /* ---------- preview window: the message in a frame without scripts ---------- */
-function ntfPreview(title, html, chat, files) {
+function ntfPreview(title, html, chat, files, images) {
   let d = $("dlgPrev");
   if (!d) {
     d = document.createElement("dialog"); d.id = "dlgPrev"; d.className = "prevdlg"; d.setAttribute("aria-label", "Message preview"); document.body.append(d);
@@ -34,7 +34,7 @@ function ntfPreview(title, html, chat, files) {
   const both = html && chat;
   d.innerHTML = `<header><b>${esc(title)}</b><button type="button" class="btn ghost sm" data-prevx>Close</button></header>
     ${both ? `<div class="prevtabs" role="tablist"><button type="button" role="tab" data-prevt="mail" aria-selected="true">Email</button><button type="button" role="tab" data-prevt="chat" aria-selected="false">Telegram / WhatsApp</button></div>` : ""}
-    ${html ? `<iframe data-prevp="mail" sandbox="" title="Email preview"></iframe>` : ""}${chat ? `<pre data-prevp="chat" ${both ? "hidden" : ""}>${ntfChat(chat)}</pre>` : ""}
+    ${html ? `<iframe data-prevp="mail" sandbox="" title="Email preview"></iframe>` : ""}${chat ? `<div class="prevchat" data-prevp="chat" ${both ? "hidden" : ""}>${(images || []).map(x => `<img src="${esc(x)}" alt="">`).join("")}<pre>${ntfChat(chat)}</pre></div>` : ""}
     ${files && files.length ? `<footer class="sub">Files: ${esc(files.join(", "))}</footer>` : ""}`;
   if (html) d.querySelector("iframe").srcdoc = html;
   if (!d.open) d.showModal();
@@ -153,9 +153,12 @@ function recPickDraw() { const ch = $("r_ch"), t = $("r_tg"); if (!ch) return; c
 const recNew = o => ({channel: "telegram", name: "", target: "", topics: [], sites: [], alerts: "critical", digest: true, escalation: false, commands: false, enabled: true, ...o});
 
 /* ---------- Scheduled reports ---------- */
-const SPRE = [["Daily summary (Full Day)", {frequency: "daily", run_time: "08:30", report_kind: "shift_summary", attach: ["pdf"]}], ["Weekly ISP & network report", {frequency: "weekly", day_of_week: 0, run_time: "08:00", report_kind: "network", attach: ["pdf"]}],
+const QSK = ["shift_summary", "qs_cctv", "qs_network"], SFILE = [["img", "Images in the message"], ["pdf", "PDF"], ["xlsx", "Excel"], ["pptx", "PowerPoint"]];
+const schFileOk = (k, f) => f === "img" ? QSK.includes(k) : f !== "pptx" || !k.startsWith("qs_");
+const SPRE = [["Daily summary (Full Day)", {frequency: "daily", run_time: "08:30", report_kind: "shift_summary", attach: ["img", "pdf"]}], ["Daily CCTV", {frequency: "daily", run_time: "08:30", report_kind: "qs_cctv", attach: ["img", "xlsx"]}], ["Daily network devices", {frequency: "daily", run_time: "08:30", report_kind: "qs_network", attach: ["img", "xlsx"]}],
+  ["Weekly ISP & network report", {frequency: "weekly", day_of_week: 0, run_time: "08:00", report_kind: "network", attach: ["pdf"]}],
   ["Monthly management report", {frequency: "monthly", day_of_month: 1, run_time: "08:00", report_kind: "summary", attach: ["pdf", "pptx"]}]];
-const schNew = o => ({name: "", enabled: false, frequency: "daily", run_time: "08:00", report_kind: "shift_summary", fmt: "text", channel: "email", recipients: "", audience: "ops", attach: ["pdf"], targets: [], site: "", ...o});
+const schNew = o => ({name: "", enabled: false, frequency: "daily", run_time: "08:00", report_kind: "shift_summary", fmt: "text", channel: "email", recipients: "", audience: "ops", attach: ["img", "pdf"], targets: [], site: "", ...o});
 const schWhen = s => s.frequency === "shift" ? "Every shift change" : s.frequency === "weekly" ? `${DOWN[s.day_of_week ?? 0]}, ${s.run_time}` : s.frequency === "monthly" ? `Day ${s.day_of_month || 1} of the month, ${s.run_time}` : `Every day, ${s.run_time}`;
 function vSchedules() {
   if (!SCH.rows) { ntfLoad("rows", "schedules", SCH); return intLoading(); }
@@ -172,17 +175,17 @@ function vSchedules() {
     <div class="fld" data-sw="weekly" ${hide(e.frequency === "weekly")}><label for="schDow">Day</label><select id="schDow">${DOWN.map((l, i) => `<option value="${i}" ${(e.day_of_week ?? 0) === i ? "selected" : ""}>${l}</option>`).join("")}</select></div>
     <div class="fld" data-sw="monthly" ${hide(e.frequency === "monthly")}><label for="schDom">Day of the month (31 = last day)</label><input id="schDom" type="number" min="1" max="31" value="${esc(e.day_of_month || 1)}"></div>
     <div class="fld" data-sw="time" ${hide(e.frequency !== "shift")}><label for="schTime">Time (WIB)</label><input id="schTime" type="time" value="${esc(e.run_time || "08:00")}" required></div>
-    <div class="fld"><span class="lbl">Files</span><div class="ntfpair">${[["pdf", "PDF"], ["xlsx", "Excel"], ["pptx", "PowerPoint"]].map(([k, l]) => `<label class="chk"><input type="checkbox" data-sf="${k}" ${has(k)}> ${l}</label>`).join("")}</div></div>
+    <div class="fld"><span class="lbl">Files</span><div class="ntfpair">${SFILE.map(([k, l]) => `<label class="chk" data-sfl="${k}" ${hide(schFileOk(e.report_kind, k))}><input type="checkbox" data-sf="${k}" ${has(k)}> ${l}</label>`).join("")}</div></div>
     <div class="fld wide"><label for="schRec">Send by email to (separate with a comma)</label><input id="schRec" type="text" value="${esc(e.recipients || "")}" placeholder="name@pelindo.co.id, name@pelindo.co.id"></div>
     ${["telegram", "whatsapp", "email"].map(ch => [ch, rec.filter(r => r.channel === ch)]).filter(([ch, L]) => L.length || ch !== "email").map(([ch, L]) => `<div class="fld wide"><span class="lbl">${ch === "email" ? "Saved email receivers" : "Send by " + CHN[ch] + " to"}</span>${L.length ? `<div class="chkgrid">${L.map(r => `<label class="chk"><input type="checkbox" data-st="${r.id}" ${(e.targets || []).includes(r.id) ? "checked" : ""}> ${esc(r.name)}${r.enabled ? "" : ` <span class="sub">off</span>`}</label>`).join("")}</div>` : `<span class="sub">No group or number yet.</span>`}</div>`).join("")}
-    <div class="fld wide"><div class="acts">${btnS("schrec", "", "+ Add group or number")}<label class="chk"><input type="checkbox" id="schHook" ${["webhook", "both"].includes(e.channel) ? "checked" : ""}> Webhooks</label></div>${D.public_url ? "" : `<span class="sub">WhatsApp and webhooks get no download links until ui.public_url is set.</span>`}</div>
+    <div class="fld wide"><div class="acts">${btnS("schrec", "", "+ Add group or number")}<label class="chk"><input type="checkbox" id="schHook" ${["webhook", "both"].includes(e.channel) ? "checked" : ""}> Webhooks</label></div>${D.public_url ? "" : `<span class="sub">Webhooks get no download links until ui.public_url is set.</span>`}</div>
     <div class="fld wide"><label class="chk"><input type="checkbox" id="schEn" ${e.enabled ? "checked" : ""}> Active: send automatically</label></div>
     <div class="acts wide"><button class="btn" type="submit">Save</button><button class="btn ghost" type="button" data-ntf="schprev">Preview</button><button class="btn ghost" type="button" data-ntf="schx">Cancel</button>${e.id ? `<button class="btn danger" type="button" data-ntf="schdel" data-id="${e.id}" style="margin-left:auto">Delete</button>` : ""}</div></form>`;
   const to = s => [...(["email", "both"].includes(s.channel) ? (s.recipients || "").split(",").map(x => x.trim()).filter(Boolean) : []), ...(s.targets || []).map(i => rn[i] ? rn[i].name : "").filter(Boolean), ...(["webhook", "both"].includes(s.channel) ? ["Webhooks"] : [])];
   const del = s => { const d = s.delivery || {}; return String(s.last_status).startsWith("Failed") ? pill("crit", "Not created") : [[d.sent, "good", "sent"], [d.waiting, "warn", "waiting"], [d.failed, "crit", "failed"]].filter(x => x[0]).map(x => pill(x[1], x[0] + " " + x[2])).join(" "); };
   const card = s => { const t = to(s); return `<article class="mcard"><div class="mh"><b>${esc(s.name)}</b>${pill(s.enabled ? "good" : "idle", s.enabled ? "Active" : "Off")}</div>
       <dl class="ntfdl"><dt>Report</dt><dd>${esc((RKIND.find(k => k[0] === s.report_kind) || [0, s.report_kind])[1])}${s.site ? ", " + esc(s.site) : ""}</dd><dt>When</dt><dd>${esc(schWhen(s))}</dd>
-      <dt>To</dt><dd>${t.length ? esc(t.slice(0, 4).join(", ")) + (t.length > 4 ? ` and ${t.length - 4} more` : "") : `<span class="errtx">No receivers</span>`}</dd><dt>Files</dt><dd>${(s.attach || []).map(x => ({pdf: "PDF", xlsx: "Excel", pptx: "PowerPoint"})[x]).join(", ") || "None"}</dd>
+      <dt>To</dt><dd>${t.length ? esc(t.slice(0, 4).join(", ")) + (t.length > 4 ? ` and ${t.length - 4} more` : "") : `<span class="errtx">No receivers</span>`}</dd><dt>Files</dt><dd>${(s.attach || []).map(x => ({img: "Images", pdf: "PDF", xlsx: "Excel", pptx: "PowerPoint"})[x]).join(", ") || "None"}</dd>
       ${s.last_run_at ? `<dt>Last</dt><dd>${dtime(s.last_run_at)} ${del(s)}${String(s.last_status).startsWith("Failed") ? `<span class="sub">${esc(s.last_status)}</span>` : ""}</dd>` : ""}</dl>
       ${SCH.test === s.id ? `<form class="ntftest" data-ntf-form="schtest" data-id="${s.id}"><select data-f="recipient" aria-label="Send the test to"><option value="">Email address:</option>${rec.filter(r => r.enabled).map(r => `<option value="${r.id}">${esc(r.name)} (${CHN[r.channel]})</option>`).join("")}</select><input data-f="email" type="email" aria-label="Email address" value="${esc((CFG.me && CFG.me.email) || "")}" placeholder="name@pelindo.co.id"><button class="btn sm" type="submit">Send</button></form>` : ""}
       <span class="acts">${btnS("schview", s.id, "Preview")}${btnS("schtest", s.id, "Send test")}${btnS("schrun", s.id, "Send now")}${btnS("schedit", s.id, "Edit")}</span></article>`; };
@@ -196,7 +199,7 @@ function schBody() {
   const mail = $("schRec").value.trim(), hook = $("schHook").checked;
   return {name: $("schName").value.trim(), enabled: $("schEn").checked, frequency: $("schFreq").value, run_time: $("schTime").value || "08:00", report_kind: $("schKind").value, fmt: "text", site: $("schSite").value || null,
     channel: mail && hook ? "both" : mail ? "email" : hook ? "webhook" : "chat", recipients: mail || null, day_of_week: +$("schDow").value, day_of_month: Math.max(1, Math.min(31, +$("schDom").value || 1)), audience: $("schAud").value,
-    attach: [...document.querySelectorAll("[data-sf]:checked")].map(x => x.dataset.sf), targets: [...document.querySelectorAll("[data-st]:checked")].map(x => +x.dataset.st)};
+    attach: [...document.querySelectorAll("[data-sf]:checked")].map(x => x.dataset.sf).filter(f => schFileOk($("schKind").value, f)), targets: [...document.querySelectorAll("[data-st]:checked")].map(x => +x.dataset.st)};
 }
 const schOf = s => ({name: s.name, enabled: s.enabled, frequency: s.frequency, run_time: s.run_time, report_kind: s.report_kind, fmt: s.fmt, site: s.site || null, channel: s.channel, recipients: s.recipients || null, day_of_week: s.day_of_week, day_of_month: s.day_of_month, audience: s.audience, attach: s.attach, targets: s.targets});
 
@@ -242,7 +245,7 @@ document.addEventListener("click", async e => {
     else if (a === "schedit") { SCH.edit = {...SCH.rows.rows.find(x => String(x.id) === id)}; NTF.msg = null; render(false); const f = document.querySelector("[data-sch-form]"); if (f) f.scrollIntoView({block: "nearest"}); }
     else if (a === "schx") { SCH.edit = null; render(false); }
     else if (a === "schdel") { if (!confirm("Delete this schedule? The archive is kept.")) return; await api(A + "schedules/" + id, {method: "DELETE"}); SCH.rows = SCH.edit = null; ntfSay(true, "Schedule deleted."); }
-    else if (a === "schprev" || a === "schview") { const t = b.textContent; wait("Preparing…"); try { const r = await send(A + "schedules/preview", a === "schprev" ? schBody() : schOf(SCH.rows.rows.find(x => String(x.id) === id))); ntfPreview(r.subject, r.html, r.chat, r.files); } finally { b.disabled = false; b.textContent = t; } }
+    else if (a === "schprev" || a === "schview") { const t = b.textContent; wait("Preparing…"); try { const r = await send(A + "schedules/preview", a === "schprev" ? schBody() : schOf(SCH.rows.rows.find(x => String(x.id) === id))); ntfPreview(r.subject, r.html, r.chat, r.files, r.images); } finally { b.disabled = false; b.textContent = t; } }
     else if (a === "schtest") { SCH.test = SCH.test === +id ? null : +id; NTF.msg = null; render(false); }
     else if (a === "schrun") { const s = SCH.rows.rows.find(x => String(x.id) === id); if (!confirm(`Send "${s.name}" to all its receivers now?`)) return; wait("Creating…"); const r = await send(A + "schedules/" + id + "/run", {}); SCH.rows = NTF.arc = NTF.out = null; ntfSay(true, r.status + ". Sending starts within seconds."); }
     else if (a === "arcview") { const r = await api(A + "report-archive/" + id); ntfPreview(r.name + ", " + r.period, r.html); }
@@ -268,7 +271,7 @@ document.addEventListener("change", e => {
   if (t.id === "r_al") { NTF.recEdit.lvl = 1; recSumDraw(); }
   if (t.dataset && t.dataset.rs) recSumDraw();
   if (t.id === "r_pk") { $("r_tg").value = t.value; $("r_tgw").hidden = !!t.value; const n = $("r_nm"); if (t.value && !n.value.trim()) n.value = t.selectedOptions[0].textContent; if (!t.value) $("r_tg").focus(); }
-  if (t.id === "schFreq" || t.id === "schKind") { const f = $("schFreq").value; Object.entries({aud: $("schKind").value === "shift_summary", weekly: f === "weekly", monthly: f === "monthly", time: f !== "shift"}).forEach(([k, on]) => { document.querySelector(`[data-sw="${k}"]`).hidden = !on; }); }
+  if (t.id === "schFreq" || t.id === "schKind") { const f = $("schFreq").value; Object.entries({aud: $("schKind").value === "shift_summary", weekly: f === "weekly", monthly: f === "monthly", time: f !== "shift"}).forEach(([k, on]) => { document.querySelector(`[data-sw="${k}"]`).hidden = !on; }); document.querySelectorAll("[data-sfl]").forEach(x => { x.hidden = !schFileOk($("schKind").value, x.dataset.sfl); }); }
   const tf = t.closest && t.closest('[data-ntf-form="schtest"]'); if (tf && t.dataset.f === "recipient") tf.querySelector('[data-f="email"]').hidden = !!t.value;
   const of = t.closest && t.closest('[data-ntf-form="outf"]'); if (of && t.tagName === "SELECT") of.requestSubmit();
 });

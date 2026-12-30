@@ -1,5 +1,6 @@
 """Telegram (Bot API) and WhatsApp (WAHA, self-hosted). Only the calls TERA needs. Tokens never appear in an error text or a log.
 Adopted from the separate wa-notifier project, so alerts do not depend on another application."""
+import base64
 import os
 import re
 import httpx
@@ -93,6 +94,10 @@ def tg_file(token: str, chat: str, name: str, mime: str, data: bytes) -> None:
     tg_call(token, "sendDocument", {"chat_id": chat}, {"document": (name, data, mime)}, timeout=90)
 
 
+def tg_photo(token: str, chat: str, name: str, data: bytes) -> None:
+    tg_call(token, "sendPhoto", {"chat_id": chat}, {"photo": (name, data, "image/jpeg")}, timeout=90)
+
+
 # ---------------- WhatsApp through WAHA ----------------
 def wa_config(db: Session) -> dict:
     """The gateway saved in Admin; without one, the WAHA service of this installation (WAHA_API_KEY in .env), so there is nothing to type."""
@@ -132,7 +137,16 @@ def wa_number(v: str) -> str:
 
 def wa_text(c: dict, target: str, text: str) -> None:
     chat = target if "@" in target else target + "@c.us"
-    code, j = wa_call(c, "POST", "/api/sendText", {"session": c["session"], "chatId": chat, "text": text}, timeout=40)
+    _wa_ok(*wa_call(c, "POST", "/api/sendText", {"session": c["session"], "chatId": chat, "text": text}, timeout=40))
+
+
+def wa_file(c: dict, target: str, name: str, mime: str, data: bytes) -> None:
+    """A picture (shown in the chat) or a document."""
+    chat, pic = target if "@" in target else target + "@c.us", mime.startswith("image/")
+    _wa_ok(*wa_call(c, "POST", "/api/sendImage" if pic else "/api/sendFile", {"session": c["session"], "chatId": chat, "file": {"mimetype": mime, "filename": name, "data": base64.b64encode(data).decode()}}, timeout=120))
+
+
+def _wa_ok(code: int, j) -> None:
     if code not in (200, 201):
         why = j.get("message") or j.get("error") if isinstance(j, dict) else j
         raise SendError(f"WAHA HTTP {code}: {str(why)[:160]}", permanent=code in (400, 401, 403))

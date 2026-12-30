@@ -329,13 +329,20 @@ def outbox(status: str = "", channel: str = "", q: str = "", offset: int = 0, li
                       "attempts": m.attempts, "sent_at": iso(m.sent_at), "next": iso(m.next_try) if m.status == "queued" else None, "detail": m.detail or ""} for m in rows]}
 
 
+def _with_pictures(db: Session, html: str | None, aid: int | None) -> str | None:
+    if not html or "cid:" not in html or not aid:
+        return html
+    from ..quick import show_pictures
+    return show_pictures(html, [tuple(r) for r in db.execute(select(ReportArchiveFile.name, ReportArchiveFile.data).where(ReportArchiveFile.archive_id == aid, ReportArchiveFile.mime == "image/jpeg"))])
+
+
 @router.get("/outbox/{mid}")
 def outbox_one(mid: int, db: Session = Depends(get_db)):
     m = db.get(NotifyMessage, mid)
     if not m:
         raise HTTPException(404, "Message not found")
     files = db.execute(select(ReportArchiveFile.id, ReportArchiveFile.name).where(ReportArchiveFile.archive_id == m.archive_id)).all() if m.archive_id else []
-    return {"id": m.id, "subject": m.subject, "body": m.body, "html": m.html, "files": [{"id": i, "name": n} for i, n in files]}
+    return {"id": m.id, "subject": m.subject, "body": m.body, "html": _with_pictures(db, m.html, m.archive_id), "files": [{"id": i, "name": n} for i, n in files]}
 
 
 @router.post("/outbox/{mid}/{act}")
@@ -373,7 +380,7 @@ def archive_one(aid: int, db: Session = Depends(get_db)):
     a = db.get(ReportArchive, aid)
     if not a:
         raise HTTPException(404, "Report not found")
-    return {"name": a.name, "period": a.period, "html": a.html}
+    return {"name": a.name, "period": a.period, "html": _with_pictures(db, a.html, a.id)}
 
 
 @router.get("/report-archive/file/{fid:int}")

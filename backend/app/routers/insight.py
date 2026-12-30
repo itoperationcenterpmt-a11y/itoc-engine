@@ -123,6 +123,56 @@ def command(text: str = "/help", format: str = "text", db: Session = Depends(get
     return Response(content=out, media_type="text/plain; charset=utf-8") if format == "text" else {"text": out}
 
 
+def _pictured(db: Session, user: User, scope: str, kind: str, site: str):
+    """The same rules as /summary: which summaries this account may see, and for which branch."""
+    if not can_see(user, "insight"):
+        raise HTTPException(403, "This account has no access to Insights")
+    cfg = load_config(db)
+    if scope not in {w["key"] for w in shift_summary_windows(cfg)}:
+        raise HTTPException(422, "Unknown summary period")
+    lock = effective_site(user, db)
+    if lock and kind not in SITE_KINDS:
+        kind = "eos"
+    site = (lock or site) if kind in SITE_KINDS else ""
+    from ..commands import kind_allowed
+    from ..quick import IMAGE_KINDS
+    if kind not in IMAGE_KINDS or (kind == "eos" and not site):
+        raise HTTPException(422, "This summary has no images")
+    if not kind_allowed(kind, lambda m: can_see(user, m)):
+        raise HTTPException(403, "This account has no access to this summary type")
+    if site and site not in cfg.sites:
+        raise HTTPException(422, "Unknown branch")
+    return cfg, kind, site
+
+
+@router.get("/summary/images", dependencies=[Depends(rate_limit("insimg", 30, 60))])
+def summary_images(scope: str = "duty", day: date | None = None, kind: str = "full", site: str = "", db: Session = Depends(get_db), user: User = Depends(current_user)):
+    """The pictures of a summary (JPEG, as data URLs): the overview of the full summary, two pages for CCTV or network, or the pages of one branch."""
+    from base64 import b64encode
+    from .. import quick
+    cfg, kind, site = _pictured(db, user, scope, kind, site)
+    tag = (day or cfg.clock.duty_date(cfg.now())).isoformat()
+    return {"images": [{"name": quick.file_name(kind, tag, "jpg", site, i + 1), "src": "data:image/jpeg;base64," + b64encode(x).decode()} for i, x in enumerate(quick.images(db, cfg, kind, scope, day, site))]}
+
+
+@router.get("/summary/file", dependencies=[Depends(rate_limit("insfile", 20, 60))])
+def summary_file(scope: str = "duty", day: date | None = None, kind: str = "full", site: str = "", fmt: str = "pdf", db: Session = Depends(get_db), user: User = Depends(current_user)):
+    """The pictures as a PDF, or the full device lists as Excel (CCTV, network, or one branch)."""
+    from .. import quick, quickimg
+    from ..report_export import MIME
+    cfg, kind, site = _pictured(db, user, scope, kind, site)
+    if fmt not in ("pdf", "xlsx") or (fmt == "xlsx" and kind == "full"):
+        raise HTTPException(422, "Unknown file type")
+    ms = quick.models_for(db, cfg, kind, scope, day, site)
+    pages = quick.images(db, cfg, kind, scope, day, site, ms) if fmt == "pdf" else []
+    if fmt == "pdf" and not pages:
+        raise HTTPException(404, "There is no data for this period")
+    name = quick.file_name(kind, (day or cfg.clock.duty_date(cfg.now())).isoformat(), fmt, site)
+    audit(db, user.username, f"Downloaded Quick Summary {kind} ({fmt})", {"scope": scope, "day": str(day or ""), "site": site}, cfg.p("tz_offset_hours", 7))
+    db.commit()
+    return Response(content=quickimg.pdf(pages) if fmt == "pdf" else quick.excel(ms), media_type=MIME[fmt], headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
 @router.get("/summary", dependencies=[Depends(rate_limit("inssum", 60, 60))])
 def summary(scope: str = "duty", day: date | None = None, kind: str = "full", site: str = "", format: str = "json", max_chars: int | None = None, db: Session = Depends(get_db), user: User = Depends(current_user)):
     """Shift summary text for a chosen window (last 24 hours, full day, half day, or one shift)."""

@@ -232,7 +232,7 @@ def _figures(items: list[tuple[str, str]]) -> str:
             + "".join(f'<td width="{w}%" align="center" style="padding:10px 4px;border:1px solid {LINE}"><div style="font-size:20px;font-weight:700;color:{NAVY}">{e(v)}</div><div style="font-size:12px;line-height:1.3;color:{SUB}">{e(k)}</div></td>' for k, v in items) + "</tr></table>")
 
 
-def summary(cfg, text: str, title: str, period: str, path: str, files: list[str]) -> str:
+def summary(cfg, text: str, title: str, period: str, path: str, files: list[str], pictures: list[str] | None = None) -> str:
     """The Quick Summary as a formal report by email: the same figures as the chat message, set in tables, the tickets that are not finished first."""
     head, secs = _sections(text)
     info = dict(x.split(": ", 1) for x in head if ": " in x)
@@ -282,6 +282,9 @@ def summary(cfg, text: str, title: str, period: str, path: str, files: list[str]
         out += h2("Daftar Tiket") + table(["No.", "Pekerjaan dan teknisi", "Status"], rows, num=(2,))
         if len(tk) > MAIL_TICKETS:
             out += f'<p style="margin:8px 0 0;font-size:13px;color:{SUB}">{len(tk) - MAIL_TICKETS} tiket lainnya dapat dilihat di TERA.</p>'
+    if pictures:
+        from .quick import pictures as show
+        out += h2("Gambar Laporan") + show(pictures)
     out += button(cfg, path, "Buka di TERA")
     if files:
         out += f'<p style="margin:12px 0 0;font-size:13px;color:{SUB}">Lampiran: {e(", ".join(files))}</p>'
