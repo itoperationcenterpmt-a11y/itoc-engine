@@ -1,15 +1,16 @@
 """Admin: CRUD generik untuk semua tabel master, parameter, pengguna, audit. Setiap perubahan tercatat di audit_log
 dan langsung membatalkan cache konfigurasi sehingga semua halaman dihitung ulang."""
 from datetime import date, datetime
+import re
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import inspect, select, String, Integer, SmallInteger, Float, Boolean, BigInteger, Text, Date, DateTime
+from sqlalchemy import func, inspect, select, String, Integer, SmallInteger, Float, Boolean, BigInteger, Text, Date, DateTime
 from sqlalchemy.dialects.postgresql import JSONB, ARRAY
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from ..db import get_db
 from ..models import MASTER, Parameter, User, Role, Layout, LayoutProfile
-from ..security import require_admin, require_admin_area, hash_pw, random_pw
+from ..security import require_admin, require_admin_area, clean_email, hash_pw, random_pw
 from ..store import load_config, audit, bump_config, bump_data
 
 router = APIRouter(prefix="/api/admin", tags=["admin"], dependencies=[Depends(require_admin_area)])
@@ -101,8 +102,35 @@ def master_list(key: str, db: Session = Depends(get_db)):
             "rows": [{c.key: _ser(getattr(r, c.key)) for c in cols} for r in rows]}
 
 
+_PROTECTED_ENV = re.compile(r"^(ITOC_|DB_|BACKUP_|POSTGRES|PG|TURNSTILE|AWS_|AZURE_|GOOGLE_)")
+
+
+def _check_source_config(cfg) -> None:
+    """data_source.config lewat CRUD generik: URL wajib lolos netguard (sama seperti Admin → Integrasi) dan nama variabel kredensial (*_env)
+    tidak boleh menunjuk rahasia aplikasi (mis. ITOC_JWT_SECRET), supaya konektor tidak bisa dipakai mengirim rahasia ke server lain."""
+    from ..netguard import check_url
+    if cfg is None:
+        return
+    if not isinstance(cfg, dict):
+        raise HTTPException(422, "config must be a JSON object")
+    for k, v in cfg.items():
+        if k.endswith("_env"):
+            if not isinstance(v, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", v) or _PROTECTED_ENV.match(v):
+                raise HTTPException(422, f"config.{k}: not an allowed environment variable name")
+        urls = [v] if (k == "url" or k.endswith("_url")) and isinstance(v, str) and v.strip() else []
+        if k == "servers" and isinstance(v, list):
+            urls = [(x.split("|") + [""])[1].strip() if "|" in x else x.strip() for x in v if isinstance(x, str) and x.strip()]
+        for x in urls:
+            try:
+                check_url(x, f"config.{k}")
+            except ValueError as e:
+                raise HTTPException(422, str(e))
+
+
 def _save(key, data: dict, db: Session, user: User, obj=None):
     model, label, cols = _meta(key)
+    if key == "data_source" and "config" in data:
+        _check_source_config(data["config"])
     new = obj is None
     obj = obj or model()
     old_name = getattr(obj, "name", None) if key == "site" and not new else None
@@ -295,12 +323,66 @@ def param_set(key: str, body: ParamIn, db: Session = Depends(get_db), user: User
             raise HTTPException(422, "Must be a number")
         if ("min" in ui and v < ui["min"]) or ("max" in ui and v > ui["max"]):
             raise HTTPException(422, f"Di luar batas {ui.get('min')}–{ui.get('max')}")
+    if key.startswith("ui.") and key.endswith("_img"):
+        import base64, re
+        if not isinstance(v, str):
+            raise HTTPException(422, "Image value must be a string")
+        v = v.strip()
+        if v:
+            if len(v) > 700_000:
+                raise HTTPException(422, "Image payload too large (max ~512 KB)")
+            m = re.fullmatch(r"data:image/(png|jpeg|jpg|webp|x-icon|vnd\.microsoft\.icon|svg\+xml);base64,([A-Za-z0-9+/=\s]+)", v)
+            if not m:
+                raise HTTPException(422, "Invalid image format (allowed: PNG, JPEG, WebP, ICO, SVG)")
+            if m.group(1) == "svg+xml":
+                try:
+                    raw_svg = base64.b64decode(m.group(2), validate=False)
+                except Exception:
+                    raise HTTPException(422, "Invalid SVG payload")
+                _check_svg(raw_svg)
     old = p.value
     p.value, p.updated_by = v, user.username
-    audit(db, user.username, f"Mengubah parameter {p.label}", {"key": key, "old": old, "new": v})
+    _aud = lambda x: "(custom image)" if isinstance(x, str) and x.startswith("data:image/") else x
+    audit(db, user.username, f"Updated parameter {p.label}", {"key": key, "old": _aud(old), "new": _aud(v)})
     db.commit()
     bump_config()
     return {"ok": True}
+
+
+_SVG_BAD = {"script", "foreignobject", "iframe", "object", "embed", "audio", "video", "handler", "listener", "set", "animate"}
+
+
+def _check_svg(raw: bytes) -> None:
+    """SVG branding diperiksa dengan parser XML (bukan regex): tolak DOCTYPE/entity, script, foreignObject, atribut on*, dan href ke luar
+    (hanya '#...' atau 'data:image/...' yang boleh). Bila tidak bisa di-parse, ditolak."""
+    import xml.etree.ElementTree as ET
+    try:
+        raw.decode("utf-8")                                       # UTF-8 only, so the DOCTYPE check below cannot be dodged with another encoding
+    except UnicodeDecodeError:
+        raise HTTPException(422, "The SVG must be UTF-8 text")
+    low = raw.lower()
+    if b"<!doctype" in low or b"<!entity" in low or b"<?xml-stylesheet" in low:
+        raise HTTPException(422, "SVG with DOCTYPE, entities or stylesheets is not allowed")
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError:
+        raise HTTPException(422, "The SVG could not be read (invalid XML)")
+    name = lambda t: t.rsplit("}", 1)[-1].lower() if isinstance(t, str) else ""
+    if name(root.tag) != "svg":
+        raise HTTPException(422, "The file is not an SVG image")
+    for el in root.iter():
+        if name(el.tag) in _SVG_BAD:
+            raise HTTPException(422, f"SVG element <{name(el.tag)}> is not allowed")
+        if name(el.tag) == "style" and re.search(r"@import|url\s*\(\s*['\"]?(?!#|data:image/)", el.text or "", re.I):
+            raise HTTPException(422, "SVG style with external references is not allowed")
+        for a, v in el.attrib.items():
+            an, val = name(a), (v or "").strip()
+            if an.startswith("on"):
+                raise HTTPException(422, "SVG event attributes (on...) are not allowed")
+            if an in ("href", "src") and not (val.startswith("#") or val.lower().startswith("data:image/")):
+                raise HTTPException(422, "SVG links to outside resources are not allowed")
+            if re.search(r"javascript:|url\s*\(\s*['\"]?(?!#|data:image/)", val, re.I):
+                raise HTTPException(422, "SVG attribute with script or external reference is not allowed")
 
 
 @router.get("/security-check")
@@ -314,11 +396,23 @@ def security_check(db: Session = Depends(get_db)):
 class UserIn(BaseModel):
     username: str
     full_name: str
+    email: str
     role_key: str
     site: str | None = None
 
 
+def _account_email(db: Session, value: str, username: str) -> str:
+    email = clean_email(value)
+    if not email:
+        raise HTTPException(422, "A valid email address is required.")
+    other = db.query(User).filter(func.lower(User.email) == email, User.username != username).first()
+    if other:
+        raise HTTPException(409, f"This email is already used by account {other.username}.")
+    return email
+
+
 class UserPatch(BaseModel):
+    email: str | None = None
     full_name: str | None = None
     active: bool | None = None
     role_key: str | None = None
@@ -336,8 +430,9 @@ def user_create(body: UserIn, db: Session = Depends(get_db), user: User = Depend
         raise HTTPException(409, "Username is already taken.")
     if not db.get(Role, body.role_key):
         raise HTTPException(422, "Unknown role")
+    email = _account_email(db, body.email, u)
     pw = random_pw()
-    db.add(User(username=u, full_name=body.full_name.strip(), role_key=body.role_key, site=body.site or None, password_hash=hash_pw(pw), must_change_pw=True))
+    db.add(User(username=u, email=email, full_name=body.full_name.strip(), role_key=body.role_key, site=body.site or None, password_hash=hash_pw(pw), must_change_pw=True))
     audit(db, user.username, "Adding account " + u)
     db.commit()
     return {"ok": True, "initial_password": pw}
@@ -354,6 +449,11 @@ def user_patch(username: str, body: UserPatch, db: Session = Depends(get_db), us
     if body.active is not None:
         u.active = body.active
         audit(db, user.username, ("Mengaktifkan" if body.active else "Menonaktifkan") + " account " + u.username)
+    if body.email is not None:
+        email = _account_email(db, body.email, u.username)
+        if email != u.email:
+            u.email = email
+            audit(db, user.username, f"Changed the email of account {u.username}")
     if body.full_name is not None:
         if not body.full_name.strip():
             raise HTTPException(422, "Name is required.")
@@ -377,12 +477,30 @@ def user_patch(username: str, body: UserPatch, db: Session = Depends(get_db), us
     return out
 
 
+@router.delete("/users/{username}")
+def user_delete(username: str, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    u = db.query(User).filter_by(username=username).one_or_none()
+    if not u:
+        raise HTTPException(404, "Account not found")
+    if u.username == user.username:
+        raise HTTPException(400, "You cannot delete your own account")
+    role = db.get(Role, u.role_key)
+    if role and role.is_admin:
+        admins = db.query(User).join(Role, User.role_key == Role.key).filter(Role.is_admin.is_(True), User.active.is_(True), User.username != u.username).count()
+        if admins < 1:
+            raise HTTPException(400, "Cannot delete the last active Super Admin account")
+    db.delete(u)
+    audit(db, user.username, "Deleted account " + u.username)
+    db.commit()
+    return {"ok": True}
+
+
 # ---------------- audit log: daftar bertahap dan ekspor CSV ----------------
 AUDIT_MAX_EXPORT = 200000
 _SECRET_KEY = ("pass", "token", "secret", "key", "hash", "url")
 
 
-def _audit_where(frm: date | None, to: date | None, who: str, q: str):
+def _audit_where(frm: date | None, to: date | None, who: str, q: str, known_users: set[str] | None = None):
     from datetime import time, timedelta
     from sqlalchemy import or_
     from ..models import AuditLog
@@ -392,7 +510,10 @@ def _audit_where(frm: date | None, to: date | None, who: str, q: str):
     if to:
         w.append(AuditLog.at < datetime.combine(to + timedelta(days=1), time.min))
     if who:
-        w.append(AuditLog.username == who)
+        if who == "(unknown)" and known_users is not None:
+            w.append(AuditLog.username.not_in(sorted(known_users)))
+        else:
+            w.append(AuditLog.username == who)
     if q.strip():
         like = "%" + q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         w.append(or_(AuditLog.action.ilike(like, escape="\\"), AuditLog.username.ilike(like, escape="\\")))
@@ -412,11 +533,15 @@ def _mask(d):
 def audit_list(frm: date | None = None, to: date | None = None, who: str = "", q: str = "", limit: int = 100, offset: int = 0, db: Session = Depends(get_db)):
     from sqlalchemy import func
     from ..models import AuditLog
-    w = _audit_where(frm, to, who, q)
+    known = {u for (u,) in db.execute(select(User.username))} | {"system"}
+    w = _audit_where(frm, to, who, q, known)
     total = db.scalar(select(func.count()).select_from(AuditLog).where(*w)) or 0
     rows = db.scalars(select(AuditLog).where(*w).order_by(AuditLog.at.desc(), AuditLog.id.desc()).limit(max(1, min(limit, 500))).offset(max(0, offset)))
-    users = [u for (u,) in db.execute(select(AuditLog.username).distinct().order_by(AuditLog.username))]
-    return {"total": total, "users": users, "rows": [{"id": r.id, "at": r.at.isoformat(), "by": r.username, "t": r.action, "ip": (r.detail or {}).get("ip") if isinstance(r.detail, dict) else None} for r in rows]}
+    raw_u = {u for (u,) in db.execute(select(AuditLog.username).distinct())}
+    users = sorted(u for u in raw_u if u in known)
+    if any(u not in known for u in raw_u):
+        users.append("(unknown)")
+    return {"total": total, "users": users, "rows": [{"id": r.id, "at": r.at.isoformat(), "by": r.username if r.username in known else "(unknown)", "t": r.action, "ip": (r.detail or {}).get("ip") if isinstance(r.detail, dict) else None} for r in rows]}
 
 
 @router.get("/audit/export")
@@ -429,7 +554,8 @@ def audit_export(frm: date | None = None, to: date | None = None, who: str = "",
     from sqlalchemy import func
     from ..models import AuditLog
     cfg = load_config(db)
-    w = _audit_where(frm, to, who, q)
+    known = {u for (u,) in db.execute(select(User.username))} | {"system"}
+    w = _audit_where(frm, to, who, q, known)
     cell = lambda v: ("'" + v) if isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r") else v
     n = db.scalar(select(func.count()).select_from(AuditLog).where(*w)) or 0
     audit(db, user.username, f"Mengekspor audit log ({min(n, AUDIT_MAX_EXPORT)} baris)", {"from": str(frm or ""), "to": str(to or ""), "user": who, "q": q}, cfg.p("tz_offset_hours", 7))
@@ -478,7 +604,23 @@ def admin_todo(db: Session = Depends(get_db)):
         known.update(a.strip().lower() for a in (s.aliases or []))
     since = cfg.now() - timedelta(days=90)
     unk = [(n, c) for n, c in db.execute(select(Ticket.site, func.count()).where(Ticket.created_at >= since, Ticket.site != "").group_by(Ticket.site).order_by(func.count().desc())).all() if n.strip().lower() not in known]
-    add("ticket_site", "Unknown locations in tickets (last 90 days)", unk, "Add them as a location or location alias so the tickets are counted per location.", ["pemetaan", "site"], lambda r: f"{r[0]} ({r[1]} tiket)")
+    import difflib
+    low = {s.name.lower().replace("branch ", ""): s.name for s in db.scalars(select(Site))}
+
+    def guess(n):
+        m = difflib.get_close_matches(n.lower().replace("branch ", "").strip(), list(low), 1, 0.5)
+        return f" → looks like {low[m[0]]}" if m else ""
+    add("ticket_site", "Unknown locations in tickets (last 90 days)", unk, "Add them as a location or location alias so the tickets are counted per location. A suggested match is shown when the name looks like a known location.", ["pemetaan", "site"], lambda r: f"{r[0]} ({r[1]} tickets){guess(r[0])}")
+    mine = {p["sys"].strip().lower() for p in cfg.people} | {(cfg.p("sd.unassigned") or "").lower(), ""}
+    techs = [(n, c) for n, c in db.execute(select(Ticket.technician, func.count()).where(Ticket.created_at >= since).group_by(Ticket.technician).order_by(func.count().desc())).all() if (n or "").strip().lower() not in mine]
+    add("ticket_tech", "Technician names in tickets that are not in Personnel (last 90 days)", techs, "Their tickets are left out of the Technician Ranking and group totals. Add the person, or fill in the system name exactly as ManageEngine writes it.", ["personel", ""], lambda r: f"{r[0]} ({r[1]} tickets)")
+    try:
+        from ..calc import cctv as CCTV
+        none = (CCTV.build(db, cfg, full=False).get("zbx") or {}).get("none") or 0
+    except Exception:
+        none = 0
+    if none:
+        out.append({"key": "cam_zbx", "title": "Cameras without a matching Zabbix device", "count": none, "hint": "Their online status cannot be shown. Match the camera IP or name with the Zabbix host (see Video Surveillance, filter on no status).", "go": ["pemetaan", ""], "examples": []})
     stale = []
     for s in db.scalars(select(DataSource).where(DataSource.enabled.is_(True), DataSource.mode == "api")):
         age = (cfg.now() - s.last_ok_at).total_seconds() / 60 if s.last_ok_at else None
@@ -491,19 +633,61 @@ def admin_todo(db: Session = Depends(get_db)):
 
 @router.get("/status")
 def admin_status(db: Session = Depends(get_db)):
-    from ..models import DataSource, SyncLog
+    from datetime import timedelta
+    from sqlalchemy import func
+    from ..models import DataSource, SyncLog, PrtgHourly, SocDay
+    from ..ingest import milestone as MS_ING
     cfg = load_config(db)
     now, rows = cfg.now(), []
+    d30 = now.date() - timedelta(days=29)
+    prtg_days = db.scalar(select(func.count(func.distinct(func.date(PrtgHourly.ts)))).where(PrtgHourly.ts >= datetime.combine(d30, datetime.min.time()))) or 0
+    soc_days = db.scalar(select(func.count(func.distinct(SocDay.day))).where(SocDay.day >= d30)) or 0
     for s in db.scalars(select(DataSource).order_by(DataSource.label)):
         age = int((now - s.last_ok_at).total_seconds() / 60) if s.last_ok_at else None
-        sched = bool((s.config or {}).get("schedule"))
-        limit = 13 * 60 if sched else (s.interval_min or 60) * 3 + 5
-        state = "off" if not s.enabled or s.mode != "api" else "crit" if s.last_error else "warn" if age is None or age > limit else "ok"
+        sched = (s.config or {}).get("schedule") or []
+        limit = int((24 / max(1, len(sched)) + 1) * 60) if sched else (s.interval_min or 60) * 3 + 5
         last = db.scalar(select(SyncLog).where(SyncLog.source == s.label).order_by(SyncLog.id.desc()).limit(1))
-        rows.append({"key": s.key, "label": s.label, "mode": s.mode, "enabled": s.enabled, "interval": s.interval_min, "schedule": (s.config or {}).get("schedule") or [], "last_ok": s.last_ok_at.isoformat() if s.last_ok_at else None,
-                     "age_min": age, "error": s.last_error, "state": state, "last_msg": last.message[:200] if last else "", "last_rows": last.rows if last else 0})
-    logs = [{"at": x.at.isoformat(), "source": x.source, "ok": x.ok, "rows": x.rows, "ms": x.ms, "msg": x.message[:160]} for x in db.scalars(select(SyncLog).order_by(SyncLog.id.desc()).limit(30))]
-    return {"sources": rows, "log": logs}
+        last_msg = last.message[:200] if last else ""
+        sync_pct, sync_detail = None, ""
+        partial = False
+        if s.enabled and s.mode == "api":
+            if s.key == "milestone":
+                srvs = MS_ING.servers(s.config or {})
+                if srvs:
+                    err_map = (s.config or {}).get("server_errors") or (s.config or {}).get("server_status") or {}
+                    ok_n = sum(1 for n, _ in srvs if not (err_map.get(n) if isinstance(err_map.get(n), str) else (err_map.get(n) or {}).get("error")))
+                    sync_pct = round(ok_n / len(srvs) * 100)
+                    sync_detail = f"{ok_n}/{len(srvs)} servers"
+                    if 0 < ok_n < len(srvs):
+                        partial = True
+            elif s.key == "prtg":
+                sync_pct = min(100, round(prtg_days / 30 * 100))
+                sync_detail = f"{min(30, prtg_days)}/30 days"
+                if sync_pct < 90 or any(w in last_msg.lower() for w in ("fail", "error", "timeout", "gagal")):
+                    partial = True
+            elif s.key == "panorama":
+                sync_pct = min(100, round(soc_days / 30 * 100))
+                sync_detail = f"{min(30, soc_days)}/30 days"
+                if sync_pct < 90 or any(w in last_msg.lower() for w in ("fail", "error", "timeout", "gagal")):
+                    partial = True
+            else:
+                sync_pct = 0 if s.last_error else (100 if s.last_ok_at else 0)
+                sync_detail = "synced" if sync_pct == 100 else "pending"
+        state = "off" if not s.enabled or s.mode != "api" else "crit" if s.last_error else "partial" if partial else "warn" if age is None or age > limit else "ok"
+        rows.append({"key": s.key, "label": s.label, "mode": s.mode, "enabled": s.enabled, "interval": s.interval_min, "schedule": sched, "last_ok": s.last_ok_at.isoformat() if s.last_ok_at else None,
+                     "age_min": age, "error": s.last_error, "state": state, "sync_pct": sync_pct, "sync_detail": sync_detail, "last_msg": last_msg, "last_rows": last.rows if last else 0})
+    logs = [{"at": x.at.isoformat(), "source": x.source, "ok": x.ok, "partial": bool(x.ok and any(w in (x.message or "").lower() for w in ("fail", "error", "timeout", "gagal"))), "rows": x.rows, "ms": x.ms, "msg": x.message[:160]} for x in db.scalars(select(SyncLog).order_by(SyncLog.id.desc()).limit(30))]
+    # TERA's own health: database round trip, the last time the background worker ran a sync, failures in the last hour, and the biggest tables
+    import time as _t
+    from sqlalchemy import text
+    t0 = _t.perf_counter()
+    db.execute(text("select 1"))
+    db_ms = round((_t.perf_counter() - t0) * 1000, 1)
+    last_run = db.scalar(select(func.max(SyncLog.at)))
+    fails = db.scalar(select(func.count()).select_from(SyncLog).where(SyncLog.at >= now - timedelta(hours=1), SyncLog.ok.is_(False))) or 0
+    big = [{"table": r[0], "rows": int(r[1])} for r in db.execute(text("select c.relname, c.reltuples::bigint from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'r' order by c.reltuples desc limit 4"))]
+    system = {"db_ms": db_ms, "worker_min": int((now - last_run).total_seconds() / 60) if last_run else None, "fails_1h": fails, "big": big}
+    return {"sources": rows, "log": logs, "system": system}
 
 
 # ---------------- dashboard profiles ----------------

@@ -1,6 +1,6 @@
-const CST = {ok: ["ok", "Validated"], dup: ["dup", "In 2 batches (latest used)"], bad: ["bad", "Unreadable"], miss: ["miss", "Not uploaded"], wait: ["wait", "Today, not due yet"]};
+const CST = {ok: ["ok", "Validated"], dup: ["dup", "In 2 files (latest used, never counted twice)"], bad: ["bad", "Unreadable"], miss: ["miss", "Not uploaded"], wait: ["wait", "Today, not due yet"]};
 function covStrip(chk) { return `<div class="cov">${chk.map(x => `<span class="c ${CST[x.s][0]}" data-tip="${esc(dlong(x.d) + "\n" + CST[x.s][1] + (x.b ? "\nBatch " + x.b : ""))}">${new Date(dayMs(x.d)).getUTCDate()}</span>`).join("")}</div>
-  <div class="legend">${[["ok", "Validated"], ["dup", "Duplicate, latest used"], ["bad", "Unreadable"], ["miss", "Not uploaded"]].map(([k, l]) => `<span><b class="c ${k}"></b>${l}</span>`).join("")}</div>`; }
+  <div class="legend">${[["ok", "Validated"], ["dup", "Same day in 2 files (latest used)"], ["bad", "Unreadable"], ["miss", "Not uploaded"]].map(([k, l]) => `<span><b class="c ${k}"></b>${l}</span>`).join("")}</div>`; }
 /* NDR per firewall (Panorama device name) and location. Administrators can correct the location of a firewall in the table. */
 function socFw(F) {
   const adm = CFG.me.is_admin, opts = s => `<option value="">Automatic</option><option value="-" ${s === "-" ? "selected" : ""}>No location</option>` + CFG.sites.map(x => `<option ${x === s ? "selected" : ""}>${esc(x)}</option>`).join("");
@@ -52,7 +52,8 @@ function vSoc() {
   const checks = [
     [okD.length === chk.length ? "good" : okD.length ? "warn" : "crit", `Days with daily data: ${okD.length} of ${chk.length}`, ""],
     ...crit.map(b => ["crit", `Batch ${esc(b.file)} failed validation`, b.issues.filter(i => i.k === "crit").map(i => esc(i.t)).join(" ")]),
-    [Object.keys((V.soc_dup || {})).some(d => d >= S.from && d <= S.to) ? "warn" : "good", "Dates duplicated across batches", Object.keys((V.soc_dup || {})).filter(d => d >= S.from && d <= S.to).map(dmon).join(", ") || "None"],
+    ...(Object.keys(V.soc_repl || {}).length ? [["good", `Days filled by an upload: ${Object.keys(V.soc_repl).length}`, "The automatic report had no threat data for these days, so the uploaded file is used. " + Object.keys(V.soc_repl).map(dmon).slice(0, 8).join(", ") + (Object.keys(V.soc_repl).length > 8 ? " …" : "")]] : []),
+    [Object.keys((V.soc_dup || {})).some(d => d >= S.from && d <= S.to) ? "warn" : "good", "Days in more than one file (the latest is used, nothing is counted twice)", Object.keys((V.soc_dup || {})).filter(d => d >= S.from && d <= S.to).map(dmon).join(", ") || "None"],
     [R.ch <= R.total && R.sevTotal.blk <= R.total && R.urlBlk <= R.url ? "good" : "crit", "Number consistency", ""],
     [bt ? (bt.from === S.from && bt.to === S.to ? "good" : "warn") : "idle", "Period table (Top report)", bt ? `${esc(bt.file)} · ${dmon(bt.from)} – ${dmon(bt.to)}` : "None yet"]
   ];

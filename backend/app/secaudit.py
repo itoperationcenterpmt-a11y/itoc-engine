@@ -7,6 +7,7 @@ from .config import settings
 from .models import ApiKey, DataSource, Secret, User, Webhook
 from .security import check_pw
 
+PLACEHOLDERS = {"", "itoc", "ganti-ini", "ganti", "changeme", "change-me", "change-this", "password", "postgres", "secret", "admin", "example", "test", "12345678"}   # .env.example and other obvious placeholders
 WEAK = ["password123", "password", "admin", "itoc", "12345678", "admin123", "itoc1234", "pelindo123", "123456789", "qwerty123"]
 
 
@@ -21,8 +22,12 @@ def findings(db: Session) -> list[dict]:
         add("critical", "Active accounts use weak/default passwords", ", ".join(weak_users) + ". Reset through Admin > Users or deactivate before VAPT and go-live.")
     if s.jwt_secret in ("ganti-di-produksi", "ganti-dengan-string-acak-panjang") or len(s.jwt_secret) < 32:
         add("critical", "ITOC_JWT_SECRET lemah", "Login tokens can be forged. Set a random string of at least 32 characters in .env.")
-    if ":itoc@" in s.database_url:
-        add("high", "Database password is still the default", "Change DB_PASSWORD in .env and recreate the database volume, or change the password in PostgreSQL.")
+    from sqlalchemy.engine import make_url
+    dbpw = (make_url(s.database_url).password or "").strip()
+    if dbpw.lower() in PLACEHOLDERS:
+        add("high", "Database password is a default or example value", "Set a long random DB_PASSWORD in .env (not the .env.example value) and change it in PostgreSQL: ALTER USER itoc PASSWORD '...'.")
+    elif len(dbpw) < 12:
+        add("medium", "Database password is short", "Use at least 12 random characters for DB_PASSWORD.")
     if os.environ.get("ITOC_ENV", "").lower() != "production":
         add("medium", "ITOC_ENV is not production", "The seed-users/seed-demo/seed-demo-itcare commands can still be run. Set ITOC_ENV=production on the server.")
     if s.docs:
@@ -49,6 +54,18 @@ def findings(db: Session) -> list[dict]:
     hooks = [w.name for w in db.query(Webhook).filter_by(enabled=True) if (vault.dec(w.url_enc) or "").lower().startswith("http://")]
     if hooks:
         add("low", "Webhook memakai http://", ", ".join(hooks))
+    sso = vault.get_json(db, "sso") or {}
+    if sso.get("enabled"):
+        if not str(sso.get("allowed_domains") or "").strip():
+            add("high", "SSO is enabled without allowed domains", "Sign-in through SSO is refused until Allowed domains is filled in Admin > SSO.")
+        if sso.get("verify_tls") is False:
+            add("medium", "SSO TLS verification is off", "Discovery, token and key (JWKS) requests can be intercepted. Turn on Verify TLS in Admin > SSO.")
+        if sso.get("email_verified_optional"):
+            add("low", "SSO accepts accounts without email_verified", "Only right for IdPs that never send the claim (e.g. Microsoft Entra ID) and whose email addresses cannot be chosen by users.")
+    if os.environ.get("ITOC_FORWARDED_ALLOW_IPS", "").strip() == "*":
+        add("medium", "ITOC_FORWARDED_ALLOW_IPS is *", "Any client can spoof its IP address with X-Forwarded-For (login limits, audit log). Set the proxy address or network.")
+    if not os.environ.get("BACKUP_AGE_RECIPIENT"):
+        add("low", "Pre-restore backups are not encrypted", "Set BACKUP_AGE_RECIPIENT (age public key) in .env; pre-restore files in the backup folder are then encrypted when the age program is installed.")
     smtp = vault.get_json(db, "smtp")
     if smtp.get("host") and smtp.get("security") == "none":
         add("medium", "SMTP without encryption", "Choose starttls or ssl in Admin > Email.")

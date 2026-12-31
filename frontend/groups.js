@@ -46,6 +46,6 @@ function vCyber() {
     (hasX ? panel("c6", "XDR · Alerts per Day", "by severity", legend(["critical", "high", "medium", "low"].map(k => ({name: XSEV[k][0], c: XSEV[k][1]}))) + bars(X.daily.map(x => ({label: dmon(x.date), full: dlong(x.date)})), ["critical", "high", "medium", "low"].map(k => ({name: XSEV[k][0], c: XSEV[k][1], v: X.daily.map(x => x[k])})), {stack: true, label: "XDR alerts per day"})) : "") +
     (R ? panel("c6", "NDR · Severity and Action", "", tbl(["Severity", "Events", "% of total", "Blocked", "Alert only"], R.sev.concat(R.sevTotal).map(x => [x.k, x.n, pc(x.pct), x.blk, x.alert]), {r: [2]})) : "") +
     (hasX ? XP.sev().replace("panel c4", "panel c6") : "") +
-    (R ? panel("c6", "NDR · Top Threat Categories", "", hbars(R.cat.slice(0, 8).map(x => [x.k, x.n, 0, fmt(x.n) + " · " + pc(x.pct, 0)]))) : "") +
+    (R ? panel("c6", "NDR · Top Threat Categories", "", hbars(R.cat.slice(0, 8).map(x => [x.k, x.n]))) : "") +
     (hasX ? XP.models() : "") + (hasX ? XP.hosts() + XP.techniques() : ""));
 }

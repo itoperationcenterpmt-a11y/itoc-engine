@@ -1,5 +1,6 @@
 """ManageEngine ServiceDesk Plus: sinkron API v3 (inkremental) + impor Excel ekspor/1_Dashboard_Service_Desk.
 URL, token (nama env), pemetaan field, dan ukuran halaman dari data_source.config."""
+import logging
 import json
 import os
 import re
@@ -15,6 +16,8 @@ from .excel import Workbook, pdt, s, num
 
 COLS = ["id", "mode", "requester", "site", "category", "subcategory", "subject", "technician", "sla_name", "impact", "priority", "urgency",
         "created_at", "resolved_at", "onhold_h", "status", "desc_empty"]
+
+log = logging.getLogger("itoc.manageengine")
 
 
 def upsert(db: Session, rows: list[dict], source: str) -> int:
@@ -151,6 +154,36 @@ def sync_api(db: Session, cfg: Config, src: DataSource) -> tuple[int, str]:
     return n, f"Tickets new or changed since the previous sync; {removed} deleted in ServiceDesk Plus removed"
 
 
+def refresh(db: Session, cfg: Config, src: DataSource, since: datetime, say=print) -> tuple[int, int]:
+    """Fetch the detail of every API ticket created since `since` again, e.g. after a field was added to api_fields.
+    Read-only towards ServiceDesk Plus. Returns (updated, failed)."""
+    c = src.config
+    from .. import vault
+    token = vault.cred(db, "me.token", c.get("token_env", "ME_AUTHTOKEN"))
+    if not c.get("base_url") or not token:
+        raise RuntimeError("ManageEngine base_url / token is not set (data_source.config + env)")
+    ids = db.scalars(select(Ticket.id).where(Ticket.source == "api", Ticket.created_at >= since).order_by(Ticket.created_at)).all()
+    headers = {"authtoken": token, "Accept": "application/vnd.manageengine.sdp.v3+json"}
+    done = failed = 0
+    with httpx.Client(base_url=c["base_url"], headers=headers, timeout=c.get("timeout_s", 30), verify=c.get("verify_tls", True)) as cl:
+        for i in range(0, len(ids), 100):
+            rows = []
+            for tid in ids[i:i + 100]:
+                try:
+                    row, _ = _detail_row(cl, tid, None, c["api_fields"], cfg.p("sd.unassigned"), cfg.p("tz_offset_hours", 7), cfg)
+                except (httpx.HTTPError, ValueError, KeyError):
+                    failed += 1
+                    continue
+                if row["created_at"]:
+                    rows.append(row)
+            done += upsert(db, rows, "api")
+            db.commit()                                          # keep what is done if a long run is interrupted
+            say(f"{min(i + 100, len(ids))}/{len(ids)} checked, {failed} failed")
+            if failed > 50 and not done:
+                raise RuntimeError("ServiceDesk Plus does not answer; nothing was updated")
+    return done, failed
+
+
 def _all_ids(cl: httpx.Client, size: int) -> set[str]:
     ids, start = set(), 1
     while True:
@@ -171,6 +204,9 @@ def _remove_missing(db: Session, live: set[str]) -> int:
         return 0
     local = db.scalars(select(Ticket.id).where(Ticket.source == "api")).all()
     gone = [i for i in local if i not in live]
+    if len(local) > 50 and len(gone) > max(50, len(local) * 0.05):   # many tickets missing at once looks like a filtered list (view or technician rights), not deletions: keep them
+        log.warning("ManageEngine: %d of %d tickets missing from the ID list; nothing removed", len(gone), len(local))
+        return 0
     for i in range(0, len(gone), 1000):
         db.execute(delete(Ticket).where(Ticket.source == "api", Ticket.id.in_(gone[i:i + 1000])))
     return len(gone)

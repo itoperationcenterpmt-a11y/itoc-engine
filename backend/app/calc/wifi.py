@@ -2,7 +2,7 @@
 from datetime import date, datetime, time as dtime, timedelta
 from sqlalchemy import func
 from ..models import DataSource, WifiAp, WifiClient, WifiSession, WifiStat, ZbxLocMap
-from ..store import Config
+from ..store import Config, cached
 from .network import site_resolver
 from ..timeutil import ms
 
@@ -60,7 +60,8 @@ def history(db, cfg: Config, a: date, b: date, zone: str = "", ssid: str = "", s
             "daily": daily, "byZone": grp(S.zone), "bySsid": grp(S.ssid), "byLoc": grp(S.loc), "byAp": grp(S.ap_name), "byDevice": grp(S.device, 8), "top": top, "hours": hours}
 
 
-def build(db, cfg: Config, user=None, zone: str = "", ssid: str = "", band: str = "", site: str = "", a: date | None = None, b: date | None = None, unlimited: bool = False) -> dict:
+def build(db, cfg: Config, user=None, zone: str = "", ssid: str = "", band: str = "", site: str = "", a: date | None = None, b: date | None = None, unlimited: bool = False, light: bool = False) -> dict:
+    """light=True (Overview, Network, Management Summary) leaves out the client list, which only the WiFi page shows."""
     every_row = db.query(WifiClient).order_by(WifiClient.username, WifiClient.mac).all()
     to_site = site_resolver(db)
     ap_loc = lambda name, zone: to_site((name or "").split("-")[0], zone) or zone or "-"            # kode di awal nama AP (mis. SRG-RUANG IT), lalu zone -> lokasi master (nama atau alias)
@@ -101,7 +102,7 @@ def build(db, cfg: Config, user=None, zone: str = "", ssid: str = "", band: str 
     for k, x in locs.items():
         x["k"] = k
     by_loc_ap = sorted(locs.values(), key=lambda x: (-(x["apTotal"] - x["apOnline"]), -x["clients"]))
-    hist = history(db, cfg, a, b, zone, ssid, site) if a and b else None
+    hist = cached(("wifi_hist", a, b, zone, ssid, site), lambda: history(db, cfg, a, b, zone, ssid, site)) if a and b else None
     return {"byLocAp": by_loc_ap, "hist": hist, "portal": portal, "portalLogin": sum(1 for x in portal if x["status"] == "login"), "byLoc": _top(rows, loc, 10), "total": len(rows), "users": len({r.username for r in rows if r.username}), "named": sum(1 for r in rows if r.username), "weak": sum(1 for r in rows if r.rssi is not None and r.rssi < weak), "weakAt": weak,
             "rx": sum(r.rx_bytes or 0 for r in rows), "tx": sum(r.tx_bytes or 0 for r in rows),
             "apTotal": len(aps), "apOnline": sum(1 for a in aps if isup(a)), "apDown": down if unlimited else down[:50],
@@ -110,7 +111,7 @@ def build(db, cfg: Config, user=None, zone: str = "", ssid: str = "", band: str 
             "top": [{"user": r.username, "host": r.hostname, "mac": r.mac, "ssid": r.ssid, "ap": r.ap_name, "bytes": tot(r), "rx": r.rx_bytes, "tx": r.tx_bytes}
                     for r in sorted(rows, key=lambda r: -tot(r))[:10]],
             "trend": trend, "opts": opts, "canKill": bool(user and can_kill(user, cfg)),
-            "list": [{"mac": r.mac, "ip": r.ip, "user": r.username, "host": r.hostname, "ssid": r.ssid, "ap": r.ap_name, "zone": r.zone, "loc": loc(r), "os": r.os, "band": _band(r),
+            "list": [] if light else [{"mac": r.mac, "ip": r.ip, "user": r.username, "host": r.hostname, "ssid": r.ssid, "ap": r.ap_name, "zone": r.zone, "loc": loc(r), "os": r.os, "band": _band(r),
                       "rssi": r.rssi, "vlan": r.vlan, "since": ms(r.started_at), "rx": r.rx_bytes, "tx": r.tx_bytes, "auth": (r.raw or {}).get("authMethod")} for r in rows[:3000]],
             "updated": ms(last + (now - datetime.utcnow())) if last else None,
             "stale": bool(last) and (datetime.utcnow() - last).total_seconds() > every * 60 * 3,

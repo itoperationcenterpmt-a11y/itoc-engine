@@ -3,7 +3,7 @@
 2. Data operasional hasil sinkron API / impor.
 Waktu disimpan sebagai TIMESTAMP tanpa zona = jam lokal (WIB), sama seperti ekspor sumber."""
 from datetime import datetime, date
-from sqlalchemy import (String, Integer, SmallInteger, Float, Boolean, Text, DateTime, Date, BigInteger,
+from sqlalchemy import (String, Integer, SmallInteger, Float, Boolean, Text, DateTime, Date, BigInteger, LargeBinary,
                         ForeignKey, Index, UniqueConstraint, func)
 from sqlalchemy.dialects.postgresql import JSONB, ARRAY
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -61,6 +61,7 @@ class User(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     username: Mapped[str] = mapped_column(String(60), unique=True)
     full_name: Mapped[str] = mapped_column(String(120))
+    email: Mapped[str | None] = mapped_column(String(160))   # required for new accounts; SSO finds the account by this address (NULL only on older accounts)
     role_key: Mapped[str] = mapped_column(ForeignKey("role.key"))
     password_hash: Mapped[str] = mapped_column(String(120))
     active: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -68,7 +69,11 @@ class User(Base):
     last_login: Mapped[datetime | None] = mapped_column(DateTime)
     site: Mapped[str | None] = mapped_column(String(120))  # untuk role EOS: batasi ke branch sendiri
     profile: Mapped[str] = mapped_column(String(40), default="default", server_default="default")   # chosen dashboard profile
+    token_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")   # JWT claim "tv"; bumped on logout/password change so old tokens stop working
     role: Mapped[Role] = relationship(lazy="joined")
+
+
+Index("ux_app_user_email", func.lower(User.email), unique=True)
 
 
 class Site(Base):
@@ -542,6 +547,7 @@ class ZbxEvent(Base):
     name: Mapped[str | None] = mapped_column(String(255))
     start_at: Mapped[datetime] = mapped_column(DateTime, index=True)
     end_at: Mapped[datetime | None] = mapped_column(DateTime)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime)       # last sync at which the event was still open in Zabbix (or its device was still down): where an event that vanished from Zabbix is closed
 
 
 class ZbxStat(Base):
@@ -668,3 +674,142 @@ class SocFwMap(Base):
     __tablename__ = "soc_fw_map"
     fw: Mapped[str] = mapped_column(String(120), primary_key=True)
     site: Mapped[str | None] = mapped_column(String(120))
+
+
+class MajorIncident(Base):
+    """Major Incident War Room record with cross-shift timeline updates."""
+    __tablename__ = "major_incident"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    title: Mapped[str] = mapped_column(String(220))
+    severity: Mapped[str] = mapped_column(String(16), default="sev2")          # sev1 | sev2 | sev3
+    status: Mapped[str] = mapped_column(String(20), default="open")            # open | monitoring | resolved
+    site: Mapped[str | None] = mapped_column(String(120))
+    summary: Mapped[str | None] = mapped_column(Text)
+    root_cause: Mapped[str | None] = mapped_column(Text)
+    commander: Mapped[str | None] = mapped_column(String(120))
+    started_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime)
+    created_by: Mapped[str] = mapped_column(String(60), default="system")
+
+
+class IncidentUpdate(Base):
+    """Chronological timeline entry belonging to a MajorIncident."""
+    __tablename__ = "incident_update"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    incident_id: Mapped[int] = mapped_column(Integer, ForeignKey("major_incident.id", ondelete="CASCADE"), index=True)
+    at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    author: Mapped[str] = mapped_column(String(120))
+    kind: Mapped[str] = mapped_column(String(20), default="update")            # update | escalation | mitigation | resolved
+    message: Mapped[str] = mapped_column(Text)
+
+
+class ReportSchedule(Base):
+    """Scheduled automated report / shift digest delivery via Email or Webhook."""
+    __tablename__ = "report_schedule"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(140))
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    frequency: Mapped[str] = mapped_column(String(20), default="daily")        # shift | daily | weekly | monthly
+    run_time: Mapped[str] = mapped_column(String(10), default="08:00")         # HH:MM local WIB
+    day_of_week: Mapped[int | None] = mapped_column(Integer)                   # 0=Mon..6=Sun
+    day_of_month: Mapped[int | None] = mapped_column(Integer)                  # 1..28
+    report_kind: Mapped[str] = mapped_column(String(40), default="shift_summary")
+    fmt: Mapped[str] = mapped_column(String(16), default="text")               # text | pdf | xlsx
+    site: Mapped[str | None] = mapped_column(String(120))
+    channel: Mapped[str] = mapped_column(String(20), default="webhook")        # webhook | email | both
+    recipients: Mapped[str | None] = mapped_column(Text)                       # comma-separated emails
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime)
+    last_status: Mapped[str | None] = mapped_column(String(220))
+    audience: Mapped[str] = mapped_column(String(10), default="ops", server_default="ops")   # shift report reader: ops (shift team) | mgmt (management)
+    attach: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]")          # generated files sent with it: pdf, xlsx
+    last_period: Mapped[str | None] = mapped_column(String(60))                             # the period last sent (shift:2026-12-05:3, daily:2026-12-06, ...): one period is sent once
+    targets: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]")         # ids of registered recipients (notify_recipient) that also get it
+
+
+class ReportRun(Base):
+    """One run of a report schedule: when, which period, sent or failed, and through which channels."""
+    __tablename__ = "report_run"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    schedule_id: Mapped[int] = mapped_column(Integer, ForeignKey("report_schedule.id", ondelete="CASCADE"), index=True)
+    at: Mapped[datetime] = mapped_column(DateTime, index=True)
+    period: Mapped[str] = mapped_column(String(60))
+    ok: Mapped[bool] = mapped_column(Boolean)
+    channels: Mapped[str] = mapped_column(String(60), default="")
+    message: Mapped[str | None] = mapped_column(Text)
+
+
+# ---------------- notifications: recipients, outbox, archive ----------------
+class NotifyRecipient(Base):
+    """One place messages go to: an email address, a Telegram chat, or a WhatsApp number or group, with the topics and branches it is for."""
+    __tablename__ = "notify_recipient"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(80))
+    channel: Mapped[str] = mapped_column(String(12))                       # telegram | whatsapp | email
+    target: Mapped[str] = mapped_column(String(160))                       # chat id, number / group id, or address
+    topics: Mapped[list[str]] = mapped_column(ARRAY(String), default=list)  # types of alerts (alerts.TYPES); empty = every type
+    sites: Mapped[list[str]] = mapped_column(ARRAY(String), default=list)   # empty = every branch
+    alerts: Mapped[str] = mapped_column(String(10), default="critical")    # critical (at once) | all (critical and warning at once) | none
+    digest: Mapped[bool] = mapped_column(Boolean, default=True)
+    escalation: Mapped[bool] = mapped_column(Boolean, default=False)       # also gets critical findings nobody acknowledged in time
+    commands: Mapped[bool] = mapped_column(Boolean, default=False)         # Telegram only: may ask with /noc, /eos-belawan, ...
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime)
+
+
+class NotifyMessage(Base):
+    """The outbox and the delivery history: one row per message and receiver. The worker sends queued rows and retries failures."""
+    __tablename__ = "notify_message"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+    kind: Mapped[str] = mapped_column(String(12))                          # alert | recovery | escalation | digest | event | report | command | test
+    channel: Mapped[str] = mapped_column(String(12))                       # telegram | whatsapp | email | webhook
+    recipient_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("notify_recipient.id", ondelete="SET NULL"), index=True)
+    webhook_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("webhook.id", ondelete="SET NULL"))
+    to_name: Mapped[str] = mapped_column(String(160), default="")
+    target: Mapped[str] = mapped_column(Text, default="")                  # address used for sending; for a webhook the URL stays in the webhook row
+    event: Mapped[str] = mapped_column(String(30), default="")
+    subject: Mapped[str] = mapped_column(String(240), default="")
+    body: Mapped[str] = mapped_column(Text, default="")
+    html: Mapped[str | None] = mapped_column(Text)
+    data: Mapped[dict | None] = mapped_column(JSONB)
+    refs: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]")   # keys of the findings in this message
+    archive_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("report_archive.id", ondelete="SET NULL"))   # its files are attached
+    schedule_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    period: Mapped[str | None] = mapped_column(String(60))
+    status: Mapped[str] = mapped_column(String(10), default="queued", index=True)  # queued | sending | sent | failed | cancelled | skipped
+    step: Mapped[int] = mapped_column(Integer, default=0)                  # parts already delivered (long text, files), so a retry does not repeat them
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    next_try: Mapped[datetime] = mapped_column(DateTime)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime)
+    detail: Mapped[str | None] = mapped_column(String(300))
+
+
+class NotifyState(Base):
+    """Settings and state of the notification engine (rules, worker heartbeat, last Telegram update). Not part of the public parameters."""
+    __tablename__ = "notify_state"
+    key: Mapped[str] = mapped_column(String(40), primary_key=True)
+    value: Mapped[dict] = mapped_column(JSONB)
+
+
+class ReportArchive(Base):
+    """A report as it was sent by a schedule."""
+    __tablename__ = "report_archive"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+    schedule_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    name: Mapped[str] = mapped_column(String(200))
+    period: Mapped[str] = mapped_column(String(120), default="")
+    frequency: Mapped[str] = mapped_column(String(20), default="")
+    site: Mapped[str | None] = mapped_column(String(120))
+    html: Mapped[str] = mapped_column(Text)
+
+
+class ReportArchiveFile(Base):
+    __tablename__ = "report_archive_file"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    archive_id: Mapped[int] = mapped_column(Integer, ForeignKey("report_archive.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(200))
+    mime: Mapped[str] = mapped_column(String(120))
+    size: Mapped[int] = mapped_column(Integer)
+    data: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)

@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from .. import mailer, notify, vault
 from ..db import get_db
 from ..netguard import check_url
-from ..ingest import zabbix, ruckus, panorama_api, trendmicro, milestone, uptimekuma
+from ..ingest import zabbix, ruckus, panorama_api, trendmicro, milestone, uptimekuma, node
 from ..models import ApiKey, CctvCamera, CctvHardware, DataSource, Role, User, Webhook, ZbxHost
 from ..security import rate_limit, require_admin, require_admin_area
 from ..store import audit, bump_config
@@ -28,6 +28,7 @@ CREDS = {
     "panorama": [("pano.user", "Panorama API account username", "user_env", "PANO_USER"), ("pano.pass", "Panorama API account password", "pass_env", "PANO_PASS")],
     "ruckus": [("vsz.user", "Username API vSZ", "user_env", "VSZ_USER"), ("vsz.pass", "Password API vSZ", "pass_env", "VSZ_PASS"),
               ("vsz.kill_user", "Disconnect account username (optional, a role with disconnect rights)", "kill_user_env", "VSZ_KILL_USER"), ("vsz.kill_pass", "Disconnect account password", "kill_pass_env", "VSZ_KILL_PASS")],
+    "node": [("node.token", "API token (scope: read)", "token_env", "NODE_TOKEN")],
 }
 # isian daftar tambahan per konektor (disimpan di config sumber data): (kunci, label)
 EXTRA = {"milestone": [("servers", "Milestone servers (one per line, format Name|address, e.g. Belawan|https://10.181.3.1). The same Basic user account is used on all servers")], "panorama": [("test_reports", "Panorama report names for the test (one per line, exactly as in Monitor > Manage Custom Reports)")], "zabbix": [("group_prefixes", "Host group prefixes (one per line)"), ("down_patterns", "Trigger names that mean a device is down (one per line, partial match)")]}
@@ -248,6 +249,13 @@ def integration_test(key: str, server: str = "", db: Session = Depends(get_db), 
                 finally:
                     ruckus.logout(cl, rt, ver, tk)
             return {"ok": True, "msg": f"Connected to vSZ (API {ver}), login valid, {total} active WiFi clients"}
+        if key == "node":
+            tok = vault.cred(db, "node.token", c.get("token_env", "NODE_TOKEN"))
+            if not tok:
+                raise HTTPException(422, "NODE API token is not filled in")
+            with httpx.Client(timeout=20, verify=c.get("verify_tls", True), follow_redirects=False) as cl:
+                msg = node.test_connection(cl, c["base_url"], tok)
+            return {"ok": True, "msg": msg}
         if key == "manageengine":
             tok = vault.cred(db, "me.token", c.get("token_env", "ME_AUTHTOKEN"))
             if not tok:
@@ -376,10 +384,13 @@ def smtp_test(body: TestMail, db: Session = Depends(get_db), user: User = Depend
     if "@" not in body.to:
         raise HTTPException(422, "Invalid email address")
     try:
-        mailer.send(db, [body.to.strip()], "TERA Dashboard test email", "The SMTP settings work.")
+        from ..mailhtml import simple
+        from ..store import load_config
+        text = "TERA test email\nThe mail server settings work. Scheduled reports and alerts are sent from this address."
+        mailer.send(db, [body.to.strip()], "TERA test email", text, html=simple(load_config(db), text))
     except Exception as e:
-        raise HTTPException(502, "Failed to send: " + str(e)[:200])
-    return {"ok": True, "msg": "Email uji terkirim ke " + body.to}
+        raise HTTPException(502, "Failed to send: " + mailer.explain(e)[:200])
+    return {"ok": True, "msg": "Test email sent to " + body.to}
 
 
 # ---------------- webhooks ----------------
@@ -470,4 +481,4 @@ def hook_test(wid: int, db: Session = Depends(get_db), user: User = Depends(requ
         raise HTTPException(502, "Failed to send: " + str(e)[:160])
     w.last_status, w.last_at = st, datetime.utcnow()
     db.commit()
-    return {"ok": True, "msg": "Terkirim (" + st + ")"}
+    return {"ok": True, "msg": "Sent (" + st + ")"}

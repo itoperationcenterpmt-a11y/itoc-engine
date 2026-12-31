@@ -60,3 +60,22 @@ class ShiftClock:
     def duty_date(self, now: datetime) -> date:
         """Tanggal jadwal: shift malam setelah tengah malam masih milik tanggal kemarin."""
         return (now - timedelta(hours=self.shifts[0]["start"])).date()
+
+    def bounds(self, d_from: date, d_to: date, shift: int = 0) -> tuple[datetime, datetime]:
+        """Rentang waktu untuk filter tanggal. Tanpa shift: hari kalender 00:00–24:00. Dengan shift: hari tugas (mulai shift pertama sampai
+        shift pertama esok hari), sehingga Malam 5 Des = 5 Des 22:00 sampai 6 Des pagi, sama dengan Handover dan Insight."""
+        a, b = datetime.combine(d_from, datetime.min.time()), datetime.combine(d_to, datetime.min.time()) + timedelta(days=1)
+        if shift:
+            h0 = timedelta(hours=self.shifts[0]["start"])
+            a, b = a + h0, b + h0
+        return a, b
+
+    def span(self, day: date, shift_no: int) -> tuple[datetime, datetime]:
+        """Awal dan akhir satu shift pada hari tugas `day` (akhir = awal shift berikutnya, bisa esok hari)."""
+        for i, s in enumerate(self.shifts):
+            if s["no"] == shift_no:
+                end = self.shifts[(i + 1) % self.n]["start"]
+                a = datetime.combine(day, datetime.min.time()) + timedelta(hours=s["start"])
+                b = datetime.combine(day, datetime.min.time()) + timedelta(hours=end, days=0 if end > s["start"] else 1)
+                return a, b
+        raise ValueError(f"unknown shift {shift_no}")

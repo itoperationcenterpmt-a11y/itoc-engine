@@ -1,15 +1,6 @@
 /* WiFi Users menu: active WiFi clients, Access Points, usage, and trends from Ruckus vSZ. The client list filter runs in the browser (data is already loaded). */
 "use strict";
 const wBytes = n => n == null ? "-" : n >= 1099511627776 ? fx(n / 1099511627776, 2) + " TB" : n >= 1073741824 ? fx(n / 1073741824, 2) + " GB" : n >= 1048576 ? fx(n / 1048576, 1) + " MB" : fmt(Math.round(n / 1024)) + " KB";
-const wSel = (id, label, items) => `<select id="${id}" data-wf aria-label="${label}"><option value="">${label}</option>${[...new Set(items.filter(x => x && x !== "-"))].sort().map(x => `<option>${esc(x)}</option>`).join("")}</select>`;
-function applyWP() {
-  const q = (($("wpq") || {}).value || "").trim().toLowerCase(), st = ($("wpSt") || {}).value || "";
-  document.querySelectorAll("#plist tbody tr").forEach(r => { r.hidden = (q && !r.textContent.toLowerCase().includes(q)) || (st && r.children[1].textContent.trim() !== st); });
-}
-function applyWF() {
-  const q = (($("dq") || {}).value || "").trim().toLowerCase(), f = {4: $("wfSsid"), 5: $("wfAp"), 6: $("wfZone"), 8: $("wfBand")};
-  document.querySelectorAll("#dlist tbody tr").forEach(r => { r.hidden = (q && !r.textContent.toLowerCase().includes(q)) || Object.entries(f).some(([i, s]) => s && s.value && r.children[i].textContent.trim() !== s.value); });
-}
 async function wifiKill(mac, mode) {
   const x = V.wifi.list.find(r => r.mac === mac); if (!x) return;
   const lbl = mode === "deauth" ? "Deauth" : "Disconnect";
@@ -34,7 +25,7 @@ function wifiPanels(W) {
     portal: () => {
       const rows = W.portal.map(x => [x.user || "-", {h: x.status === "login" ? pill("good", "Login") : pill("idle", "Not logged in")}, x.loc || "-", x.zone || "-", x.ap || "-", x.ssid || "-", x.ip || "-", x.mac, {h: x.rssi == null ? "-" : `<span class="${x.rssi < W.weakAt ? "crit-t" : ""}">${x.rssi} dBm</span>`}, x.since ? dtime(x.since) : "-", wBytes(x.tx), wBytes(x.rx)]
         .concat(W.canKill ? [{h: `<button type="button" class="btn ghost sm" data-wkill="${esc(x.mac)}" data-mode="disconnect" title="Disconnect this user's session">Disconnect</button> <button type="button" class="btn ghost sm" data-wkill="${esc(x.mac)}" data-mode="deauth" title="Deauth: the portal asks for login again">Deauth</button>`}] : []));
-      return panel("c12", "Portal Users", fmt(W.portalLogin) + " logged in of " + fmt(W.portal.length) + " portal clients", `<div class="dtool"><input type="search" id="wpq" class="msearch" placeholder="Search username, location, AP, IP, or MAC" aria-label="Search portal users"><select id="wpSt" data-wp aria-label="Status"><option value="">All statuses</option><option>Login</option><option>Not logged in</option></select><span class="sub">Clients on the portal SSID (Hotspot/Guest). Location follows the Location filter above</span></div><div id="plist">${tbl(["Username", "Status", "Location", "Zone", "AP", "SSID", "IP", "MAC", "Signal", "Connected since", "Download", "Upload"].concat(W.canKill ? ["Action"] : []), rows, {tall: true, empty: "No clients on the portal SSID yet."})}</div>`);
+      return panel("c12", "Portal Users", fmt(W.portalLogin) + " logged in of " + fmt(W.portal.length) + " portal clients", `<div class="dtool"><span class="sub">Clients on the portal SSID (Hotspot/Guest). Location follows the Location filter above</span></div><div id="plist">${tbl(["Username", "Status", "Location", "Zone", "AP", "SSID", "IP", "MAC", "Signal", "Connected since", "Download", "Upload"].concat(W.canKill ? ["Action"] : []), rows, {tall: true, empty: "No clients on the portal SSID yet."})}</div>`);
     },
     top: () => panel("c8", "Top Usage", "", tbl(["User / Host", "MAC", "SSID", "AP", "Download", "Upload", "Total"], W.top.map(x => [x.user || x.host || "-", x.mac, x.ssid || "-", x.ap || "-", wBytes(x.tx), wBytes(x.rx), wBytes(x.bytes)]), {r: [4, 5, 6], empty: "No data yet."})),
     apdown: () => panel("c4", "Access Points Not Online", fmt(W.apTotal - W.apOnline) + " of " + fmt(W.apTotal), tbl(["AP", "Zone", "Status", "Last seen"], W.apDown.slice(0, 10).map(x => [x.name || "-", x.zone || "-", x.status || "-", x.since ? dtime(x.since) : "-"]), {empty: "All APs are online."}))
@@ -71,5 +62,5 @@ function wifiHist(W) {
   const L = W.list;
   return insArea("wifi") + (warns.length ? grid(`<section class="panel c12"><ul class="att">${warns.join("")}</ul></section>`) : "") + kp + grid(
     P.portal() + P.trend() + P.band() + P.ssid() + P.usage() + P.ap() + P.zone() + P.loc() + P.top() + P.apdown() +
-    panel("c12", "Client List", W.total + " clients" + (W.total > L.length ? ", showing " + L.length : ""), `<div class="dtool"><input type="search" id="dq" class="msearch" placeholder="Search username, host, MAC, IP, SSID, or AP" aria-label="Search clients">${wSel("wfSsid", "All SSIDs", L.map(x => x.ssid))}${wSel("wfAp", "All APs", L.map(x => x.ap))}${wSel("wfZone", "All zones", L.map(x => x.zone))}${wSel("wfBand", "All bands", L.map(x => x.band))}<span class="sub">${W.canKill ? "Disconnect ends the session; Deauth makes the client log in again" : "Your account can only view"}</span></div><div id="dlist">${tbl(heads, rows, {tall: true, empty: "No active clients."})}</div>`)) + (W.hist ? wifiHist(W) : "");
+    panel("c12", "Client List", W.total + " clients" + (W.total > L.length ? ", showing " + L.length : ""), `<div class="dtool"><span class="sub">${W.canKill ? "Disconnect ends the session; Deauth makes the client log in again" : "Your account can only view"}</span></div><div id="dlist">${tbl(heads, rows, {tall: true, empty: "No active clients."})}</div>`)) + (W.hist ? wifiHist(W) : "");
 }

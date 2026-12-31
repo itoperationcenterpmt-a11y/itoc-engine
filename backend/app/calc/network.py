@@ -56,16 +56,15 @@ def site_cond(db: Session, site: str):
     return or_(func.lower(PrtgSensor.device).in_(names), code.in_(names))
 
 
-def _bounds(cfg: Config, d_from: date, d_to: date):
+def _bounds(cfg: Config, d_from: date, d_to: date, shift: int = 0):
     start = datetime.fromisoformat(cfg.p("data_start"))
-    now_h = cfg.now().replace(minute=0, second=0)
-    a = max(start, datetime.combine(d_from, datetime.min.time()))
-    b = min(now_h, datetime.combine(d_to, datetime.min.time()) + timedelta(days=1))
-    return a, b
+    now_h = cfg.now().replace(minute=0, second=0, microsecond=0)
+    a, b = cfg.clock.bounds(d_from, d_to, shift)                # with a shift: duty days, so the night shift after midnight is included
+    return max(start, a), min(now_h, b)
 
 
 def build(db: Session, cfg: Config, d_from: date, d_to: date, shift: int = 0, site: str = "") -> dict:
-    a, b = _bounds(cfg, d_from, d_to)
+    a, b = _bounds(cfg, d_from, d_to, shift)
     q = select(PrtgSensor).where(PrtgSensor.active.is_(True))
     if site:
         q = q.where(site_cond(db, site))
@@ -94,18 +93,21 @@ def build(db: Session, cfg: Config, d_from: date, d_to: date, shift: int = 0, si
     dayhit = 0
     tin, tout, tseen, ttot = [0.0] * len(hours), [0.0] * len(hours), [0] * len(hours), [0.0] * len(hours)
     out, harian = [], []
+    dhours: dict = {}                                            # sensor -> hours with downtime, to see which links were down at the same time
     for s in sensors:
         up = dn = sm = si = so = mx = vol = 0.0
         n = 0
         rg = rf = 0.0
         dd = {}
         for j, h in enumerate(hours):
-            x = dd.setdefault(iso(h), {"m": 0.0, "h": 0, "t": 0.0})
+            x = dd.setdefault(iso(clk.duty_date(h)) if shift else iso(h), {"m": 0.0, "h": 0, "t": 0.0})
             r = data.get((s.id, h))
             if r is None or not r.seen:
                 continue
             ii, oo, dw = r.in_mbps or 0, r.out_mbps or 0, r.down_s or 0
             tt = ii + oo
+            if dw > 0:
+                dhours.setdefault(s.id, set()).add(h)
             up += 3600 - dw; dn += dw; sm += tt; si += ii; so += oo; n += 1; mx = max(mx, tt); vol += tt * 3600 / 8
             x["m"] += dw / 60; x["h"] += 1; x["t"] += tt
             tin[j] += ii; tout[j] += oo; tseen[j] += 1; ttot[j] += tt
@@ -134,17 +136,26 @@ def build(db: Session, cfg: Config, d_from: date, d_to: date, shift: int = 0, si
     if ids:
         for e in db.scalars(select(PrtgEvent).where(PrtgEvent.sensor_id.in_(ids), PrtgEvent.end_at > a, PrtgEvent.start_at < b)):
             st, en = max(e.start_at, a), min(e.end_at, b)
-            if st.replace(minute=0, second=0, microsecond=0) in hset:
+            if not shift:
                 kej.append([e.sensor_id, st, en, round((en - st).total_seconds() / 6) / 10])
+                continue
+            segs = []                                           # with a shift: the part of the outage inside the shift's hours, also when it started in the shift before
+            h = st.replace(minute=0, second=0, microsecond=0)
+            while h < en:
+                if h in hset:
+                    segs.append((max(st, h), min(en, h + timedelta(hours=1))))
+                h += timedelta(hours=1)
+            if segs:
+                kej.append([e.sensor_id, segs[0][0], segs[-1][1], round(sum((y - x).total_seconds() for x, y in segs) / 6) / 10])
     kej.sort(key=lambda k: -k[3])
-    N = {"from": a, "to": b, "hours": len(hours), "P": cfg.net_params(), "sensors": out, "harian": harian, "kej": kej, "dayhit": dayhit}
+    N = {"from": a, "to": b, "hours": len(hours), "P": cfg.net_params(), "sensors": out, "harian": harian, "kej": kej, "dayhit": dayhit, "dhours": dhours}
     return {"N": N, "hourly": {"k": [ms(h) for h in hours], "tin": tin, "tout": tout, "ttot": ttot, "tseen": tseen}}
 
 
 def series(db: Session, cfg: Config, sensor_id: str, d_from: date, d_to: date, shift: int = 0) -> dict | None:
     if not sensor_id or not db.get(PrtgSensor, sensor_id):
         return None
-    a, b = _bounds(cfg, d_from, d_to)
+    a, b = _bounds(cfg, d_from, d_to, shift)
     rows = {r.ts: r for r in db.scalars(select(PrtgHourly).where(PrtgHourly.sensor_id == sensor_id, PrtgHourly.ts >= a, PrtgHourly.ts < b))}
     res = {"t": [], "i": [], "o": [], "a": [], "d": []}
     day_avg = {iso(r.day): r for r in db.scalars(select(PrtgDaily).where(PrtgDaily.sensor_id == sensor_id, PrtgDaily.day >= a.date(), PrtgDaily.day <= b.date()))}
@@ -204,10 +215,11 @@ def calc(N: dict, cfg: Config) -> dict | None:
                   "uA": s["avg"] / cap if cap else None, "uP": s["max"] / cap if cap else None})
     st = cfg.p("net.status_labels")
     n = len(S)
-    U, Dn = sum(s["up"] for s in S), sum(s["down"] for s in S)
+    rated = [s for s in S if s["status"] != st["nodata"]] or S              # links with too little monitored time do not move the average availability
+    U, Dn = sum(s["up"] for s in rated), sum(s["down"] for s in rated)
     cs = lambda k: sum(1 for s in S if s["status"] == st[k])
     R = {"n": n, "from": ms(N["from"]), "to": ms(N["to"]), "P": P, "links": n, "avail": U / (U + Dn) if U + Dn else None, "ok": cs("ok"), "bad": cs("bad"),
-         "nodata": cs("nodata"), "downH": Dn / 3600, "noDown": sum(1 for s in S if s["down"] == 0),
+         "nodata": cs("nodata"), "downH": sum(s["down"] for s in S) / 3600, "noDown": sum(1 for s in S if s["down"] == 0),
          "cov": sum(s["monH"] for s in S) / (n * perH) if n and perH else 0, "mbps": sum(s["avg"] for s in S), "volTB": sum(s["vol"] for s in S) / 1e6,
          "utilHigh": sum(1 for s in S if s["uP"] is not None and s["uP"] >= P["utilPeak"]),
          "utilAvgHigh": sum(1 for s in S if s["uA"] is not None and s["uA"] >= P["utilAvg"]), "noCap": sum(1 for s in S if not s["cap"])}
@@ -237,8 +249,13 @@ def calc(N: dict, cfg: Config) -> dict | None:
         g["downMin"], g["maxMin"], g["minMin"] = sum(dm), max(dm), min(dm)
         avs = [s["av"] for s in L if s["av"] is not None]
         g["minAv"] = min(avs) if avs else None
-        g["same"] = (lab["single"] if len(L) < 2 else lab["nocmp"] if g["nodata"] > 0 else lab["nodown"] if g["maxMin"] == 0
-                     else lab["yes"] if g["maxMin"] - g["minMin"] <= tol else lab["no"])
+        hrs = [N["dhours"].get(s["id"]) for s in L if s["down"] > 0]
+        if g["maxMin"] > 0 and all(hrs):                         # hourly data for every link that was down: they are simultaneous when two were down in the same hour
+            both = len(hrs) >= 2 and any(len(a_ & b_) for i, a_ in enumerate(hrs) for b_ in hrs[i + 1:])
+            same_ = lab["yes"] if both else lab["no"]
+        else:                                                      # only daily PDF totals: compare the minutes as before
+            same_ = lab["yes"] if g["maxMin"] - g["minMin"] <= tol else lab["no"]
+        g["same"] = (lab["single"] if len(L) < 2 else lab["nocmp"] if g["nodata"] > 0 else lab["nodown"] if g["maxMin"] == 0 else same_)
         R["lokasi"].append(g)
     R["sameYes"] = sum(1 for x in R["lokasi"] if x["same"] == lab["yes"])
     R["sameCmp"] = R["sameYes"] + sum(1 for x in R["lokasi"] if x["same"] == lab["no"])

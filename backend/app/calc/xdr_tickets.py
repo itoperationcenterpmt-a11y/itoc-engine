@@ -14,11 +14,14 @@ def _tokens(name) -> set:
     return out
 
 
+MAX_LOOKBACK_DAYS = 120
+
+
 def refs(db, alerts, window_days: int = 30) -> dict:
     """alert id -> up to 4 tickets [{id, subject, status, created}] that mention one of its hosts or its id."""
     if not alerts:
         return {}
-    lo = min(a.created_at for a in alerts) - timedelta(days=1)
+    lo = max(min(a.created_at for a in alerts), max(a.created_at for a in alerts) - timedelta(days=MAX_LOOKBACK_DAYS)) - timedelta(days=1)   # one very old open alert must not pull a year of tickets
     tks = [(i, s or "", st, c, (s or "").upper()) for i, s, st, c in db.execute(select(M.Ticket.id, M.Ticket.subject, M.Ticket.status, M.Ticket.created_at).where(M.Ticket.created_at >= lo))]
     out = {}
     for a in alerts:

@@ -14,8 +14,9 @@ class Settings(BaseSettings):
     frontend_dir: str = "../frontend"
     run_scheduler: bool = True
     upload_max_mb: int = 40
-    restore_max_mb: int = 1024         # batas ukuran file .sql untuk Restore (Admin → System)
-    backup_dir: str = "/srv/backups"   # cadangan pengaman sebelum restore disimpan di sini
+    restore_max_mb: int = 1024         # batas ukuran file .dump untuk Restore (Admin → System)
+    backup_dir: str = "/srv/backups"   # cadangan pengaman sebelum restore disimpan di sini (dienkripsi age bila BACKUP_AGE_RECIPIENT diisi dan program age ada)
+    restore_database_url: str = ""     # opsional: koneksi khusus pg_restore (role non-superuser pemilik tabel); kosong = database_url
 
 
 @lru_cache
