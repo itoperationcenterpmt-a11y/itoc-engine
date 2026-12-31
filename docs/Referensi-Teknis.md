@@ -82,6 +82,8 @@ Jadwal laporan ada di Admin → Notifications → Scheduled Reports: per shift (
 cd backend && pip install -r requirements-dev.txt && python -m pytest -q tests
 ```
 
+**Skala tampilan** (`frontend/app.css`): huruf 11, 12, 13, 15, 17, 20 px (angka besar 24, 32); jarak 2, 4, 6, 8, 12, 16, 20, 24, 32 px; di layar 900 px ke bawah setiap tombol minimal 44 px. `tests/test_style_scale.py` gagal bila ada ukuran huruf atau jarak di luar skala. Layar TV dan halaman login dikecualikan karena dipaskan ke satu layar.
+
 Tes ini tidak membutuhkan database. Isinya jendela shift dan hari tugas, SLA jam kantor dan on-hold, model Duty Report, serta aturan notifikasi.
 
 ## Catatan

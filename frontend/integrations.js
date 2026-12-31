@@ -166,9 +166,9 @@ MSG=$(curl -sG "${base}/api/insights/summary" \\
   ];
   const quick = ["/help", "/fullday", "/isp", "/noc", "/soc", "/eos", "/cabang"];
   return admTitle("Bot & Notifier API (WhatsApp & Telegram)", "Command templates and API endpoints for WA/Telegram bot bridges or standalone scheduled notifiers. Authenticate with an API key from Access → API Keys.", `<button type="button" class="btn ghost sm" data-adm="apikeys">API Keys</button><button type="button" class="btn ghost sm" data-adm="webhooks">Webhooks</button><button type="button" class="btn ghost sm" data-adm="parameter">Edit chat.commands</button>`) + intMsg() +
-    `<div class="formbox" style="margin-bottom:14px"><form class="toolbar" data-int-form="cmdtest" style="margin:0"><input id="cmdTestIn" type="text" data-f="cmd" value="${esc(INT.cmdIn)}" placeholder="Ketik command, mis. /isp atau /isp-belawan atau /fullday-20261123" style="flex:1;min-width:220px"><button class="btn" type="submit"${INT.cmdBusy ? " disabled" : ""}>${INT.cmdBusy ? "Testing…" : "Test Command"}</button>${INT.cmdOut ? `<button type="button" class="btn ghost" data-int="cmdcopy" data-id="cmdOutPre">Copy Output</button>` : ""}</form>` +
+    `<div class="formbox" style="margin-bottom:12px"><form class="toolbar" data-int-form="cmdtest" style="margin:0"><input id="cmdTestIn" type="text" data-f="cmd" value="${esc(INT.cmdIn)}" placeholder="Ketik command, mis. /isp atau /isp-belawan atau /fullday-20261123" style="flex:1;min-width:220px"><button class="btn" type="submit"${INT.cmdBusy ? " disabled" : ""}>${INT.cmdBusy ? "Testing…" : "Test Command"}</button>${INT.cmdOut ? `<button type="button" class="btn ghost" data-int="cmdcopy" data-id="cmdOutPre">Copy Output</button>` : ""}</form>` +
     `<div class="chips sm" style="margin-top:8px">${quick.map(q => `<button type="button" class="chip" data-int="cmdfill" data-key="${esc(q)}">${esc(q)}</button>`).join("")}</div>` +
-    `${INT.cmdOut ? `<pre class="sumtxt" id="cmdOutPre" style="margin-top:10px;max-height:300px">${esc(INT.cmdOut)}</pre>` : `<p class="sub" style="margin:8px 0 0">Klik <b>Test Command</b> atau salah satu command di bawah untuk melihat preview pesan siap kirim ke WA/Telegram.</p>`}</div>` +
+    `${INT.cmdOut ? `<pre class="sumtxt" id="cmdOutPre" style="margin-top:8px;max-height:300px">${esc(INT.cmdOut)}</pre>` : `<p class="sub" style="margin:8px 0 0">Klik <b>Test Command</b> atau salah satu command di bawah untuk melihat preview pesan siap kirim ke WA/Telegram.</p>`}</div>` +
     `<h4 class="admsub">Daftar Template Command (${cmds.length + 2} perintah aktif)</h4>` +
     tbl(["Command", "Aliases", "Tipe & Scope", "Contoh Penggunaan", "Keterangan", "Aksi"], rows, {tall: true}) +
     `<h4 class="admsub">Template Integrasi Notifier (Integrasi Bot &amp; Mandiri)</h4>` +
@@ -261,7 +261,7 @@ function vAudit() {
       <input type="search" class="msearch" data-f="q" value="${esc(f.q)}" placeholder="Search activity or user" aria-label="Search">
       <button class="btn" type="submit">Apply</button><button class="btn ghost" type="button" data-int="audreset">Reset</button></form>
     ${tbl(["Time (WIB)", "User", "Activity"], rows, {tools: false, tall: true, empty: "No records for this filter."})}
-    ${AUD.rows.length < AUD.total ? `<div class="toolbar" style="margin-top:10px"><button class="btn ghost" type="button" data-int="audmore">Show more</button></div>` : ""}`;
+    ${AUD.rows.length < AUD.total ? `<div class="toolbar" style="margin-top:8px"><button class="btn ghost" type="button" data-int="audmore">Show more</button></div>` : ""}`;
 }
 document.addEventListener("click", e => {
   const b = e.target.closest("[data-int]"); if (!b) return;

@@ -357,7 +357,7 @@ function lockAdmin() {
   const v = $("view");
   v.querySelectorAll("[data-adduser],[data-edit-user],[data-reset-user],[data-toggle-user],[data-del-user],[data-resetuser],[data-w],[data-toggleuser],[data-medit],[data-mdel],[data-sync],form button[type=submit]").forEach(e => e.hidden = true);
   v.querySelectorAll("form input, form select, form textarea").forEach(e => e.disabled = true);
-  v.insertAdjacentHTML("afterbegin", `<div class="msg" style="margin-bottom:10px">Read-only</div>`);
+  v.insertAdjacentHTML("afterbegin", `<div class="msg" style="margin-bottom:8px">Read-only</div>`);
 }
 async function downloadReport(kind, btn) {
   const q = new URLSearchParams({from: S.from, to: S.to, shift: S.sf, site: S.site, kind: S.rkind === "custom" ? "custom:" + (S.rsecs || []).join(",") : S.rkind || "full", preset: S.rpreset, ...ticketQ()}), old = btn.innerHTML;
