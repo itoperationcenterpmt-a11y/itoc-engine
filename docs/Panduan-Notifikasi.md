@@ -40,7 +40,7 @@ Penerima dengan pilihan lokasi hanya menerima temuan lokasi itu. Temuan yang men
 
 ## 4. WhatsApp (WAHA)
 
-WAHA bukan layanan resmi WhatsApp. Pakai nomor terpisah, karena nomor bisa diblokir. TERA membatasi 15 pesan per jam dan 60 per hari; angkanya bisa diubah di Receivers & Rules.
+WAHA bukan layanan resmi WhatsApp. Pakai nomor terpisah, karena nomor bisa diblokir. TERA membatasi 15 pesan per jam dan 60 per hari; angkanya bisa diubah di Receivers & Rules. Setiap gambar dan berkas dihitung satu pesan.
 
 1. Isi `WAHA_API_KEY` di `.env` dengan string acak panjang. TERA membaca alamat dan kuncinya sendiri dari sini.
 2. Jalankan gerbangnya (image sekitar 4 GB, memakai sekitar 0,5 GB RAM saat diam):
@@ -58,6 +58,19 @@ Ganti nomor: **Unlink phone**, lalu pindai lagi. Gerbang WAHA di server lain bis
 Tab **Scheduled Reports** → **+ Add schedule**: pilih laporan, frekuensi, jam, dan berkas. Satu jadwal bisa dikirim ke email, grup Telegram, dan grup WhatsApp sekaligus; centang tujuannya. Coba dengan **Send test**, lalu centang **Active**.
 
 **Shift Summary** memakai isi Quick Summary. Jadwal harian melaporkan kemarin pukul 00.00–24.00 (Full Day). Telegram dan WhatsApp menerima teks yang sama dengan layar Quick Summary; email menerima angka yang sama dalam bentuk laporan formal. Berkas terlampir adalah Duty Report.
+
+**CCTV** dan **Network devices** (Quick Summary) melaporkan satu bidang: online dari total per cabang, gangguan massal, dan perangkat yang belum pulih. PDF berisi gambarnya, Excel berisi daftar lengkap semua perangkat.
+
+Centang **Images in the message** untuk menyertakan gambar:
+
+| Saluran | Urutan |
+|---|---|
+| WhatsApp, Telegram | Gambar, teks, lalu berkas |
+| Email | Gambar tampil di badan email, berkas menjadi lampiran |
+
+Bila WhatsApp menolak sebuah gambar atau berkas, teksnya tetap terkirim. Berkas yang ditolak diganti tautan 72 jam bila `ui.public_url` sudah diisi. Keterangannya ada di Delivery Log.
+
+Gambar yang sama bisa dibuat dan disalin di **Insights → Quick Summary**, untuk semua jenis ringkasan. Excel tersedia untuk CCTV, Network devices, dan EOS satu cabang.
 
 Jam digest peringatan diatur terpisah di **Receivers & Rules**.
 

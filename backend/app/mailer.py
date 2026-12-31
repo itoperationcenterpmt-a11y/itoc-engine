@@ -48,8 +48,11 @@ def send(db: Session, to: list[str], subject: str, body: str, attachments: list[
     msg.set_content(body)
     if html:
         msg.add_alternative(html, subtype="html")                   # mail programs without HTML show the text
-    for name, data, mime in attachments or []:
+    for name, data, mime in sorted(attachments or [], key=lambda x: f"cid:{x[0]}" not in (html or "")):      # pictures of the text first, while it is still the second part
         main, _, sub = mime.partition("/")
+        if html and f"cid:{name}" in html:                          # shown where the text points to it, not listed as an attachment
+            msg.get_payload()[1].add_related(data, maintype=main, subtype=sub, cid=f"<{name}>", filename=name, disposition="inline")
+            continue
         msg.add_attachment(data, maintype=main, subtype=sub or "octet-stream", filename=name)
     host, port, sec = c["host"], int(c.get("port") or 587), c.get("security", "starttls")
     ctx = ssl.create_default_context()

@@ -84,7 +84,7 @@ function ecBuildOption(spec) {
         formatter: ps => {
           const i = ps[0] ? ps[0].dataIndex : 0;
           const hd = `<div style="font-weight:700;margin-bottom:4px">${esc((fulls && fulls[i]) || labels[i] || "")}</div>`;
-          return hd + ps.map(p => `<div style="display:flex;justify-content:space-between;gap:14px"><span>${p.marker}${esc(p.seriesName)}</span><b class="num">${p.value == null ? "–" : ff(p.value) + (series[p.seriesIndex] && series[p.seriesIndex].unit != null ? series[p.seriesIndex].unit : (unit || ""))}</b></div>`).join("");
+          return hd + ps.map(p => `<div style="display:flex;justify-content:space-between;gap:12px"><span>${p.marker}${esc(p.seriesName)}</span><b class="num">${p.value == null ? "–" : ff(p.value) + (series[p.seriesIndex] && series[p.seriesIndex].unit != null ? series[p.seriesIndex].unit : (unit || ""))}</b></div>`).join("");
         },
       },
       xAxis: {type: "category", data: labels, axisLine: {lineStyle: {color: line}}, axisTick: {show: false}, axisLabel: {color: muted, fontSize: fz, interval: named ? 0 : "auto", hideOverlap: !named, ...(named ? {width: innerWidth * 0.55 / labels.length, overflow: "truncate"} : {})}},
@@ -111,7 +111,7 @@ function ecBuildOption(spec) {
         formatter: ps => {
           const i = ps[0] ? ps[0].dataIndex : 0;
           const hd = `<div style="font-weight:700;margin-bottom:4px">${esc((fulls && fulls[i]) || labels[i] || "")}</div>`;
-          return hd + ps.map(p => `<div style="display:flex;justify-content:space-between;gap:14px"><span>${p.marker}${esc(p.seriesName)}</span><b class="num">${ff(p.value)}</b></div>`).join("");
+          return hd + ps.map(p => `<div style="display:flex;justify-content:space-between;gap:12px"><span>${p.marker}${esc(p.seriesName)}</span><b class="num">${ff(p.value)}</b></div>`).join("");
         },
       },
       xAxis: {type: "category", boundaryGap: false, data: labels, axisLine: {lineStyle: {color: line}}, axisTick: {show: false}, axisLabel: {color: muted, fontSize: 10.5}},

@@ -376,7 +376,8 @@ def incident_add_update(iid: int, body: UpdateIn, db: Session = Depends(get_db),
 
 # ==================== 5. SCHEDULED AUTOMATED REPORTS ====================
 SCHED_FREQ = ("shift", "daily", "weekly", "monthly")
-ATTACH = ("pdf", "xlsx", "pptx")
+ATTACH = ("img", "pdf", "xlsx", "pptx")                          # img: pictures of the Quick Summary, shown in the message
+QS_KINDS = {"qs_cctv": "cctv", "qs_network": "network"}            # schedules of one area of the Quick Summary
 CHANNELS = ("webhook", "email", "both", "chat")                   # chat: only the registered receivers in targets
 GRACE_H = {"shift": 2, "daily": 6, "weekly": 6, "monthly": 6}   # a run missed by a restart is caught up within this many hours, never days later
 
@@ -475,7 +476,7 @@ def occurrence(cfg, s, now: datetime) -> dict:
     occ = _at(now.date(), s.run_time)
     if occ > now:
         occ -= timedelta(days=1)
-    if s.report_kind == "shift_summary":
+    if s.report_kind == "shift_summary" or s.report_kind in QS_KINDS:
         day = occ.date() - timedelta(days=1)
         return {"at": occ, "key": f"daily:{occ.date()}", "scope": "day", "day": day, "d_from": day, "d_to": day, "shift": 0}
     day = clk.duty_date(occ) - timedelta(days=1)
@@ -489,7 +490,7 @@ def is_due(cfg, s, now: datetime) -> dict | None:
     return o
 
 
-def _share_links(db: Session, cfg, owner: User, files: list) -> list[str]:
+def _share_links(db: Session, cfg, owner: str, files: list) -> list[str]:
     """Links (72 hours, no sign-in) to archived files, for channels that cannot carry files. Needs ui.public_url."""
     import secrets
     from ..models import ShareLink
@@ -500,7 +501,7 @@ def _share_links(db: Session, cfg, owner: User, files: list) -> list[str]:
     out = []
     for f in files:
         token, ext = secrets.token_urlsafe(32), f.name.rsplit(".", 1)[-1]
-        db.add(ShareLink(token_hash=_hash(token), created_by=owner.username, spec={"type": "archive", "file": f.id, "fmt": ext, "kind": "scheduled"}, created_at=cfg.now(), expires_at=cfg.now() + timedelta(hours=MAX_HOURS)))
+        db.add(ShareLink(token_hash=_hash(token), created_by=owner, spec={"type": "archive", "file": f.id, "fmt": ext, "kind": "scheduled"}, created_at=cfg.now(), expires_at=cfg.now() + timedelta(hours=MAX_HOURS)))
         out.append(f"{ext.upper()}: {base}/api/share/{token}")
     return out + [f"(valid for {MAX_HOURS} hours)"]
 
@@ -510,7 +511,7 @@ ID_MONTHS = ("Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Ag
 
 def compose_report(db: Session, s: ReportSchedule, o: dict, files: bool = True) -> dict:
     """The report of one schedule for one period: subject, HTML email, chat text, and the attachments (name, bytes, type)."""
-    from .. import insight, mailhtml as MH, shift_report as SR
+    from .. import insight, mailhtml as MH
     cfg = load_config(db)
     owner = db.query(User).join(Role, User.role_key == Role.key).filter(Role.is_admin.is_(True), User.active.is_(True)).order_by(User.id).first()
     if not owner:
@@ -521,47 +522,73 @@ def compose_report(db: Session, s: ReportSchedule, o: dict, files: bool = True) 
     span = f"{o['d_from']:%d %b %Y}" + (f" – {o['d_to']:%d %b %Y}" if o["d_to"] != o["d_from"] else "")
     if s.frequency == "monthly":
         span = f"{o['d_from']:%B %Y}"
+    if s.report_kind == "shift_summary" or s.report_kind in QS_KINDS:
+        return _compose_quick(db, cfg, s, o, attach, span, owner, files)
+    attach = [k for k in attach if k != "img"]
     render = {"pdf": EXP.to_pdf, "xlsx": EXP.to_xlsx, "pptx": EXP.to_pptx}
-    if s.report_kind == "shift_summary":
-        area = SR.area_for(db, s.site or "")
-        m = SR.build(db, cfg, o["scope"], o["day"], area, s.site or "", s.audience or "ops", by="TERA (scheduled)")
-        names = [SR.file_name(m, k) for k in attach]
-        path = f"#insight?ins=report&scope={o['scope']}&area={area}&aud={s.audience or 'ops'}" + (f"&day={o['day']}" if o["day"] else "") + (f"&site={quote(s.site)}" if s.site else "")
-        id_ = lambda d: f"{d.day} {ID_MONTHS[d.month - 1]} {d.year}"
-        when = f"{ID_MONTHS[o['d_from'].month - 1]} {o['d_from'].year}" if s.frequency == "monthly" else id_(o["d_from"]) + (f" – {id_(o['d_to'])}" if o["d_to"] != o["d_from"] else "")
-        if s.frequency == "shift":
-            when += ", shift " + next((x["name"] for x in cfg.shifts if x["no"] == o["shift"]), "")
-        title = f"Laporan {'Shift' if s.frequency == 'shift' else {'daily': 'Harian', 'weekly': 'Mingguan', 'monthly': 'Bulanan'}[s.frequency]} Operasional IT"
-        if (s.audience or "ops") == "ops":                       # the shift team reads the Quick Summary: the same text in every channel; the Duty Report is the attached file
-            body = insight.shift_summary(db, cfg, None, o["scope"], o["day"], "eos" if s.site else "full", s.site or "", 3400)
-            html = MH.summary(cfg, insight.shift_summary(db, cfg, None, o["scope"], o["day"], "eos" if s.site else "full", s.site or "", tickets=400), title, when, path, names)
-            chat = lambda links: body + ("\n\n📎 *FILE*\n" + "\n".join(links) if links else "")
-            text_ = body.replace("*", "")
-        else:
-            html = MH.duty(cfg, m, path, names)
-            chat = lambda links: SR.to_text(m, 3400, links)
-            text_ = SR.to_text(m, 0).replace("*", "")
-    else:
-        f = SimpleNamespace(d_from=o["d_from"], d_to=o["d_to"], shift=o["shift"], site=s.site or "", prev=(o["d_from"] - (o["d_to"] - o["d_from"]) - timedelta(days=1), o["d_from"] - timedelta(days=1)),
-                            risp="", rgrp="", rtech="")
-        if s.frequency == "monthly":                             # a month is compared with the calendar month before it
-            last = o["d_from"] - timedelta(days=1)
-            f.prev = (last.replace(day=1), last)
-        m = REP.build(db, cfg, owner, f, kind=s.report_kind, preset="standar")
-        names = [f"TERA_{s.report_kind}_{o['d_from'].isoformat()}_{o['d_to'].isoformat()}.{k}" for k in attach]
-        path = f"#{'executive' if s.report_kind == 'summary' else 'report'}?dari={o['d_from']}&sampai={o['d_to']}" + (f"&lokasi={quote(s.site)}" if s.site else "")
-        health = insight.site_health(db, cfg) if s.report_kind in ("summary", "full", "network") and not s.site else None
-        html = MH.report(cfg, m, health, path, names, s.name)
-        lead = MH.conclusion(m)
-        one = len({k["area"] for k in MH._all_kpis(m)}) == 1
-        lines = [f"- {'' if one else k['area'] + ', '}{k['name']}: {REP.fmt(k['value'], k['kind'])}" + (f" (target {REP.fmt(k['target'], k['kind'])})" if k.get("target") is not None else "") for k in MH._all_kpis(m)[:12] if k.get("value") is not None]
-        base = (cfg.p("ui.public_url", "") or "").strip().rstrip("/")
-        notes = MH.data_notes(cfg, m)
-        chat = lambda links: "\n".join([f"📊 *{s.name}*", m["period"] + (f" · {s.site}" if s.site else ""), "", *lead, "", "*Key figures*", *lines] + (["", "*Data notes*"] + [f"- {n}" for n in notes[:4]] if notes else [])
-                                       + (["", "*Files*", *links] if links else []) + (["", f"{base}/{path}"] if base else []))
-        text_ = chat([]).replace("*", "")
+    f = SimpleNamespace(d_from=o["d_from"], d_to=o["d_to"], shift=o["shift"], site=s.site or "", prev=(o["d_from"] - (o["d_to"] - o["d_from"]) - timedelta(days=1), o["d_from"] - timedelta(days=1)),
+                        risp="", rgrp="", rtech="")
+    if s.frequency == "monthly":                             # a month is compared with the calendar month before it
+        last = o["d_from"] - timedelta(days=1)
+        f.prev = (last.replace(day=1), last)
+    m = REP.build(db, cfg, owner, f, kind=s.report_kind, preset="standar")
+    names = [f"TERA_{s.report_kind}_{o['d_from'].isoformat()}_{o['d_to'].isoformat()}.{k}" for k in attach]
+    path = f"#{'executive' if s.report_kind == 'summary' else 'report'}?dari={o['d_from']}&sampai={o['d_to']}" + (f"&lokasi={quote(s.site)}" if s.site else "")
+    health = insight.site_health(db, cfg) if s.report_kind in ("summary", "full", "network") and not s.site else None
+    html = MH.report(cfg, m, health, path, names, s.name)
+    lead = MH.conclusion(m)
+    one = len({k["area"] for k in MH._all_kpis(m)}) == 1
+    lines = [f"- {'' if one else k['area'] + ', '}{k['name']}: {REP.fmt(k['value'], k['kind'])}" + (f" (target {REP.fmt(k['target'], k['kind'])})" if k.get("target") is not None else "") for k in MH._all_kpis(m)[:12] if k.get("value") is not None]
+    base = (cfg.p("ui.public_url", "") or "").strip().rstrip("/")
+    notes = MH.data_notes(cfg, m)
+    chat = lambda links: "\n".join([f"📊 *{s.name}*", m["period"] + (f" · {s.site}" if s.site else ""), "", *lead, "", "*Key figures*", *lines] + (["", "*Data notes*"] + [f"- {n}" for n in notes[:4]] if notes else [])
+                                   + (["", "*Files*", *links] if links else []) + (["", f"{base}/{path}"] if base else []))
+    text_ = chat([]).replace("*", "")
     return {"subject": f"{s.name}: {span}" + (f", {s.site}" if s.site else ""), "html": html, "text": text_, "chat": chat, "names": names, "span": span, "owner": owner,
-            "files": [(n, render[k](m), EXP.MIME[k]) for n, k in zip(names, attach)] if files else []}
+            "pictures": [], "files": [(n, render[k](m), EXP.MIME[k]) for n, k in zip(names, attach)] if files else []}
+
+
+def _compose_quick(db: Session, cfg, s: ReportSchedule, o: dict, attach: list, span: str, owner: User, files: bool) -> dict:
+    """The Quick Summary as a report. shift_summary: the full summary (or that of one branch) with the Duty Report as its file. qs_cctv and qs_network: one area, with its own pictures, PDF and Excel.
+    The shift team reads the same text in every chat; the email is the formal version with the same figures."""
+    from .. import insight, mailhtml as MH, quick, quickimg, shift_report as SR
+    area, site, mgmt = QS_KINDS.get(s.report_kind), s.site or "", s.report_kind == "shift_summary" and (s.audience or "ops") == "mgmt"
+    kind = area or ("eos" if site else "full")
+    id_ = lambda d: f"{d.day} {ID_MONTHS[d.month - 1]} {d.year}"
+    when = f"{ID_MONTHS[o['d_from'].month - 1]} {o['d_from'].year}" if s.frequency == "monthly" else id_(o["d_from"]) + (f" – {id_(o['d_to'])}" if o["d_to"] != o["d_from"] else "")
+    if s.frequency == "shift":
+        when += ", shift " + next((x["name"] for x in cfg.shifts if x["no"] == o["shift"]), "")
+    word = "Shift" if s.frequency == "shift" else {"daily": "Harian", "weekly": "Mingguan", "monthly": "Bulanan"}[s.frequency]
+    tag = o["d_from"].isoformat() + (f"_{o['d_to'].isoformat()}" if o["d_to"] != o["d_from"] else "") + (f"_shift{o['shift']}" if o["shift"] else "")
+    models = quick.models_for(db, cfg, kind, o["scope"], o["day"], site)
+    pages = quick.images(db, cfg, kind, o["scope"], o["day"], site, models) if "img" in attach or (area and "pdf" in attach and files) else []
+    pics = [(quick.file_name(kind, tag, "jpg", site, i + 1), d, "image/jpeg") for i, d in enumerate(pages)] if "img" in attach else []
+    body = insight.shift_summary(db, cfg, None, o["scope"], o["day"], kind, site, 3400)
+    chat = lambda links: body + ("\n\n📎 *FILE*\n" + "\n".join(links) if links else "")
+    if area:
+        docs = [k for k in ("pdf", "xlsx") if k in attach]
+        names = [quick.file_name(kind, tag, k, site) for k in docs]
+        path = f"#insight?ins=summary&kind={kind}" + (f"&scope={o['scope']}" + (f"&day={o['day']}" if o["day"] else "") if not o["scope"].startswith("range:") else "") + (f"&site={quote(site)}" if site else "")
+        title = f"Laporan {word} {'CCTV' if area == 'cctv' else 'Perangkat Jaringan'}"
+        html = quick.email(cfg, models[0], title, path, [n for n, _, _ in pics], names)
+        make = lambda k: quickimg.pdf(pages) if k == "pdf" else quick.excel(models)
+        if not pages:
+            docs, names = [k for k in docs if k != "pdf"], [n for n in names if not n.endswith(".pdf")] if files else names
+    else:
+        docs = [k for k in ("pdf", "xlsx", "pptx") if k in attach]
+        ar = SR.area_for(db, site)
+        m = SR.build(db, cfg, o["scope"], o["day"], ar, site, s.audience or "ops", by="TERA (scheduled)")
+        names = [SR.file_name(m, k) for k in docs]
+        path = f"#insight?ins=report&scope={o['scope']}&area={ar}&aud={s.audience or 'ops'}" + (f"&day={o['day']}" if o["day"] else "") + (f"&site={quote(site)}" if site else "")
+        make = lambda k: {"pdf": EXP.to_pdf, "xlsx": EXP.to_xlsx, "pptx": EXP.to_pptx}[k](m)
+        if mgmt:
+            html = MH.duty(cfg, m, path, [n for n, _, _ in pics] + names)
+            chat = lambda links: SR.to_text(m, 3400, links)
+        else:
+            html = MH.summary(cfg, insight.shift_summary(db, cfg, None, o["scope"], o["day"], kind, site, tickets=400), f"Laporan {word} Operasional IT", when, path, names, [n for n, _, _ in pics])
+    text_ = (SR.to_text(m, 0) if mgmt else body).replace("*", "")
+    return {"subject": f"{s.name}: {span}" + (f", {site}" if site else ""), "html": html, "text": text_, "chat": chat, "names": [n for n, _, _ in pics] + names, "span": span, "owner": owner,
+            "pictures": pics, "files": pics + [(n, make(k), EXP.MIME[k]) for n, k in zip(names, docs)] if files else []}
 
 
 def _run_schedule_obj(db: Session, s: ReportSchedule, occ: dict | None = None) -> str:
@@ -585,7 +612,7 @@ def _run_schedule_obj(db: Session, s: ReportSchedule, occ: dict | None = None) -
     rows = [ReportArchiveFile(archive_id=a.id, name=n, mime=t, size=len(d), data=d) for n, d, t in r["files"]]
     db.add_all(rows)
     db.flush()
-    links = _share_links(db, cfg, r["owner"], rows) if hooks or any(p.channel == "whatsapp" for p in people) else []
+    links = _share_links(db, cfg, r["owner"].username, [x for x in rows if x.mime != "image/jpeg"]) if hooks else []
     kw = {"subject": r["subject"], "event": "scheduled_report", "schedule_id": s.id, "period": o["key"]}
     for x in mails + [p for p in people if p.channel == "email" and p.target.lower() not in mails]:
         to = {"recipient": x} if isinstance(x, NotifyRecipient) else {"to_name": x, "target": x}
@@ -594,7 +621,7 @@ def _run_schedule_obj(db: Session, s: ReportSchedule, occ: dict | None = None) -
         if p.channel == "telegram":
             D.add(db, now, "report", "telegram", recipient=p, body=r["chat"]([]), archive_id=a.id, **kw)
         elif p.channel == "whatsapp":
-            D.add(db, now, "report", "whatsapp", recipient=p, body=r["chat"](links), **kw)
+            D.add(db, now, "report", "whatsapp", recipient=p, body=r["chat"]([]), archive_id=a.id, data={"by": r["owner"].username}, **kw)
     for w in hooks:
         D.add(db, now, "report", "webhook", webhook=w, body=f"{r['subject']}\n\n{r['chat'](links)}", data={"schedule_id": s.id, "name": s.name, "period": o["key"]}, **kw)
     n = len(set(mails) | {p.target.lower() for p in people if p.channel == "email"})
@@ -724,11 +751,14 @@ def sched_run_now(sid: int, db: Session = Depends(get_db), user: User = Depends(
 @sched_admin.post("/preview")
 def sched_preview(body: SchedIn, db: Session = Depends(get_db), user: User = Depends(require_admin)):
     """The email and the chat text as they would be sent now, from the form as it is (nothing is stored or sent)."""
+    from base64 import b64encode
+    from .. import quick
     s = ReportSchedule(**body.model_dump())
     s.name = s.name.strip() or "Scheduled report"
     cfg = load_config(db)
     r = compose_report(db, s, occurrence(cfg, s, cfg.now()), files=False)
-    return {"subject": r["subject"], "html": r["html"], "chat": r["chat"]([]), "files": r["names"], "period": r["span"]}
+    html = quick.show_pictures(r["html"], [(n, d) for n, d, t in r["pictures"]])
+    return {"subject": r["subject"], "html": html, "images": ["data:image/jpeg;base64," + b64encode(d).decode() for _, d, _ in r["pictures"]], "chat": r["chat"]([]), "files": r["names"], "period": r["span"]}
 
 
 class TestTo(BaseModel):
@@ -756,8 +786,8 @@ def sched_test(sid: int, body: TestTo, db: Session = Depends(get_db), user: User
     db.add_all(rows)
     db.flush()
     ch = p.channel if p else "email"
-    text_ = r["text"] if ch == "email" else r["chat"](_share_links(db, cfg, r["owner"], rows) if ch == "whatsapp" else [])
-    m = D.add(db, cfg.now(), "test", ch, recipient=p, to_name=mail, target=mail, subject="[Test] " + r["subject"], body=text_, html=r["html"] if ch == "email" else None, event="scheduled_report", archive_id=a.id)
+    text_ = r["text"] if ch == "email" else r["chat"]([])
+    m = D.add(db, cfg.now(), "test", ch, recipient=p, to_name=mail, target=mail, subject="[Test] " + r["subject"], body=text_, html=r["html"] if ch == "email" else None, event="scheduled_report", archive_id=a.id, data={"by": r["owner"].username} if ch == "whatsapp" else None)
     audit(db, user.username, f"Sent a test of schedule {s.name} to {m.to_name}")
     if not D.attempt(db, m, cfg.now(), retry=False):
         raise HTTPException(502, m.detail or "Not sent")

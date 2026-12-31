@@ -66,7 +66,7 @@ function renderBellPop() {
             <span class="acts">${a.can_ack && a.unread ? `<button type="button" class="btn ghost sm" data-ack-ins="${a.ins_id}" style="margin:0">Ack</button>` : ""}${bellTarget(a.tab) ? `<button type="button" class="btn ghost sm" data-bell-go="${esc(a.tab)}" data-bell-site="${esc(a.site || "")}" style="margin:0">View →</button>` : ""}</span>
           </div>
         </div>
-      </div>`).join("") : `<div class="empty sm" style="padding:18px">No active alerts. Everything looks healthy.</div>`}</div>`;
+      </div>`).join("") : `<div class="empty sm" style="padding:16px">No active alerts. Everything looks healthy.</div>`}</div>`;
 }
 function opsInit() {
   loadAlerts();
@@ -215,13 +215,13 @@ function vSso() {
       <div class="fld"><label for="ssoUcl">Username Claim</label><input id="ssoUcl" type="text" value="${esc(d.username_claim || "preferred_username")}"></div>
       <div class="fld"><label for="ssoNcl">Display Name Claim</label><input id="ssoNcl" type="text" value="${esc(d.name_claim || "name")}"></div>
       <div class="fld"><label for="ssoRole">Auto-Provision Default Role</label><select id="ssoRole">${Object.entries(ROLES).map(([k, v]) => `<option value="${esc(k)}" ${d.default_role === k ? "selected" : ""}>${esc(v)}</option>`).join("")}</select></div>
-      <div class="fld"><label class="chk" style="margin-top:22px"><input type="checkbox" id="ssoAuto" ${d.auto_provision ? "checked" : ""}> Auto-create local user on first SSO login</label></div>
+      <div class="fld"><label class="chk" style="margin-top:24px"><input type="checkbox" id="ssoAuto" ${d.auto_provision ? "checked" : ""}> Auto-create local user on first SSO login</label></div>
       <div class="fld wide"><details class="how" style="padding:6px 0"><summary>Advanced: Explicit OAuth2 Endpoints (optional if Issuer Discovery is set)</summary>
         <div class="form" style="margin-top:8px">
           <div class="fld"><label for="ssoAuth">Authorization URL</label><input id="ssoAuth" type="url" value="${esc(d.auth_url || "")}"></div>
           <div class="fld"><label for="ssoTok">Token URL</label><input id="ssoTok" type="url" value="${esc(d.token_url || "")}"></div>
           <div class="fld"><label for="ssoInfo">UserInfo URL</label><input id="ssoInfo" type="url" value="${esc(d.userinfo_url || "")}"></div>
-          <div class="fld"><label class="chk" style="margin-top:22px"><input type="checkbox" id="ssoTls" ${d.verify_tls !== false ? "checked" : ""}> Verify TLS Certificate</label></div>
+          <div class="fld"><label class="chk" style="margin-top:24px"><input type="checkbox" id="ssoTls" ${d.verify_tls !== false ? "checked" : ""}> Verify TLS Certificate</label></div>
         </div></details></div>
       <div class="acts wide"><button class="btn" type="submit"${SSO_ST.busy ? " disabled" : ""}>Save SSO Configuration</button></div>
     </form>`;

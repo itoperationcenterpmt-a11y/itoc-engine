@@ -359,19 +359,19 @@ function apPreviewHtml() {
   const fs = (13.5 * (+d.scale || 0.9)).toFixed(1);
   return `<div class="ap-pvbox ${dark ? "pv-dark" : "pv-light"}">
     <div class="ap-pvgrid">
-      <div style="background:${esc(d.sideBg)};color:#d2dce8;padding:12px 10px;display:flex;flex-direction:column;gap:10px">
+      <div style="background:${esc(d.sideBg)};color:#d2dce8;padding:12px 12px;display:flex;flex-direction:column;gap:8px">
         <div style="display:flex;align-items:center;gap:8px;padding-bottom:8px;border-bottom:1px solid rgba(255,255,255,.1)">
           <img src="${esc(sSrc)}" alt="" style="width:${Math.round(si * 0.72)}px;height:${Math.round(si * 0.72)}px;object-fit:contain;border-radius:6px;flex:none">
           <div style="min-width:0"><img src="${esc(wmSide)}" alt="${esc(d.brand)}" style="height:${Math.round(swm * 0.85)}px;max-width:100%;object-fit:contain;display:block"><span style="font-size:10px;color:#5bb5e2;display:block;margin-top:2px">${esc(d.brandSub)}</span><span style="font-size:9px;opacity:.65;display:block">${esc(d.brandBy)}</span></div>
         </div>
         <div style="display:flex;flex-direction:column;gap:4px;font-size:11px">
-          <span style="padding:5px 8px;border-radius:6px;background:rgba(255,255,255,.12);color:#fff;border-left:3px solid ${esc(acc)}">Overview</span>
+          <span style="padding:6px 8px;border-radius:6px;background:rgba(255,255,255,.12);color:#fff;border-left:3px solid ${esc(acc)}">Overview</span>
           <span style="padding:4px 8px;opacity:.75">Ticketing</span>
           <span style="padding:4px 8px;opacity:.75">Network</span>
           <span style="padding:4px 8px;opacity:.75">Cyber Security</span>
         </div>
       </div>
-      <div style="padding:12px;display:flex;flex-direction:column;gap:10px;font-size:${fs}px">
+      <div style="padding:12px;display:flex;flex-direction:column;gap:8px;font-size:${fs}px">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
           <div><small style="color:${esc(acc)};font-weight:700;font-size:10px">DASHBOARD › OVERVIEW</small><b style="display:block;font-size:1.15em">Overview</b></div>
           <span style="display:inline-flex;align-items:center;gap:5px;font-size:10.5px;padding:3px 8px;border-radius:999px;background:var(--pv-surf);border:1px solid var(--pv-line)"><img src="${esc(fSrc)}" alt="" style="width:13px;height:13px;object-fit:contain"> ${esc(d.brand)} · ${pct}%</span>
@@ -383,12 +383,12 @@ function apPreviewHtml() {
         </div>
         <div style="position:relative;border-radius:${rad}px;overflow:hidden;border:1px solid var(--pv-line);padding:12px;background:url('${esc(bgUrl)}') center/cover no-repeat">
           <div style="position:absolute;inset:0;background:${dark ? "rgba(8,16,30,.78)" : "rgba(236,241,248,.82)"}"></div>
-          <div style="position:relative;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-            <div style="display:flex;align-items:center;gap:10px">
+          <div style="position:relative;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+            <div style="display:flex;align-items:center;gap:8px">
               <img src="${esc(lSrc)}" alt="" style="width:${Math.round(li * 0.65)}px;height:${Math.round(li * 0.65)}px;object-fit:contain;border-radius:8px">
               <div><img src="${esc(wmLogin)}" alt="${esc(d.brand)}" style="height:18px;max-width:120px;object-fit:contain;display:block"><span style="font-size:10px;color:var(--pv-muted)">Login Page (${dark ? "Dark" : "Light"} Mode)</span></div>
             </div>
-            <span style="padding:5px 12px;border-radius:8px;background:${esc(acc)};color:${dark ? "#0b1420" : "#fff"};font-size:11px;font-weight:700">Sign in</span>
+            <span style="padding:6px 12px;border-radius:8px;background:${esc(acc)};color:${dark ? "#0b1420" : "#fff"};font-size:11px;font-weight:700">Sign in</span>
           </div>
         </div>
       </div>
@@ -431,15 +431,15 @@ function vAppearance() {
     </div>
   </div>`;
   const tabBody = AP.tab === "logos" ? `
-    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px">
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px">
       ${imgRow("apLoginUp", "loginImg", "Brand Icon · Light Mode", "assets/tera-icon-col.png", {max: 512})}
       ${imgRow("apSideUp", "sideImg", "Brand Icon · Dark & Sidebar", "assets/tera-icon-rev.png", {dark: true, max: 512})}
     </div>
-    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px">
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px">
       ${imgRow("apWmLightUp", "wmLight", "Wordmark · Light Mode", "assets/tera-wordmark-col.svg", {wide: true, max: 600})}
       ${imgRow("apWmDarkUp", "wmDark", "Wordmark · Dark & Sidebar", "assets/tera-wordmark-rev.svg", {dark: true, wide: true, max: 600})}
     </div>
-    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px">
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px">
       ${imgRow("apFavUp", "favImg", "Browser Tab Favicon", "assets/tera-favicon.png", {max: 128})}
       ${imgRow("apBgUp", "loginBg", "Login Page Background", "assets/belawan.jpg", {wide: true, max: 1600, jpg: true})}
     </div>
@@ -449,17 +449,17 @@ function vAppearance() {
     ${swRow("accDark", "Accent Color · Dark Mode", AP_SW_D)}
     ${swRow("sideBg", "Sidebar Background Color", AP_SW_SB)}
   ` : `
-    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px">
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px">
       <div class="fld"><label for="apScale">Global UI Scale</label><select id="apScale" data-ap-f="scale">${[[0.80, "80% · Extra Compact"], [0.85, "85% · Compact"], [0.90, "90% · Balanced"], [0.95, "95% · Comfortable"], [1.00, "100% · Standard"]].map(([k, l]) => `<option value="${k}" ${Math.abs((+d.scale || 0.9) - k) < 0.02 ? "selected" : ""}>${l}</option>`).join("")}</select></div>
       <div class="fld"><label for="apRad">Card Radius: <b class="num">${d.radius}px</b></label><input id="apRad" type="range" min="6" max="22" step="2" data-ap-f="radius" value="${d.radius}"></div>
     </div>
-    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px">
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px">
       <div class="fld"><label for="apSideIco">Sidebar Icon Size: <b class="num">${d.sideIco}px</b></label><input id="apSideIco" type="range" min="28" max="72" step="2" data-ap-f="sideIco" value="${d.sideIco}"></div>
       <div class="fld"><label for="apSideWm">Wordmark Height: <b class="num">${d.sideWm}px</b></label><input id="apSideWm" type="range" min="12" max="34" step="1" data-ap-f="sideWm" value="${d.sideWm}"></div>
       <div class="fld"><label for="apLoginIco">Login Logo Size: <b class="num">${d.loginIco}px</b></label><input id="apLoginIco" type="range" min="40" max="110" step="2" data-ap-f="loginIco" value="${d.loginIco}"></div>
     </div>
     <div class="fld"><label for="apBrand">Brand Name (Title &amp; Reports)</label><input id="apBrand" type="text" data-ap-f="brand" value="${esc(d.brand)}"></div>
-    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px">
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px">
       <div class="fld"><label for="apSub">Sidebar Subtitle</label><input id="apSub" type="text" data-ap-f="brandSub" value="${esc(d.brandSub)}"></div>
       <div class="fld"><label for="apBy">Sidebar Byline</label><input id="apBy" type="text" data-ap-f="brandBy" value="${esc(d.brandBy)}"></div>
     </div>

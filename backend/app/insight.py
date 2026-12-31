@@ -697,7 +697,7 @@ TXT = {
            "xdr": "XDR (Trend Micro): {n} alert baru", "xdr_open": ", {o} critical/high masih open", "xdr_model": "- model deteksi teratas: {x}",
            "al_noc": "Alert NOC : Kritis({c}) Peringatan({w}) Info({i})", "al_ndr": "Alert SOC (NDR) : C({c}) H({h}) M({m}) L({l}) N({n})", "al_xdr": "Alert SOC (XDR) : C({c}) H({h}) M({m}) L({l})",
            "find": "🔎 *TEMUAN OTOMATIS*", "crit": "KRITIS", "warn": "PERINGATAN", "link": "Link Pendukung : {u}",
-           "eos": "EOS", "n_cctv": "CCTV", "n_wifi": "WiFi", "n_device": "Perangkat", "n_link": "Link / Web", "n_isp": "ISP", "branch": "Cabang: {x}", "all_branches": "Semua cabang", "st_net": "Status Jaringan : {s}", "st_dev": "Status Perangkat : {s}", "ok": "OK", "warn_n": "PERHATIAN ({n} link down)", "dev_warn": "PERHATIAN ({n} perangkat down)",
+           "eos": "EOS", "n_cctv": "CCTV", "n_network": "NETWORK", "n_wifi": "WiFi", "n_device": "Perangkat", "n_link": "Link / Web", "n_isp": "ISP", "branch": "Cabang: {x}", "all_branches": "Semua cabang", "st_net": "Status Jaringan : {s}", "st_dev": "Status Perangkat : {s}", "ok": "OK", "warn_n": "PERHATIAN ({n} link down)", "dev_warn": "PERHATIAN ({n} perangkat down)",
            "s_net": "🌐 *JARINGAN*", "s_dev": "🖥️ *PERANGKAT*", "dev_none": "Belum ada data perangkat dari Zabbix.", "dev_tot": "Perangkat: {t} unit, {d} down saat ini (ketersediaan {a}%).", "dev_ev": "Kejadian down {r}: {n} kejadian, total {h} jam.", "dev_line": "- {name} ({loc}): down {h}",
            "d_duty": "Hari tugas {d} ({h}.00–{h}.00 esok hari)",
            "st_cctv": "Status CCTV : {s}", "st_device": "Status Perangkat : {s}", "st_wifi": "Status WiFi : {s}", "st_link": "Status Link / Web : {s}", "st_isp": "Status ISP (Zabbix) : {s}", "st_prtg": "Status Link (PRTG) : {s}", "st_srv": "Status Server Milestone : {s}", "srv_warn": "PERHATIAN ({n} server tidak sinkron)",
@@ -708,8 +708,8 @@ TXT = {
            "kuma": "Web (Uptime Kuma): {t} monitor, {d} down, availability {a}%", "kuma_line": "- {name} ({loc}): down", "kuma_none": "Web (Uptime Kuma): belum ada data.",
            "d_full": "Hari penuh {d}", "d_h1": "Setengah hari pertama, {d} (00.00–12.00)", "d_h2": "Setengah hari kedua, {d} (12.00–24.00)", "d_shift": "Shift {n}, {d} ({s}–{e})", "d_24": "24 jam terakhir", "d_7": "7 hari terakhir", "d_30": "30 hari terakhir", "d_month": "Bulan {m} {y}", "d_range": "Hari tugas {a} – {b}", "d_thismonth": "Bulan ini ({m} {y})", "d_lastmonth": "Bulan lalu ({m} {y})"},
 }
-SUMMARY_KINDS = ("full", "noc", "soc", "eos", "cctv", "wifi", "device", "link", "isp")
-SITE_KINDS = ("eos", "cctv", "wifi", "device", "link", "isp")           # summaries that can be limited to one branch
+SUMMARY_KINDS = ("full", "noc", "soc", "eos", "cctv", "network", "wifi", "device", "link", "isp")
+SITE_KINDS = ("eos", "cctv", "network", "wifi", "device", "link", "isp")           # summaries that can be limited to one branch
 
 
 def _dt(d: datetime) -> str:
@@ -787,7 +787,7 @@ def _ndr_part(db: Session, a: datetime, end: datetime) -> dict | None:
                 if len(p) > 3 and p[3] in ("alert", "allow"):
                     alert += v
                 cats[p[2] if len(p) > 2 else "-"] = cats.get(p[2] if len(p) > 2 else "-", 0) + v
-    return {"from": rows[0][0], "to": rows[-1][0], "sev": sev, "total": int(total), "ch": int(ch), "alert": int(alert), "cats": sorted(((c, int(v)) for c, v in cats.items() if c not in ("-", "N/A")), key=lambda x: -x[1])[:3]}
+    return {"from": rows[0][0], "to": rows[-1][0], "sev": sev, "total": int(total), "ch": int(ch), "alert": int(alert), "cats": (top := sorted(((c, int(v)) for c, v in cats.items() if c not in ("-", "N/A")), key=lambda x: -x[1]))[:3], "top": top[:8]}
 
 
 def _dur(h: float) -> str:
@@ -860,8 +860,9 @@ def _ticket_lines(db: Session, cfg: Config, t: dict, a: datetime, end: datetime,
     return L, c
 
 
-def _net_lines(db: Session, t: dict, a: datetime, end: datetime, site: str = "") -> tuple[list[str], int]:
-    """PRTG availability and the links with the most downtime in the window, for all links or the links of one branch. Returns the lines and how many links were down for 30 minutes or more."""
+def _net_lines(db: Session, t: dict, a: datetime, end: datetime, site: str = "", facts: dict | None = None) -> tuple[list[str], int]:
+    """PRTG availability and the links with the most downtime in the window, for all links or the links of one branch. Returns the lines and how many links were down for 30 minutes or more.
+    facts: filled with the same figures as numbers, for the picture."""
     from .calc import network as NET
     sids = None
     if site:
@@ -874,6 +875,8 @@ def _net_lines(db: Session, t: dict, a: datetime, end: datetime, site: str = "")
     avail = 1 - down_s / (tot_n * 3600) if tot_n else None
     L = [t["net"].format(x=_f(avail * 100, 2)) if avail is not None else t["net_none"]]
     L += [t["down"].format(name=name.get(sid, sid), m=_f(secs / 60)) for sid, secs in link_rows]
+    if facts is not None:
+        facts.update(net_avail=avail, net_down=[(name.get(sid, str(sid)), float(secs) / 3600) for sid, secs in link_rows])
     return L, len(link_rows)
 
 
@@ -881,8 +884,9 @@ def _drange(d1: date, d2: date) -> str:
     return f"{d1:%d/%m}" if d1 == d2 else f"{d1:%d/%m}–{d2:%d/%m}"
 
 
-def _eos_summary(db: Session, cfg: Config, scope: str, day: date | None, site: str, tk_max: int = 15, f_max: int = 8) -> str:
+def _eos_summary(db: Session, cfg: Config, scope: str, day: date | None, site: str, tk_max: int = 15, f_max: int = 8, facts: dict | None = None) -> str:
     """Summary for the EOS teams: tickets, network, and device status, for all branches or one branch. No security part."""
+    F = facts if facts is not None else {}
     from .calc import devices as DEV, zbx_isp as ZBXISP
     t = TXT["id"]
     now = cfg.now()
@@ -895,7 +899,7 @@ def _eos_summary(db: Session, cfg: Config, scope: str, day: date | None, site: s
     d1, d2 = a.date(), (end - timedelta(seconds=1)).date()
     L = _head_lines(cfg, t, head, a, b, end, now, label, live, scope)
     L.insert(1, t["branch"].format(x=site or t["all_branches"]))
-    net, n_down = _net_lines(db, t, a, end, site)
+    net, n_down = _net_lines(db, t, a, end, site, F)
     Zi = ZBXISP.build(db, cfg, d1, d2, site)
     n_zisp = Zi["all"]["down"] if Zi["all"]["total"] else 0
     if Zi["all"]["total"]:
@@ -909,7 +913,7 @@ def _eos_summary(db: Session, cfg: Config, scope: str, day: date | None, site: s
     L.append(t["s_status"])
     L.append(t["st_net"].format(s=t["warn_n"].format(n=n_down + n_zisp) if (n_down + n_zisp) else t["ok"]))
     L.append(t["st_dev"].format(s=t["dev_warn"].format(n=A["down"]) if A["down"] else t["ok"]))
-    tk, _ = _ticket_lines(db, cfg, t, a, end, site, tk_max)
+    tk, F["tickets"] = _ticket_lines(db, cfg, t, a, end, site, tk_max)
     L += tk + ["", t["s_net"]] + net + ["", t["s_dev"]]
     if not A["total"]:
         L.append(t["dev_none"])
@@ -921,13 +925,8 @@ def _eos_summary(db: Session, cfg: Config, scope: str, day: date | None, site: s
             L.append(t["dev_line"].format(name=x["name"], loc=x["loc"], h=_dur(x["ageH"] or 0)))
         if len(D["down"]) > dev_max:
             L.append(t["tk_more"].format(n=len(D["down"]) - dev_max).replace("tiket", "perangkat"))
-    rows = db.scalars(select(M.Insight).where(M.Insight.severity.in_(["crit", "warn"]), M.Insight.kind.in_(["tickets", "links", "capacity", "devices"]), M.Insight.first_seen < end, or_(M.Insight.resolved_at.is_(None), M.Insight.resolved_at > a), M.Insight.status != "dismissed")
-                      .order_by(M.Insight.severity, M.Insight.last_seen.desc()).limit(150)).all()
-    seen, pick = set(), []
-    for r in rows:
-        if r.title not in seen and (not site or r.site == site or site in r.title or site in (r.detail or "")):
-            seen.add(r.title)
-            pick.append(r)
+    pick = _finding_rows(db, a, end, {"tickets", "links", "capacity", "devices"}, site)
+    F.update(a=a, end=end, live=live, isp=Zi, dev=D, hist=H, found=pick)
     if pick and f_max:
         L += ["", t["find"]] + _found(t, pick, f_max)
     return "\n".join(L + _link_lines(cfg, t, scope, day, "eos", site, now))
@@ -945,8 +944,8 @@ def _link_lines(cfg: Config, t: dict, scope: str, day: date | None, kind: str, s
     return ["", t["link"].format(u=url)]
 
 
-AREA_KINDS = ("cctv", "wifi", "device", "link", "isp")           # one area each: status, key figures, the worst items, findings; all branches or one branch
-AREA_FINDINGS = {"cctv": {"cctv"}, "wifi": {"wifi"}, "device": {"devices"}, "link": {"links", "capacity", "network"}, "isp": {"links", "capacity", "network"}}
+AREA_KINDS = ("cctv", "network", "wifi", "device", "link", "isp")           # one area each: status, key figures, the worst items, findings; all branches or one branch
+AREA_FINDINGS = {"wifi": {"wifi"}, "device": {"devices"}, "link": {"links", "capacity", "network"}, "isp": {"links", "capacity", "network"}}
 
 
 def _found(t: dict, rows: list, f_max: int) -> list[str]:
@@ -957,7 +956,8 @@ def _found(t: dict, rows: list, f_max: int) -> list[str]:
     return [f"- [{t['crit'] if r.severity == 'crit' else t['warn']}] {r.title}" + (f" ({n} kejadian)" if n > 1 else "") for r, n in list(out.values())[:f_max]]
 
 
-def _findings_lines(db: Session, t: dict, a: datetime, end: datetime, kinds: set, site: str, f_max: int) -> list[str]:
+def _finding_rows(db: Session, a: datetime, end: datetime, kinds: set, site: str) -> list:
+    """Critical and warning findings of these kinds that were open in the window, each title once."""
     rows = db.scalars(select(M.Insight).where(M.Insight.severity.in_(["crit", "warn"]), M.Insight.kind.in_(sorted(kinds)), M.Insight.first_seen < end, or_(M.Insight.resolved_at.is_(None), M.Insight.resolved_at > a), M.Insight.status != "dismissed")
                       .order_by(M.Insight.severity, M.Insight.last_seen.desc()).limit(150)).all()
     seen, pick = set(), []
@@ -965,11 +965,11 @@ def _findings_lines(db: Session, t: dict, a: datetime, end: datetime, kinds: set
         if r.title not in seen and (not site or r.site == site or site in r.title or site in (r.detail or "")):
             seen.add(r.title)
             pick.append(r)
-    return (["", t["find"]] + _found(t, pick, f_max)) if pick and f_max else []
+    return pick
 
 
 def _dev_lines(t: dict, D: dict, H: dict, d1: date, d2: date, site: str, n_down: int) -> list[str]:
-    """Device block shared by the CCTV and Devices summaries: totals, events of the period, the branches and devices with the most trouble."""
+    """Device block of the Devices summary: totals, events of the period, the branches and devices with the most trouble."""
     A = D["all"]
     if not A["total"]:
         return [t["dev_none"]]
@@ -985,9 +985,10 @@ def _dev_lines(t: dict, D: dict, H: dict, d1: date, d2: date, site: str, n_down:
     return L
 
 
-def _area_summary(db: Session, cfg: Config, scope: str, day: date | None, kind: str, site: str, tk_max: int, f_max: int) -> str:
+def _area_summary(db: Session, cfg: Config, scope: str, day: date | None, kind: str, site: str, tk_max: int, f_max: int, facts: dict | None = None) -> str:
     """Summary of one area (CCTV, WiFi, Zabbix devices, or links and web availability), for all branches or one branch."""
-    from .calc import cctv as CCTV, devices as DEV, kuma as KUMA, wifi as WIFI
+    F = facts if facts is not None else {}
+    from .calc import devices as DEV, kuma as KUMA, wifi as WIFI
     t = TXT["id"]
     now = cfg.now()
     a, b, label = _window(cfg, scope, day)
@@ -1000,26 +1001,21 @@ def _area_summary(db: Session, cfg: Config, scope: str, day: date | None, kind: 
     n_dev = min(10, max(3, tk_max))
     L = _head_lines(cfg, t, head, a, b, end, now, label, live, scope)
     L.insert(1, t["branch"].format(x=site or t["all_branches"]))
+    if kind in ("cctv", "network"):                             # online of total per branch and per type, common causes, what is still down
+        from . import quick
+        return quick.text(quick.model(db, cfg, kind, scope, day, site), L, _link_lines(cfg, t, scope, day, kind, site, now), names=min(4, f_max // 2) if tk_max or f_max else 0, listed=tk_max)
     status, body = [], []
-    if kind in ("cctv", "device"):
-        zk = "CCTV" if kind == "cctv" else ""
-        D = DEV.build(db, cfg, site, zk, "", down_all=True)
-        H = DEV.history(db, cfg, d1, d2, site, zk)
+    if kind == "device":
+        D = DEV.build(db, cfg, site, "", "", down_all=True)
+        H = DEV.history(db, cfg, d1, d2, site, "")
+        F.update(dev=D, hist=H)
         n = D["all"]["down"]
-        if kind == "cctv" and not site:
-            M_ = CCTV.build(db, cfg, full=False)
-            bad_srv = M_["srv"]["failed"]
-            if M_["total"]:
-                body.append(t["ms_tot"].format(t=_f(M_["total"]), r=_f(M_["recording"]), s=M_["srv"]["ok"], n=M_["srv"]["total"]) + (t["ms_fail"].format(x=", ".join(bad_srv)) if bad_srv else ""))
-                if M_["pa"]["total"]:
-                    body.append(t["ms_pa"].format(t=M_["pa"]["total"], d=M_["pa"]["down"]))
-            status.append(t["st_srv"].format(s=t["ok"] if not bad_srv else t["srv_warn"].format(n=len(bad_srv))))
         status.insert(0, t["st_" + kind].format(s=t["dev_warn"].format(n=n) if n else t["ok"]))
         body += _dev_lines(t, D, H, d1, d2, site, n_dev)
-        if kind == "device" and D["byKind"]:
+        if D["byKind"]:
             body.insert(1, t["dev_kind"].format(x=", ".join(f"{r['k']} {r['down']}/{r['total']}" for r in D["byKind"])))
     elif kind == "wifi":
-        W = WIFI.build(db, cfg, site=site, unlimited=True)
+        W = F["wifi"] = WIFI.build(db, cfg, site=site, unlimited=True)
         off = W["apTotal"] - W["apOnline"]
         status.append(t["st_wifi"].format(s=t["ap_warn"].format(n=off) if off else t["ok"]))
         if not W["apTotal"]:
@@ -1037,9 +1033,9 @@ def _area_summary(db: Session, cfg: Config, scope: str, day: date | None, kind: 
                 body.append(t["tk_more"].format(n=len(W["apDown"]) - n_dev).replace("tiket", "AP"))
     elif kind == "isp":
         from .calc import zbx_isp as ZBXISP
-        Zi = ZBXISP.build(db, cfg, d1, d2, site)
+        Zi = F["isp"] = ZBXISP.build(db, cfg, d1, d2, site)
         Za, Zh = Zi["all"], Zi["hist"]
-        net, n_links = _net_lines(db, t, a, end, site)
+        net, n_links = _net_lines(db, t, a, end, site, F)
         if not Za["total"]:
             status.append(t["st_isp"].format(s=t["ok"]))
             body.append(t["isp_none"])
@@ -1090,11 +1086,11 @@ def _area_summary(db: Session, cfg: Config, scope: str, day: date | None, kind: 
         status.append(t["st_prtg"].format(s=t["warn_n"].format(n=n_links) if n_links else t["ok"]))
         body += net
     else:
-        net, n_links = _net_lines(db, t, a, end, site)
+        net, n_links = _net_lines(db, t, a, end, site, F)
         from .calc import zbx_isp as ZBXISP
-        Zi = ZBXISP.build(db, cfg, d1, d2, site)
+        Zi = F["isp"] = ZBXISP.build(db, cfg, d1, d2, site)
         n_zisp = Zi["all"]["down"] if Zi["all"]["total"] else 0
-        K = KUMA.build(db, cfg, d1, d2, site)
+        K = F["kuma"] = KUMA.build(db, cfg, d1, d2, site)
         n_web = K["down"] if K["configured"] and K["total"] else 0
         status.append(t["st_link"].format(s=t["link_warn"].format(n=n_links + n_zisp, w=n_web) if (n_links or n_zisp or n_web) else t["ok"]))
         body += net
@@ -1109,7 +1105,9 @@ def _area_summary(db: Session, cfg: Config, scope: str, day: date | None, kind: 
                 body.append(t["kuma_line"].format(name=m["name"], loc=m["loc"]))
         else:
             body.append(t["kuma_none"])
-    L += [t["s_status"]] + status + ["", t["s_mon"]] + body + _findings_lines(db, t, a, end, AREA_FINDINGS[kind], site, f_max)
+    pick = _finding_rows(db, a, end, AREA_FINDINGS[kind], site)
+    F.update(a=a, end=end, live=live, found=pick)
+    L += [t["s_status"]] + status + ["", t["s_mon"]] + body + (["", t["find"]] + _found(t, pick, f_max) if pick and f_max else [])
     return "\n".join(L + _link_lines(cfg, t, scope, day, kind, site, now))
 
 
@@ -1131,14 +1129,15 @@ def shift_summary(db: Session, cfg: Config, top: list[dict] | None = None, scope
     return out[: max_chars - 1] + "…"
 
 
-def _summary(db: Session, cfg: Config, scope: str, day: date | None, kind: str, site: str, tk_max: int, f_max: int) -> str:
+def _summary(db: Session, cfg: Config, scope: str, day: date | None, kind: str, site: str, tk_max: int, f_max: int, facts: dict | None = None) -> str:
     """Plain-text summary for the shift handover (WhatsApp friendly, Indonesian), for everything, only the NOC side, only the SOC side, or the EOS view (tickets, network, devices; one branch or all). Every number comes from stored data.
-    Layout: header (shift, team, date), system status, tickets, pending cases from Handover, monitoring summary, automatic findings, and a link back to TERA."""
+    Layout: header (shift, team, date), system status, tickets, pending cases from Handover, monitoring summary, automatic findings, and a link back to TERA. facts: filled with the figures of the text, for the picture of the same summary."""
+    F = facts if facts is not None else {}
     kind = kind if kind in SUMMARY_KINDS else "full"
     if kind == "eos":
-        return _eos_summary(db, cfg, scope, day, site, tk_max, f_max)
+        return _eos_summary(db, cfg, scope, day, site, tk_max, f_max, F)
     if kind in AREA_KINDS:
-        return _area_summary(db, cfg, scope, day, kind, site, tk_max, f_max)
+        return _area_summary(db, cfg, scope, day, kind, site, tk_max, f_max, F)
     t = TXT["id"]
     now = cfg.now()
     a, b, label = _window(cfg, scope, day)
@@ -1159,13 +1158,14 @@ def _summary(db: Session, cfg: Config, scope: str, day: date | None, kind: str, 
             seen.add(r.title)
             pick.append(r)
     sev = lambda grp, s: sum(1 for r in pick if r.kind in grp and r.severity == s)
+    F.update(a=a, end=end, live=live, label=label, noc=sev(KINDS_NOC, "crit"), soc=sev(KINDS_SOC, "crit"), crit=[r.title for r in pick if r.severity == "crit"])
     L.append(t["s_status"])
     for key, grp, on in (("noc", KINDS_NOC, noc), ("soc", KINDS_SOC, soc)):
         if on:
             n = sev(grp, "crit")
             L.append(t["st_warn"].format(k=t[key], n=n) if n else t["st_ok"].format(k=t[key]))
     if kind == "full":
-        tk, _ = _ticket_lines(db, cfg, t, a, end, "", tk_max)
+        tk, F["tickets"] = _ticket_lines(db, cfg, t, a, end, "", tk_max)
         L += tk
         pend = db.scalars(select(M.Handover).where(M.Handover.is_open.is_(True)).order_by(M.Handover.created_at.desc()).limit(5)).all()
         L += ["", t["s_pend"]]
@@ -1179,12 +1179,14 @@ def _summary(db: Session, cfg: Config, scope: str, day: date | None, kind: str, 
             L.append(t["ho_none"])
     L += ["", t["s_mon"]]
     if noc:
-        net, _ = _net_lines(db, t, a, end)
+        net, _ = _net_lines(db, t, a, end, "", F)
+        F["net"] = net
         L += net
         from .calc import zbx_isp as ZBXISP
         Zi = ZBXISP.build(db, cfg, a.date(), (end - timedelta(seconds=1)).date())
         if Zi["all"]["total"]:
-            Za, Zh = Zi["all"], Zi["hist"]
+            Za, Zh = F["isp"] = Zi["all"], Zi["hist"]
+            F["isp_all"] = Zi
             L.append(f"ISP Zabbix (ISP-*): {_f(Za['online'])}/{_f(Za['total'])} aktif" + (f", {_f(Za['down'])} down" if Za["down"] else "") + (f", {_f(Za['singleRisk'])} cabang tanpa redundansi" if Za["singleRisk"] else "") + f" · {_f(Zh['events'])} gangguan ({_f(Zh['hours'], 1)} jam).")
             for x in Zi["down"][:5]:
                 L.append(t["isp_line"].format(name=x["name"], loc=x["loc"], prov=x["provider"], h=_dur(x["ageH"] or 0)))
@@ -1192,13 +1194,15 @@ def _summary(db: Session, cfg: Config, scope: str, day: date | None, kind: str, 
             ap_t = db.scalar(select(func.count()).select_from(M.WifiAp)) or 0
             ap_o = db.scalar(select(func.count()).select_from(M.WifiAp).where(~func.lower(func.coalesce(M.WifiAp.status, "")).startswith("online"))) or 0
             if ap_t:
+                F["ap"] = (ap_t - ap_o, ap_t)
                 L.append(t["wifi"].format(o=ap_o, t=ap_t))
         dev_down = db.scalar(select(func.count()).select_from(M.ZbxHost).where(M.ZbxHost.status == "down")) or 0
         dev_new = db.scalar(select(func.count()).select_from(M.ZbxEvent).where(M.ZbxEvent.start_at >= a, M.ZbxEvent.start_at < end)) or 0
+        F["dev"] = (dev_new, dev_down)
         L.append(t["dev"].format(n=dev_new) + (t["dev_now"].format(d=dev_down) if live else "") + ".")
         L.append(t["al_noc"].format(c=sev(KINDS_NOC, "crit"), w=sev(KINDS_NOC, "warn"), i=sev(KINDS_NOC, "info")))
     if soc:
-        nd = _ndr_part(db, a, end)
+        nd = F["ndr"] = _ndr_part(db, a, end)
         if nd:
             L.append(t["ndr"].format(t=_f(nd["total"]), c=_f(nd["ch"]), a=_f(nd["alert"])) + t["ndr_days"].format(f=f"{nd['from']:%d/%m}", t=f"{nd['to']:%d/%m}").replace(f"{nd['to']:%d/%m}–{nd['to']:%d/%m}", f"{nd['to']:%d/%m}"))
             if nd["cats"]:
@@ -1213,11 +1217,13 @@ def _summary(db: Session, cfg: Config, scope: str, day: date | None, kind: str, 
         models = db.execute(select(M.XdrAlert.model, func.count()).where(M.XdrAlert.created_at >= a, M.XdrAlert.created_at < end).group_by(M.XdrAlert.model).order_by(func.count().desc()).limit(3)).all()
         if models:
             L.append(t["xdr_model"].format(x=", ".join(f"{m or '-'} ({n})" for m, n in models)))
+        F.update(xdr=(sum(xs.values()), xdr_open), xdr_sev=xs, xdr_models=[(m or "-", n) for m, n in models])
         ns = (nd or {}).get("sev", {})
         L.append(t["al_ndr"].format(c=_f(ns.get("critical", 0)), h=_f(ns.get("high", 0)), m=_f(ns.get("medium", 0)), l=_f(ns.get("low", 0)), n=_f(ns.get("informational", 0))))
         L.append(t["al_xdr"].format(c=xs.get("critical", 0), h=xs.get("high", 0), m=xs.get("medium", 0), l=xs.get("low", 0)))
     want = None if kind == "full" else (KINDS_NOC if kind == "noc" else KINDS_SOC)
     shown = [r for r in pick if r.severity in ("crit", "warn") and (want is None or r.kind in want)]
+    F["found"] = shown
     if shown and f_max:
         L += ["", t["find"]] + _found(t, shown, f_max)
     return "\n".join(L + _link_lines(cfg, t, scope, day, kind, "", now))

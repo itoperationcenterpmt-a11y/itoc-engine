@@ -92,18 +92,67 @@ def send_now(db: Session, m: NotifyMessage) -> str:
         token = CH.tg_config(db).get("token")
         if not token:
             raise CH.SendError("The Telegram bot is not set up (Admin > Notifications > Channels)", permanent=True)
-        parts = [("text", t) for t in CH.split_text(m.body)] + [("file", f) for f in _files(db, m)]
+        F = _files(db, m)
+        parts = [("photo", f) for f in F if _pic(f)] + [("text", t) for t in CH.split_text(m.body)] + [("file", f) for f in F if not _pic(f)]
         for i, (k, x) in enumerate(parts):
             if i < m.step:
                 continue
-            CH.tg_text(token, m.target, x) if k == "text" else CH.tg_file(token, m.target, x.name, x.mime, x.data)
+            if k == "text":
+                CH.tg_text(token, m.target, x)
+            elif k == "photo":
+                CH.tg_photo(token, m.target, x.name, x.data)
+            else:
+                CH.tg_file(token, m.target, x.name, x.mime, x.data)
             m.step = i + 1
             db.commit()
         return "Delivered to Telegram"
     if m.channel == "whatsapp":
-        CH.wa_text(CH.wa_config(db), m.target, m.body)
-        return "Accepted by WhatsApp"
+        return _send_wa(db, m)
     raise CH.SendError("Unknown channel", permanent=True)
+
+
+def _pic(f: ReportArchiveFile) -> bool:
+    return f.mime == "image/jpeg"
+
+
+def _send_wa(db: Session, m: NotifyMessage) -> str:
+    """Pictures, then the text, then the documents. A picture or document that WAHA refuses never holds up the text; a refused document is replaced by a link (when ui.public_url is set)."""
+    c, F = CH.wa_config(db), _files(db, m)
+    parts = [("file", f) for f in F if _pic(f)] + [("text", m.body)] + [("file", f) for f in F if not _pic(f)]
+    lost = set((m.data or {}).get("lost") or [])
+    for i, (k, x) in enumerate(parts):
+        if i < m.step:
+            continue
+        if i:
+            time.sleep(random.uniform(1, 2))                        # in order, and not like a machine
+        if k == "text":
+            try:
+                CH.wa_text(c, m.target, x)
+            except CH.SendError:
+                if i and len(lost) == i:                            # nothing arrived: WhatsApp was not ready, so the pictures are tried again as well
+                    m.step, m.data = 0, {a: b for a, b in m.data.items() if a != "lost"}
+                    db.commit()
+                raise
+        else:
+            try:
+                CH.wa_file(c, m.target, x.name, x.mime, x.data)
+            except CH.SendError as e:
+                if not str(e).startswith("WAHA HTTP") or "HTTP 401" in str(e):      # WAHA itself is not reachable: try again later
+                    raise
+                log.warning("message %s: %s refused, %s", m.id, x.name, str(e)[:160])
+                lost.add(x.id)
+                m.data = {**(m.data or {}), "lost": sorted(lost)}
+        m.step = i + 1
+        db.commit()
+    L = [f for f in F if f.id in lost]
+    if any(not _pic(f) for f in L) and m.step == len(parts):
+        from .routers.ops import _share_links
+        links = _share_links(db, load_config(db), (m.data or {}).get("by") or "TERA", [f for f in L if not _pic(f)])
+        if links:
+            CH.wa_text(c, m.target, "📎 *FILE*\n" + "\n".join(links))
+            m.step += 1
+            db.commit()
+    return "Accepted by WhatsApp" + (f". Not accepted: {', '.join(f.name for f in L)}" if L else "")
 
 
 def attempt(db: Session, m: NotifyMessage, now: datetime, retry: bool = True) -> bool:
@@ -130,8 +179,8 @@ def attempt(db: Session, m: NotifyMessage, now: datetime, retry: bool = True) ->
 
 
 def _wa_room(db: Session, now: datetime, r: dict) -> bool:
-    """WhatsApp blocks numbers that behave like a sender of bulk mail: a small number per hour and per day."""
-    n = lambda d: db.scalar(select(func.count()).select_from(NotifyMessage).where(NotifyMessage.channel == "whatsapp", NotifyMessage.sent_at > now - d)) or 0
+    """WhatsApp blocks numbers that behave like a sender of bulk mail: a small number per hour and per day. A report counts for each picture, text and file."""
+    n = lambda d: db.scalar(select(func.coalesce(func.sum(func.greatest(NotifyMessage.step, 1)), 0)).where(NotifyMessage.channel == "whatsapp", NotifyMessage.sent_at > now - d)) or 0
     return n(timedelta(hours=1)) < int(r["wa_hour"]) and n(timedelta(days=1)) < int(r["wa_day"])
 
 
