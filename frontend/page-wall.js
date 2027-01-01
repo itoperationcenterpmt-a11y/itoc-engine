@@ -42,7 +42,7 @@ function wbSites() {
 /* The lists are drawn long and then cut to what fits, so the lower half is filled on any screen and nothing is clipped */
 function wbTrim() {
   const list = p => [...p.querySelectorAll(".wb-tbl tbody tr, .wb-list li, .plist li, .ex-facts li")];
-  const panels = document.querySelectorAll(".wallboard .wb-bottom > .panel, .wallboard .wb-mapgrid > .wb-sites, .wallboard .wb-side > .panel, .wallboard .wb-lmid > .wb-mapp");
+  const panels = document.querySelectorAll(".wallboard .wb-bottom > .panel, .wallboard .wb-mapgrid > .wb-sites, .wallboard .wb-side > .panel, .wallboard .wb-lmid > .wb-mapp, .wallboard.sk-tv .wb-mapp, .wallboard .sk-trim, .wallboard .sk-tlm > .wb-need");
   panels.forEach(p => list(p).forEach(r => { r.hidden = false; }));          // all of them first: panels in one column take space from each other
   panels.forEach(p => {
     const rows = list(p);
@@ -231,6 +231,7 @@ const WB_BUILD = {
 };
 const wbKind = k => k === "CCTV" ? k : k.charAt(0) + k.slice(1).toLowerCase();
 function wbSlide(s, conf) {
+  if (skin() && innerWidth > 1100) return skSlide(s, conf);              // each theme has its own TV screen (skins.js)
   const needs = wbNeedRows(s.topic), [mt, ms, mb, ml] = s.main, [ft, fs, fb, fc] = s.facts, [st, sb] = s.strip;
   return `<div class="wallboard wb-lv" data-title="${esc(s.title)}">
     <div class="wb-live">${wbLive(wbFive(s.tiles))}</div>

@@ -69,7 +69,7 @@ docker compose exec api python -m app.cli seed-demo
 
 **Mode TV** menampilkan slide bergantian untuk layar monitoring. Tiap tampilan (default, management, NOC, security, cabang) punya urutan slide sendiri, diatur di Admin → System → TV View.
 
-**Theme** ada empat: Default, Command, Lanes, dan Control Room. Tiap orang memilih sendiri di menu profil; theme bawaan untuk semua orang diatur di Admin → System → Branding & Icons → Theme & Colors. Isi halaman, hak akses, dan mode TV sama di semua theme.
+**Theme** ada empat: Default, Command, Lanes, dan Control Room. Tiap orang memilih sendiri di menu profil; theme bawaan untuk semua orang diatur di Admin → System → Branding & Icons → Theme & Colors. Isi halaman dan hak akses sama di semua theme. Mode TV menampilkan slide dan angka yang sama, dengan susunan khas tiap theme: Command (kolom kiri, tabel semua lokasi), Lanes (foto pelabuhan, lajur), Control Room (jam di tengah, peta, papan LED).
 
 ## Hak akses
 

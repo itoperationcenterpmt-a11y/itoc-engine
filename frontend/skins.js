@@ -24,7 +24,7 @@ let skN = 0;
 function skRing(pct, o) {
   const id = "skg" + (++skN), r = 44, a0 = Math.PI / 4, sw = Math.PI * 1.5, p2 = (a, k = r) => [(56 + k * Math.cos(a)).toFixed(2), (56 + k * Math.sin(a)).toFixed(2)];
   const arc = f => { const a = p2(a0), b = p2(a0 + sw * f); return `M${a[0]} ${a[1]}A${r} ${r} 0 ${f > 2 / 3 ? 1 : 0} 1 ${b[0]} ${b[1]}`; }, at = x => Math.max(0, Math.min(1, (x - o.lo) / (o.hi - o.lo)));
-  const goal = o.noTarget ? null : o.target != null ? o.target : o.hi, tone = pct == null ? "idle" : goal == null ? "info" : pct >= goal ? "good" : pct >= goal - (o.hi - o.lo) * 0.25 ? "warn" : "crit";
+  const goal = o.noTarget ? null : o.target != null ? o.target : o.hi, tone = o.tone || (pct == null ? "idle" : goal == null ? "info" : pct >= goal ? "good" : pct >= goal - (o.hi - o.lo) * 0.25 ? "warn" : "crit");
   const ta = goal == null ? 0 : a0 + sw * at(goal), t1 = p2(ta, 37.5), t2 = p2(ta, 50.5), say = (o.label || "") + " " + o.valTxt + (goal == null ? "" : ", target " + pc(goal, 1));
   return `<div class="vz-gauge sk-ring ${tone}" title="${esc(say + (o.sub ? " · " + o.sub : ""))}"><svg viewBox="0 0 112 112" role="img" aria-label="${esc(say)}"><defs><linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="0" y1="10" x2="0" y2="102"><stop offset="0" stop-color="var(--r1)"/><stop offset="1" stop-color="var(--r2)"/></linearGradient></defs><path class="tr" d="${arc(1)}"/>${pct == null ? "" : `<path class="vl" d="${arc(Math.max(.01, at(pct)))}" stroke="url(#${id})"/>`}${goal == null ? "" : `<path class="tg" d="M${t1[0]} ${t1[1]}L${t2[0]} ${t2[1]}"/>`}<rect class="px p1" x="91" y="27.5" width="6.5" height="6.5"/><rect class="px p2" x="97.5" y="37.5" width="4.6" height="4.6"/></svg><b>${o.valTxt}</b></div>${o.sub && (pct == null || /\d/.test(o.sub)) ? `<div class="sk-sub">${esc(o.sub)}</div>` : ""}`;
 }
@@ -79,7 +79,7 @@ function skNow() {
 }
 
 /* LED board: one lamp per location, internet link, access point, web service, CCTV server and data source. The order is fixed, so a lamp keeps its place. */
-function skLed() {
+function skLed(noSrc) {
   const Z = V.zbx_isp, W = V.wifi, K = V.kuma, C = V.cctv, L = locRows(), az = (a, k) => [...a].sort((x, y) => String(x[k]).localeCompare(y[k])), up = (ok, tone) => ok ? "good" : tone, G = [];
   const add = (tab, n, lamps, off) => { if (lamps.length && (!tab || MODS[tab])) G.push([tab, n, lamps, off]); };
   if (L.length > 1) add("devices", "Locations", L.map(x => [x.tone === "known" || x.off ? "idle" : x.tone, `${locShort(x.k)}: ${fmt(x.down)} of ${fmt(x.total)} devices down`]), "changed");
@@ -87,7 +87,7 @@ function skLed() {
   if (W && (W.byLocAp || []).length) add("wifi", "Access points", az(W.byLocAp, "k").flatMap(x => Array.from({length: x.apTotal}, (_, i) => [up(i < x.apOnline, "warn"), `${locShort(x.k)}: ${fmt(x.apOnline)} of ${fmt(x.apTotal)} online`])), "offline");
   if (K && K.configured) add("kuma", "Web services", az(K.mons || [], "name").map(m => [m.status === 1 ? "good" : m.status === 0 ? "crit" : "idle", `${m.name}: ${m.label}`]), "down");
   if (C && C.configured) add("cctv", "CCTV servers", az(C.servers || [], "name").map(s => { const bad = ((C.srv || {}).failed || []).includes(s.name); return [up(!bad, "warn"), `${s.name}: ${bad ? "not syncing" : fmt(s.cameras) + " cameras"}`]; }), "failed");
-  add("", "Data sources", (V.freshness || []).map(s => [up(!s.late, "warn"), `${s.label}: ${s.late ? "late" : "up to date"}`]), "late");
+  if (!noSrc) add("", "Data sources", (V.freshness || []).map(s => [up(!s.late, "warn"), `${s.label}: ${s.late ? "late" : "up to date"}`]), "late");
   if (!G.length) return null;
   return skNode(`<section class="sk-led" aria-label="Status board">${G.map(([tab, n, lamps, off]) => { const bad = lamps.filter(l => l[0] === "crit" || l[0] === "warn").length, t = tab ? "a" : "div"; return `<${t}${tab ? ` href="#${tab}" data-go="${tab}"` : ""} class="sk-lg" style="--w:${Math.max(1, Math.min(8, Math.round(lamps.length / 22)))}"><span class="sk-lt"><b>${n}</b><small class="${bad ? lamps.some(l => l[0] === "crit") ? "crit" : "warn" : "good"}">${bad ? fmt(bad) + " " + off : "All " + fmt(lamps.length)}</small></span><span class="sk-lamps" aria-hidden="true">${lamps.map(([c, ti]) => `<i class="${c}" title="${esc(ti)}"></i>`).join("")}</span></${t}>`; }).join("")}</section>`);
 }
@@ -100,15 +100,15 @@ function skMatrix() {
   const c = (v, t, title) => `<td${title ? ` title="${esc(title)}"` : ""}>${v == null ? `<span class="sub">–</span>` : `<span class="sk-c ${t || ""}">${v}</span>`}</td>`;
   const cols = ["Health", isp && "Internet", net && "Link", "Devices down", cam && "Cameras off", ap && "APs off", tk && "Tickets"].filter(Boolean);
   const body = rows.sort((a, b) => (a.avail ?? 2) - (b.avail ?? 2)).map(x => {
-    const k = nk(x.k), z = isp && isp.get(k), n = net && net.get(k), m = cam && cam.get(k), a = ap && ap.get(k), t = tk && tk.get(k), off = a ? a.apTotal - a.apOnline : null, go = MODS.devices ? `<button type="button" class="sk-loc" data-bell-go="devices" data-bell-site="${esc(x.k)}">${esc(locShort(x.k))}</button>` : esc(locShort(x.k));
+    const k = nk(x.k), z = isp && isp.get(k), n = net && net.get(k), m = cam && cam.get(k), a = ap && ap.get(k), t = tk && tk.get(k), off = a ? a.apTotal - a.apOnline : null, go = MODS.devices && !WALL.on ? `<button type="button" class="sk-loc" data-bell-go="devices" data-bell-site="${esc(x.k)}">${esc(locShort(x.k))}</button>` : esc(locShort(x.k));
     return `<tr><th scope="row">${go}</th>${c(x.avail == null ? null : pc(x.avail, 0), x.avail >= goal ? "good" : x.avail >= goal - .25 ? "warn" : "crit", "Devices online")}${isp ? c(z ? z.online + "/" + z.total : null, z && z.down ? "crit" : "") : ""}${net ? c(n ? pc(n.av, 2) : null, n && n.av < N.P.target ? "warn" : "") : ""}${c(fmt(x.down) + "/" + fmt(x.total), x.tone === "crit" || x.tone === "warn" ? x.tone : "", fmt(x.d1) + " in the last 24 h")}${cam ? c(m ? fmt(m.down) : null, m && m.down ? "warn" : "") : ""}${ap ? c(off == null ? null : fmt(off), off ? "warn" : "") : ""}${tk ? c(t ? fmt(t.n) + (t.open ? " · " + fmt(t.open) + " open" : "") : "0", t && t.open ? "info" : "") : ""}</tr>`; }).join("");
-  return panel("c12 sk-matrix", "All Locations", rows.length + " locations, lowest health first", `<div class="sk-tw" tabindex="0"><table class="sk-mx"><thead><tr><th>Location</th>${cols.map(x => `<th>${x}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table></div>`);
+  return panel("c12 sk-matrix", "All Locations", rows.length + " locations, lowest health first", `<div class="sk-tw" tabindex="0" style="--r:${rows.length}"><table class="sk-mx"><thead><tr><th>Location</th>${cols.map(x => `<th>${x}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table></div>`);
 }
 
 /* One line of status per domain for the jump bar of Lanes */
 function skState(k) {
   const Z = V.zbx_isp && V.zbx_isp.all, D = V.dev && V.dev.all, C = V.cctv && V.cctv.zbx, W = V.wifi, N = V.net, T = V.tk, X = V.xdr, R = V.soc, H = V.ho_open, s = (n, t, tone, ok) => n ? [tone, fmt(n) + " " + t] : ["good", ok];
-  if (k === "loc") { const L = locRows(), c = L.filter(x => x.tone === "crit").length; return c ? ["crit", fmt(c) + " need action"] : s(L.filter(x => x.tone === "warn").length, "changed", "warn", "All normal"); }
+  if (k === "loc") { const L = locRows(), c = L.filter(x => x.tone === "crit").length; return c ? ["crit", fmt(c) + (c > 1 ? " need action" : " needs action")] : s(L.filter(x => x.tone === "warn").length, "changed", "warn", "All normal"); }
   if (k === "net") return Z && Z.down ? ["crit", pl(Z.down, "link") + " down"] : N && N.bad ? ["warn", pl(N.bad, "link") + " below target"] : ["good", "All links up"];
   if (k === "wifi") return W ? s(W.apTotal - W.apOnline, "APs offline", "warn", "All APs online") : ["", ""];
   if (k === "dev") return D ? s(D.down, "down", D.d1 >= LOC_NEW ? "crit" : "warn", "All online") : ["", ""];
@@ -209,3 +209,64 @@ document.addEventListener("click", () => skMenu(null), true);
 document.addEventListener("keydown", e => { if (e.key === "Escape") skMenu(null); });
 
 let skRz; addEventListener("resize", () => { clearTimeout(skRz); skRz = setTimeout(() => { if (CFG && skin() === "control" && S.tab === "ringkasan" && skWide !== null && skWide !== SK_WIDE()) render(false); }, 250); });
+
+/* ---------- TV: each theme has its own screen. Same slides, figures and rights as the Default TV, arranged its own way ----------
+   Command: a command column on the left, ring instruments, every location in one table. Lanes: the port photo with the figures on it, then lanes.
+   Control Room: the clock on top, rings left, the map in the middle, the lamps below. Up to 1100 px wide the Default arrangement is used. */
+const SK_SHARE = {     // how much is healthy, 0 to 1, for the ring next to a figure; without an entry the ring only shows the status colour
+  isp: () => V.zbx_isp.all.online / V.zbx_isp.all.total, devices: () => 1 - V.dev.all.down / V.dev.all.total, newout: () => 1 - V.dev.all.d1 / V.dev.all.total, devavail: () => V.dev.all.avail,
+  cameras: () => { const z = V.cctv.zbx, on = z.up + z.other; return on / (on + z.down); }, wifi: () => V.wifi.apOnline / V.wifi.apTotal, web: () => V.kuma.up / V.kuma.total,
+  tickets: () => { const T = V.tk, n = T.backlogAll != null ? T.backlogAll : T.open; return n ? 1 - (T.openAges ? T.openAges.b[3] : 0) / n : 1; }, sla: () => V.tk.slaPct, done: () => V.tk.doneRate, link: () => V.net.avail,
+  blocked: () => (V.soc.ch - V.soc.chAlert) / V.soc.ch, dual: () => V.zbx_isp.all.dualSites / V.zbx_isp.all.locations};
+const SK_GOAL = {sla: () => +CFG.params["sd.sla_warn"] || .9, link: () => V.net.P.target, devavail: devTarget};
+function skTvTile(k) {
+  const h = wbLive([k]); if (!h) return "";
+  const el = skNode(h), tone = ["crit", "warn", "idle"].find(t => el.classList.contains(t)) || "good", s = SK_SHARE[k] ? SK_SHARE[k]() : 1, goal = SK_GOAL[k] && SK_GOAL[k]();
+  el.insertAdjacentHTML("afterbegin", `<span class="sk-r" aria-hidden="true">${skRing(tone === "idle" ? null : Number.isFinite(s) ? s : 1, {lo: 0, hi: 1, noTarget: goal == null, target: goal, tone, valTxt: {good: "✓", warn: "!", crit: "✕", idle: "–"}[tone], label: el.querySelector(".k").textContent})}</span>`);
+  return el.outerHTML;
+}
+const SK_LEADS = {network: ["link", "isp"], devices: ["devavail"], tickets: ["sla"], security: ["blocked"]};      // the figure in the head of the main lane
+function skTvLead(s) {
+  const big = (pct, txt, o, n) => `<div class="sk-tvlead">${skRing(pct, {lo: 0, hi: 1, valTxt: txt, label: n, ...o})}<span>${n}</span></div>`;
+  if (!s.topic) { const L = locRows().filter(x => x.avail != null); if (!L.length) return [null, ""]; const h = L.reduce((a, x) => a + x.avail, 0) / L.length; return [null, big(h, pc(h, 1), {target: devTarget()}, "Average location health")]; }
+  for (const k of s.title === "Endpoint alerts" ? [] : SK_LEADS[s.topic] || []) { const h = wbLive([k]); if (!h || h.includes("wb-tile idle")) continue; const el = skNode(h), v = SK_SHARE[k](), goal = SK_GOAL[k] && SK_GOAL[k](), tone = ["crit", "warn"].find(t => el.classList.contains(t)) || "good"; return [k, big(v, k === "isp" ? pc(v, 0) : el.querySelector("b").textContent, {tone, noTarget: goal == null, target: goal}, k === "isp" ? "ISP links reachable" : el.querySelector(".k").textContent)]; }
+  return [null, ""];
+}
+/* Domains in one row, only those this role has data for */
+function skTvDomains() {
+  const has = {loc: locRows().length > 1, net: (V.zbx_isp && V.zbx_isp.all && V.zbx_isp.all.total) || (V.net && !prtgWaiting(V.net)), wifi: V.wifi && V.wifi.apTotal, dev: V.dev && V.dev.all && V.dev.all.total, cctv: V.cctv && V.cctv.zbx, tic: V.tk, sec: V.xdr && V.xdr.configured || V.soc && V.soc.hasData, ops: V.ho_open};
+  const L = SK_DOM.filter(d => has[d.k]).map(d => [d, skState(d.k)]).filter(x => x[1][1]);
+  return L.length < 2 ? "" : `<div class="sk-jump sk-tvj" style="--n:${L.length}">${L.map(([d, [tone, txt]]) => `<div class="sk-tvd">${icon(d.tab)}<b>${esc(d.n)}</b><span class="${tone}">${esc(txt)}</span></div>`).join("")}</div>`;
+}
+function skSlide(s, conf) {
+  const kind = skin(), status = !s.topic, needs = wbNeedRows(s.topic), [mt, ms, mb, ml] = s.main, [ft, fs, fb, fc] = s.facts, [st, sb] = s.strip, led = noSrc => { const e = skLed(noSrc); return e ? e.outerHTML.replace(/<a href="#\w+" data-go="\w+"/g, "<div").replace(/<\/a>/g, "</div>") : ""; };
+  const need = wbBox("wb-need" + (needs.length ? needs.length < 3 ? " few" : "" : " calm"), "Needs attention", needs.length ? "worst first" : "", wbNeedList(needs)), facts = wbBox(fc || "wb-facts", ft, fs, fb), main = wbBox("wb-mapp", mt, ms, mb, ml);
+  const strip = sb ? `<section class="panel wb-strip" aria-label="${esc(st)}"><span class="wb-cap">${esc(st)}</span>${sb}</section>` : "", open = `<div class="wallboard wb-lv sk-tv sk-tv-${kind}${status ? " sk-tvs" : ""}" data-title="${esc(s.title)}">`, tiles = keys => keys.map(skTvTile).join("");
+  if (kind === "command") {
+    const mx = status ? skMatrix() : "";
+    return `${open}<div class="panel sk-tvk">${tiles(wbFive(s.tiles))}</div><div class="wb-lmid">${mx || main}<div class="wb-side">${need}${facts}</div></div>${mx ? led(true) : strip}</div>`;
+  }
+  if (kind === "lanes") {
+    const [used, lead] = skTvLead(s), five = wbFive(s.tiles.filter(k => k !== used)).filter(k => k !== used);
+    return `${open}<div class="sk-hero"><div class="sk-ht"><h2>${esc(s.title)}</h2><span>${esc(ctxTxt())}</span></div><div class="wb-live">${wbLive(five)}</div></div>${skTvDomains()}
+      <section class="sk-tl sk-tlm"><div class="sk-th sk-trim">${lead}<h3>${ft}</h3>${fb}</div>${main}${need}</section>
+      ${sb ? `<section class="sk-tl"><div class="sk-th"><h3>${esc(st)}</h3></div><div class="panel wb-strip">${sb}</div></section>` : ""}${conf.fresh ? wbFresh() : ""}</div>`;
+  }
+  const wide = status && innerWidth / innerHeight > 2.1 && innerWidth >= 2300 ? skMatrix() : "";
+  return `${open}<div class="sk-tvg${wide ? " wide" : ""}">${wide}<div class="sk-tvk">${tiles(wbFive(s.tiles))}</div>${main}<div class="wb-side">${need}${facts}</div></div>${status ? "" : strip}${(x => x.split("sk-lg").length > 2 ? x : conf.fresh ? wbFresh() : "")(led(!conf.fresh))}</div>`;      // one group of lamps says too little for a row: the times of the data instead
+}
+/* The frame around the screen: list of screens with the time left, clock, how fresh the data is */
+const skWallDock = () => getComputedStyle($("wallNav")).position === "fixed" ? $("wallNav").offsetHeight + 4 : 0;
+const skWallBar = () => (getComputedStyle($("wallBar")).position === "fixed" ? 0 : $("wallBar").offsetHeight) + skWallDock();
+function skWallNav() {
+  const n = $("wallNav"), T = WALL.slides.map(x => ((x[0] || {}).dataset || {}).title), named = T.length > 1 && T.every(Boolean), key = JSON.stringify([named ? T : $("wallTitle").textContent, WALL.idx]), act = (WALL.slides[WALL.idx] || [])[0];
+  if (n.dataset.key !== key) { n.dataset.key = key; n.innerHTML = named ? T.map((t, i) => `<button type="button" data-wdot="${i}"${i === WALL.idx ? ' aria-current="true"' : ""}><span>${esc(t)}</span></button>`).join("") : `<span class="one" aria-current="true"><span>${esc($("wallTitle").textContent)}</span></span>`; }
+  n.style.setProperty("--p", Math.max(0, Math.min(1, 1 - WALL.slideLeft / wallCfgSlide())).toFixed(3));
+  const own = act && act.classList && act.classList.contains("sk-tv"), f = skin() === "command" && own && wbConf(curProfile()).fresh ? wbFresh() : "", box = $("wallFresh");
+  document.body.classList.toggle("sk-own", !!own); if (box.dataset.h !== f) { box.dataset.h = f; box.innerHTML = f; }
+}
+function skWallFit(board) {
+  if (skin() !== "lanes") return;
+  const j = board && board.querySelector(".sk-tvj, .sk-hero"), r = (j || $("wallBar")).getBoundingClientRect(), y = j && j.classList.contains("sk-tvj") ? r.top + r.height / 2 : r.bottom + 8;
+  document.body.style.setProperty("--hero", Math.round(y + scrollY) + "px");
+}

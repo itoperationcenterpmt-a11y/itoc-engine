@@ -104,13 +104,13 @@ function buildWallSlides(keepIdx) {
     if (last && Math.abs(r.top - last.top) < 18) { last.els.push(el); last.h = Math.max(last.h, r.height); }
     else rows.push({top: r.top, h: r.height, els: [el]});
   });
-  const barH = ($("wallBar") ? $("wallBar").offsetHeight : 54) + 24;
+  const barH = (skin() ? skWallBar() : $("wallBar") ? $("wallBar").offsetHeight : 54) + 24;
   const avail = Math.max(420, window.innerHeight - barH);
   let slides = [];
   let cur = [], curH = 0;
   rows.forEach(row => {
     const addH = row.h + (cur.length ? 10 : 0);
-    if (cur.length && curH + addH > avail * 1.08) { slides.push(cur); cur = [...row.els]; curH = row.h; }
+    if (cur.length && curH + addH > avail * (skin() ? 1 : 1.08)) { slides.push(cur); cur = [...row.els]; curH = row.h; }
     else { cur.push(...row.els); curH += addH; }
   });
   if (cur.length) slides.push(cur);
@@ -153,8 +153,9 @@ function wallStep(dir) {
 /* The Overview board fills what is left under the wall bar. The bar can wrap to two rows (long view names, narrow screens), so measure it last. */
 function fitWallBoard() {
   const boards = WALL.on ? [...$("view").querySelectorAll(":scope > .wallboard")] : [], board = boards.find(b => b.getClientRects().length) || boards[0];   // measure the one on screen: a hidden screen has no position
-  if (board && window.innerWidth > 1100) { const h = Math.max(520, window.innerHeight - Math.round(board.getBoundingClientRect().top + window.scrollY) - 14) + "px"; boards.forEach(b => { b.style.height = h; }); }
+  if (board && window.innerWidth > 1100) { const h = Math.max(520, window.innerHeight - Math.round(board.getBoundingClientRect().top + window.scrollY) - 14 - (skin() ? skWallDock() : 0)) + "px"; boards.forEach(b => { b.style.height = h; }); }
   if (board && typeof wbTrim === "function") { fitCharts(); wbTrim(); }
+  if (skin()) skWallFit(board);
 }
 function updateWallBar() {
   if (!WALL.on) return;
@@ -178,6 +179,7 @@ function updateWallBar() {
     wp.hidden = P.length < 2;
     if (!wp.hidden) wp.innerHTML = P.map(p => `<option value="${esc(p.key)}" ${p.key === curProfile() ? "selected" : ""}>${esc(p.name)}</option>`).join("");
   }
+  if (skin()) skWallNav();
   if (cd) cd.textContent = WALL.refLeft + "s";
   if (prog) prog.style.width = Math.max(0, Math.min(100, (WALL.slideLeft / curSec) * 100)).toFixed(1) + "%";
 }
