@@ -154,10 +154,10 @@ const recNew = o => ({channel: "telegram", name: "", target: "", topics: [], sit
 
 /* ---------- Scheduled reports ---------- */
 const QSK = ["shift_summary", "qs_cctv", "qs_network"], SFILE = [["img", "Images in the message"], ["pdf", "PDF"], ["xlsx", "Excel"], ["pptx", "PowerPoint"]];
-const schFileOk = (k, f) => f === "img" ? QSK.includes(k) : f !== "pptx" || !k.startsWith("qs_");
+const schFileOk = (k, f) => f === "img" ? k !== "servicedesk" : f !== "pptx" || !k.startsWith("qs_");
 const SPRE = [["Daily summary (Full Day)", {frequency: "daily", run_time: "08:30", report_kind: "shift_summary", attach: ["img", "pdf"]}], ["Daily CCTV", {frequency: "daily", run_time: "08:30", report_kind: "qs_cctv", attach: ["img", "xlsx"]}], ["Daily network devices", {frequency: "daily", run_time: "08:30", report_kind: "qs_network", attach: ["img", "xlsx"]}],
-  ["Weekly ISP & network report", {frequency: "weekly", day_of_week: 0, run_time: "08:00", report_kind: "network", attach: ["pdf"]}],
-  ["Monthly management report", {frequency: "monthly", day_of_month: 1, run_time: "08:00", report_kind: "summary", attach: ["pdf", "pptx"]}]];
+  ["Weekly ISP & network report", {frequency: "weekly", day_of_week: 0, run_time: "08:00", report_kind: "network", attach: ["img", "pdf"]}],
+  ["Monthly management report", {frequency: "monthly", day_of_month: 1, run_time: "08:00", report_kind: "summary", attach: ["img", "pdf", "pptx"]}]];
 const schNew = o => ({name: "", enabled: false, frequency: "daily", run_time: "08:00", report_kind: "shift_summary", fmt: "text", channel: "email", recipients: "", audience: "ops", attach: ["img", "pdf"], targets: [], site: "", ...o});
 const schWhen = s => s.frequency === "shift" ? "Every shift change" : s.frequency === "weekly" ? `${DOWN[s.day_of_week ?? 0]}, ${s.run_time}` : s.frequency === "monthly" ? `Day ${s.day_of_month || 1} of the month, ${s.run_time}` : `Every day, ${s.run_time}`;
 function vSchedules() {

@@ -132,7 +132,7 @@ def _model_table(t: dict, n: int, cols: int = 5) -> str:
     return out + (f'<div style="font-size:12px;color:{SUB};margin-top:6px">{n} of {len(t["rows"])} shown</div>' if len(t["rows"]) > n else "")
 
 
-def report(cfg, m: dict, health: list[dict] | None, path: str, files: list[str], name: str = "") -> str:
+def report(cfg, m: dict, health: list[dict] | None, path: str, files: list[str], name: str = "", pictures: list[str] | None = None) -> str:
     """A management or area report as an email."""
     body = "".join(para(e(x)) for x in conclusion(m)) + h2("Key figures") + _kpi_rows(_all_kpis(m)[:24])
     ov = next((s for s in m["sections"] if s["key"] == "ringkasan"), None)
@@ -148,6 +148,9 @@ def report(cfg, m: dict, health: list[dict] | None, path: str, files: list[str],
         body += h2("Locations to look at now") + table(["Location", "Health", "Links, 7 days", "Devices up now", "Past SLA"],
             [[e(x["site"].removeprefix("Branch ")), tag(str(x["score"]), "crit" if x["score"] < 60 else "warn" if x["score"] < 80 else "ok"), e(fmt(x["link"], "p2")) if x["link"] is not None else "-",
               e(fmt(x["devices"], "p0")) if x["devices"] is not None else "-", e(x["overdue"])] for x in health[:5]], num=(1, 2, 3, 4))
+    if pictures:
+        from .quick import pictures as show
+        body += h2("Report image") + show(pictures)
     return shell(cfg, name or m["subtitle"], [f"Period: {m['period']}", *[f for f in m.get("filters", []) if f.startswith("Location")], f"Created: {m['generated']}"], body + _tail(cfg, m, path, files))
 
 
