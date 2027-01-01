@@ -14,7 +14,7 @@ document.addEventListener("click", async e => {
   const b = e.target.closest("[data-skin-pick]"); if (!b || !CFG) return;
   e.stopImmediatePropagation(); e.preventDefault();
   const before = CFG.me.skin, pick = b.dataset.skinPick;
-  const apply = k => { CFG.me.skin = k; setSkin(k || CFG.params["ui.default_skin"]); renderSkinPick(); render(false); };
+  const apply = k => { CFG.me.skin = k; setSkin(k || CFG.params["ui.default_skin"]); renderSkinPick(); skMenu(null); delete $("view").dataset.tab; render(false); };
   apply(pick);
   try { await send("/api/me/skin", {skin: pick}, "PUT"); } catch (err) { apply(before); alert(err.message); }
 }, true);
@@ -78,6 +78,20 @@ function skNow() {
   return out.length ? `<div class="sk-nums">${out.map(([v, l, t, k]) => `<a href="#${k}" data-go="${k}" class="sk-num ${t}"><b>${fmt(v)}</b><span>${l}</span></a>`).join("")}</div>` : "";
 }
 
+/* LED board: one lamp per location, internet link, access point, web service, CCTV server and data source. The order is fixed, so a lamp keeps its place. */
+function skLed() {
+  const Z = V.zbx_isp, W = V.wifi, K = V.kuma, C = V.cctv, L = locRows(), az = (a, k) => [...a].sort((x, y) => String(x[k]).localeCompare(y[k])), up = (ok, tone) => ok ? "good" : tone, G = [];
+  const add = (tab, n, lamps, off) => { if (lamps.length && (!tab || MODS[tab])) G.push([tab, n, lamps, off]); };
+  if (L.length > 1) add("devices", "Locations", L.map(x => [x.tone === "known" || x.off ? "idle" : x.tone, `${locShort(x.k)}: ${fmt(x.down)} of ${fmt(x.total)} devices down`]), "changed");
+  if (Z && Z.byLoc) add("noc", "Internet links", az(Z.byLoc, "k").flatMap(x => (x.links || []).map(l => [l.status === "maintenance" ? "idle" : up(l.reachable, "crit"), `${locShort(x.k)}, ${l.provider}: ${l.reachable ? "up" : "down"}`])), "down");
+  if (W && (W.byLocAp || []).length) add("wifi", "Access points", az(W.byLocAp, "k").flatMap(x => Array.from({length: x.apTotal}, (_, i) => [up(i < x.apOnline, "warn"), `${locShort(x.k)}: ${fmt(x.apOnline)} of ${fmt(x.apTotal)} online`])), "offline");
+  if (K && K.configured) add("kuma", "Web services", az(K.mons || [], "name").map(m => [m.status === 1 ? "good" : m.status === 0 ? "crit" : "idle", `${m.name}: ${m.label}`]), "down");
+  if (C && C.configured) add("cctv", "CCTV servers", az(C.servers || [], "name").map(s => { const bad = ((C.srv || {}).failed || []).includes(s.name); return [up(!bad, "warn"), `${s.name}: ${bad ? "not syncing" : fmt(s.cameras) + " cameras"}`]; }), "failed");
+  add("", "Data sources", (V.freshness || []).map(s => [up(!s.late, "warn"), `${s.label}: ${s.late ? "late" : "up to date"}`]), "late");
+  if (!G.length) return null;
+  return skNode(`<section class="sk-led" aria-label="Status board">${G.map(([tab, n, lamps, off]) => { const bad = lamps.filter(l => l[0] === "crit" || l[0] === "warn").length, t = tab ? "a" : "div"; return `<${t}${tab ? ` href="#${tab}" data-go="${tab}"` : ""} class="sk-lg" style="--w:${Math.max(1, Math.min(8, Math.round(lamps.length / 22)))}"><span class="sk-lt"><b>${n}</b><small class="${bad ? lamps.some(l => l[0] === "crit") ? "crit" : "warn" : "good"}">${bad ? fmt(bad) + " " + off : "All " + fmt(lamps.length)}</small></span><span class="sk-lamps" aria-hidden="true">${lamps.map(([c, ti]) => `<i class="${c}" title="${esc(ti)}"></i>`).join("")}</span></${t}>`; }).join("")}</section>`);
+}
+
 /* Every location in one table. Only the columns this role has data for. */
 function skMatrix() {
   const rows = locRows(); if (rows.length < 2) return "";
@@ -125,6 +139,7 @@ function skCompose() {
 
 function skCommand({page, box, take, one, fill, mx, rest}) {
   const rings = take(skGauge); if (rings.length) { const p = box("panel sk-rings", rings); p.style.setProperty("--n", rings.length); page.appendChild(p); }
+  const led = skLed(); if (led) page.appendChild(led);
   const now = one("right-now"); if (now) page.appendChild(now);
   const side = [one("needs-attention"), one("on-duty")].filter(Boolean), two = box("sk-two", [mx, side.length ? box("sk-col", side) : null]); if (two.children.length) { two.classList.toggle("solo", two.children.length < 2); page.appendChild(two); }
   ["viz-donut-devices", "viz-donut-cameras", "viz-donut-xdr", "viz-ndr-combo", "viz-donut-tickets"].forEach(fill);
@@ -133,6 +148,7 @@ function skCommand({page, box, take, one, fill, mx, rest}) {
 
 function skLanes({page, box, take, fill, mx, map, inDom}) {
   const nav = document.createElement("nav"); nav.className = "sk-jump"; nav.setAttribute("aria-label", "Sections"); page.appendChild(nav);
+  const led = skLed(); if (led) page.appendChild(led);
   SK_DOM.forEach(d => {
     let body = inDom(d.k); const ring = (d.ring || []).map(k => body.find(b => skKey(b) === k)).find(Boolean) || body.find(skGauge);
     for (const k of d.fill || []) { if (body.filter(b => b !== ring).reduce((s, b) => s + skSpan(b), 0) >= 12) break; const el = ring && fill(k); if (el) body.push(el); }
@@ -161,6 +177,7 @@ function skControl({page, box, take, one, fill, mx, map, rest, inDom}) {
     [...g.dev, ...g.tic, sp("viz-spark-tickets"), ...g.sec, sp("viz-spark-ndr")]].map((c, i) => box("sk-col" + (i === 1 ? " mid" : ""), c));
   const wall = box("sk-wall", cols.filter(c => c.children.length)); cols[1].querySelectorAll(".sk-pair:empty").forEach(x => x.remove());
   if (wide) { if (m && mx) wall.prepend(box("sk-col", [mx])); wall.appendChild(box("sk-col", [duty, one("top-5-links-by-downtime"), one("isp-links-down-now"), one("isp-status-by-provider")])); }
+  const led = skLed(); if (led) page.appendChild(led);
   page.appendChild(wall);
   const more = ["viz-donut-devices", "viz-donut-cameras", "viz-donut-xdr"]; more.forEach(fill);
   const left = rest(); if (ins && !ins.isConnected && !ins.parentNode) left.unshift(ins);
@@ -172,4 +189,23 @@ document.addEventListener("click", e => {
   const b = e.target.closest("[data-lane]"); if (!b) return;
   const t = document.getElementById(b.dataset.lane); if (t) t.scrollIntoView({behavior: matchMedia("(prefers-reduced-motion:reduce)").matches ? "auto" : "smooth"});
 });
+/* Pages under a menu item: besides the row on the page itself, a small menu opens when the mouse rests on the item (Lanes below it, Control Room above it) */
+let skMt;
+function skMenu(a) {
+  clearTimeout(skMt); let m = $("skMenu"); const html = a && subnav(a.dataset.tab);
+  if (!html) { if (m) m.hidden = true; return; }
+  if (!m) { m = document.createElement("div"); m.id = "skMenu"; document.body.appendChild(m); m.addEventListener("pointerleave", () => { skMt = setTimeout(skMenu, 240, null); }); m.addEventListener("pointerenter", () => clearTimeout(skMt)); }
+  m.innerHTML = html; m.hidden = false;
+  const r = a.getBoundingClientRect(), z = zf(), low = skin() === "control", w = m.offsetWidth;
+  m.style.left = Math.max(8, Math.min(innerWidth / z - w - 8, low ? (r.left + r.width / 2) / z - w / 2 : r.left / z)) + "px";
+  m.style.top = low ? "auto" : r.bottom / z + "px"; m.style.bottom = low ? (innerHeight - r.top) / z + 8 + "px" : "auto";
+}
+$("tabs").addEventListener("pointerover", e => {
+  const a = e.target.closest("a[data-tab]"); if (!a || e.pointerType === "touch" || innerWidth <= 900 || !["lanes", "control"].includes(skin())) return;
+  clearTimeout(skMt); skMt = setTimeout(skMenu, 90, a);
+});
+$("tabs").addEventListener("pointerleave", () => { clearTimeout(skMt); skMt = setTimeout(skMenu, 240, null); });
+document.addEventListener("click", () => skMenu(null), true);
+document.addEventListener("keydown", e => { if (e.key === "Escape") skMenu(null); });
+
 let skRz; addEventListener("resize", () => { clearTimeout(skRz); skRz = setTimeout(() => { if (CFG && skin() === "control" && S.tab === "ringkasan" && skWide !== null && skWide !== SK_WIDE()) render(false); }, 250); });
