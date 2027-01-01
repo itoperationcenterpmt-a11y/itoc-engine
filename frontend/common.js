@@ -242,6 +242,7 @@ function renderDuty() {
     e.querySelector(".th").textContent = hh; e.querySelector(".tm").textContent = mm; e.querySelector(".ts").textContent = ss;
   });
   $("dutyM").textContent = `Team ${tm} · ${SN[n.shift]} · ${hh}:${mm}`;
+  if (skin() === "control") $("skClk").innerHTML = `<b>${hh}:${mm}<i>${ss}</i></b><small>${dlong(iso(nowMs()))} · Team ${tm} · ${SN[n.shift]} ${shiftHours(n.shift)}</small>`;
 }
 /* Skeleton placeholder shown in #view while a page's data loads (only when the page changed or the view is empty; a refresh of the same page keeps the old content dimmed). */
 function skeletonHtml() {

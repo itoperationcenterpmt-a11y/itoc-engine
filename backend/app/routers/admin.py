@@ -323,6 +323,10 @@ def param_set(key: str, body: ParamIn, db: Session = Depends(get_db), user: User
             raise HTTPException(422, "Must be a number")
         if ("min" in ui and v < ui["min"]) or ("max" in ui and v > ui["max"]):
             raise HTTPException(422, f"Di luar batas {ui.get('min')}–{ui.get('max')}")
+    if key == "ui.default_skin":
+        from .dashboard import SKINS
+        if v not in SKINS:
+            raise HTTPException(422, "Unknown theme")
     if key.startswith("ui.") and key.endswith("_img"):
         import base64, re
         if not isinstance(v, str):

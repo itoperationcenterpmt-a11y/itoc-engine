@@ -27,12 +27,15 @@ BUILD = _build_stamp()
 router = APIRouter(prefix="/api", tags=["dashboard"])
 
 
+SKINS = ("default", "command", "lanes", "control")   # themes; the same list as SKINS in frontend/skins.js
+
+
 @router.get("/public")
 def public(db: Session = Depends(get_db)):
     """Tanpa login: hanya teks tampilan halaman login (nama, footer, kalimat, poin, keterangan lokasi). Nilainya dari parameter ui.* (Admin → Operasional → Target dan Parameter)."""
     c = load_config(db)
     from . import sso as SSO
-    return {"build": BUILD, **SSO.public_info(db), "brand": c.p("ui.brand_name", ""), "brand_split": c.p("ui.brand_split", 2), "brand_sub": c.p("ui.brand_sub", "Dashboard"), "brand_by": c.p("ui.brand_by", "by IT Operation Center"), "footer": c.p("ui.footer", ""), "tagline": c.p("ui.login_tagline", ""), "points": c.p("ui.login_points", []), "place": c.p("ui.login_place", ""), "eyebrow": c.p("ui.login_eyebrow", ""), "acronym": c.p("ui.login_acronym", []), "headline": c.p("ui.login_headline", ""), "badge": c.p("ui.login_badge", ""), "support_phone": c.p("ui.support_phone", ""), "turnstile": c.p("security.turnstile_site_key", ""), "side_icon_img": c.p("ui.side_icon_img", ""), "login_icon_img": c.p("ui.login_icon_img", ""), "favicon_img": c.p("ui.favicon_img", ""), "wordmark_light_img": c.p("ui.wordmark_light_img", ""), "wordmark_dark_img": c.p("ui.wordmark_dark_img", ""), "login_bg_img": c.p("ui.login_bg_img", ""), "side_icon_px": c.p("ui.side_icon_px", 48), "side_wm_px": c.p("ui.side_wm_px", 19), "login_icon_px": c.p("ui.login_icon_px", 68), "scale": c.p("ui.scale", 0.90), "accent_light": c.p("ui.accent_light", "#1c5cab"), "accent_dark": c.p("ui.accent_dark", "#6da7ec"), "side_bg": c.p("ui.side_bg", "#0f1b2d"), "card_radius": c.p("ui.card_radius", 14), "default_theme": c.p("ui.default_theme", "auto")}
+    return {"build": BUILD, **SSO.public_info(db), "brand": c.p("ui.brand_name", ""), "brand_split": c.p("ui.brand_split", 2), "brand_sub": c.p("ui.brand_sub", "Dashboard"), "brand_by": c.p("ui.brand_by", "by IT Operation Center"), "footer": c.p("ui.footer", ""), "tagline": c.p("ui.login_tagline", ""), "points": c.p("ui.login_points", []), "place": c.p("ui.login_place", ""), "eyebrow": c.p("ui.login_eyebrow", ""), "acronym": c.p("ui.login_acronym", []), "headline": c.p("ui.login_headline", ""), "badge": c.p("ui.login_badge", ""), "support_phone": c.p("ui.support_phone", ""), "turnstile": c.p("security.turnstile_site_key", ""), "side_icon_img": c.p("ui.side_icon_img", ""), "login_icon_img": c.p("ui.login_icon_img", ""), "favicon_img": c.p("ui.favicon_img", ""), "wordmark_light_img": c.p("ui.wordmark_light_img", ""), "wordmark_dark_img": c.p("ui.wordmark_dark_img", ""), "login_bg_img": c.p("ui.login_bg_img", ""), "side_icon_px": c.p("ui.side_icon_px", 48), "side_wm_px": c.p("ui.side_wm_px", 19), "login_icon_px": c.p("ui.login_icon_px", 68), "scale": c.p("ui.scale", 0.90), "accent_light": c.p("ui.accent_light", "#1c5cab"), "accent_dark": c.p("ui.accent_dark", "#6da7ec"), "side_bg": c.p("ui.side_bg", "#0f1b2d"), "card_radius": c.p("ui.card_radius", 14), "default_theme": c.p("ui.default_theme", "auto"), "default_skin": c.p("ui.default_skin", "default")}
 
 
 PARAM_MODULE = (("soc.", "soc"), ("net.", "noc"), ("sd.", "servicedesk"))
@@ -55,7 +58,7 @@ def config(user: User = Depends(current_user), db: Session = Depends(get_db)):
     return {
         "me": {"username": user.username, "name": user.full_name, "email": getattr(user, "email", None) or "", "role": user.role_key, "site": effective_site(user, db), "is_admin": user.role.is_admin, "admin_view": user.role.admin_view,
                "can_write": user.role.can_write, "must_change_pw": user.must_change_pw, "wifi_kill": wifi_calc.can_kill(user, c),
-               "uploads": ["*"] if user.role.is_admin else (user.role.uploads or []), "profile": user.profile or "default"},
+               "uploads": ["*"] if user.role.is_admin else (user.role.uploads or []), "profile": user.profile or "default", "skin": user.skin or ""},
         "modules": [m for m in c.modules if can_see(user, m["key"])],
         "idle_modules": [k for k, src in PAGE_SOURCE.items() if src in c.sources and not c.sources[src]["enabled"]],
         "roles": c.roles if (user.role.is_admin or user.role.admin_view) else {user.role_key: c.roles.get(user.role_key)},
@@ -159,6 +162,20 @@ def ho_close(hid: int, body: HoClose, user: User = Depends(require_write), db: S
 
 class ProfileIn(BaseModel):
     profile: str
+
+
+class SkinIn(BaseModel):
+    skin: str = ""
+
+
+@router.put("/me/skin")
+def my_skin(body: SkinIn, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    """Each user chooses a theme; empty follows the default set by the administrator."""
+    if body.skin and body.skin not in SKINS:
+        raise HTTPException(422, "Unknown theme")
+    db.get(User, user.id).skin = body.skin or None
+    db.commit()
+    return {"ok": True, "skin": body.skin}
 
 
 @router.put("/me/profile")
