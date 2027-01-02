@@ -144,7 +144,7 @@ function ecBuildOption(spec) {
       title: {
         text: center != null ? String(center) : (tot >= 1e6 ? fx(tot / 1e6, 2) + "M" : tot >= 1e5 ? fx(tot / 1e3, 0) + "K" : fmt(tot)),
         subtext: sub || "", left: "center", top: sub ? "38%" : "43%",
-        textStyle: {color: ink, fontSize: 18, fontWeight: 700, fontFamily: "IBM Plex Mono,monospace"},
+        textStyle: {color: ink, fontSize: 18, fontWeight: 700, fontFamily: ecVar("--f-mono", "IBM Plex Mono,monospace")},
         subtextStyle: {color: muted, fontSize: 10.5}, itemGap: 2,
       },
       series: [{
@@ -160,7 +160,7 @@ function ecBuildOption(spec) {
     const {pct, lo, hi, target, valTxt, sub} = spec;
     const v = pct == null ? null : Math.max(lo, Math.min(hi, pct));
     const warn = target != null ? target : hi;
-    const col = pct == null ? ecVar("--low", "#64748b") : pct >= warn ? ecVar("--good", "#10b981") : pct >= warn - (hi - lo) * 0.25 ? ecVar("--warn", "#f59e0b") : ecVar("--crit", "#ef4444");
+    const col = pct == null ? ecVar("--low", "#64748b") : spec.noTarget ? ecVar("--s1", "#2a78d6") : pct >= warn ? ecVar("--good", "#10b981") : pct >= warn - (hi - lo) * 0.25 ? ecVar("--warn", "#f59e0b") : ecVar("--crit", "#ef4444");
     return {
       animationDuration: 520,
       series: [{
@@ -170,7 +170,7 @@ function ecBuildOption(spec) {
         pointer: {show: target != null, icon: "rect", length: "22%", width: 3, offsetCenter: [0, "-82%"], itemStyle: {color: ink}},
         axisTick: {show: false}, splitLine: {show: false}, axisLabel: {show: false},
         title: {show: !!sub, offsetCenter: [0, "18%"], color: muted, fontSize: 11},
-        detail: {valueAnimation: false, offsetCenter: [0, "-10%"], color: ink, fontSize: 21, fontWeight: 700, fontFamily: "IBM Plex Mono,monospace", formatter: () => valTxt},
+        detail: {valueAnimation: false, offsetCenter: [0, "-10%"], color: ink, fontSize: 21, fontWeight: 700, fontFamily: ecVar("--f-mono", "IBM Plex Mono,monospace"), formatter: () => valTxt},
         data: [{value: target != null ? target * 100 : (v != null ? v * 100 : lo * 100), name: sub || ""}],
       }, {
         type: "gauge", startAngle: 205, endAngle: -25, min: lo * 100, max: hi * 100, center: ["50%", "64%"], radius: "96%", silent: true,

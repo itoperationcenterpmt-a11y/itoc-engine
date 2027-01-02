@@ -294,6 +294,7 @@ function apInit() {
     scale: +(P["ui.scale"] ?? 0.90),
     radius: +(P["ui.card_radius"] ?? 14),
     defTheme: P["ui.default_theme"] || "auto",
+    defSkin: P["ui.default_skin"] || "default",
     sideIco: +(P["ui.side_icon_px"] ?? 48),
     sideWm: +(P["ui.side_wm_px"] ?? 19),
     loginIco: +(P["ui.login_icon_px"] ?? 68),
@@ -444,10 +445,11 @@ function vAppearance() {
       ${imgRow("apBgUp", "loginBg", "Login Page Background", "assets/belawan.jpg", {wide: true, max: 1600, jpg: true})}
     </div>
   ` : AP.tab === "colors" ? `
-    <div class="fld"><label for="apTh">Default Theme (New Sessions)</label><select id="apTh" data-ap-f="defTheme">${[["auto", "Auto (follow OS)"], ["light", "Light"], ["dark", "Dark"]].map(([k, l]) => `<option value="${k}" ${d.defTheme === k ? "selected" : ""}>${l}</option>`).join("")}</select></div>
-    ${swRow("accLight", "Accent Color · Light Mode", AP_SW_L)}
-    ${swRow("accDark", "Accent Color · Dark Mode", AP_SW_D)}
-    ${swRow("sideBg", "Sidebar Background Color", AP_SW_SB)}
+    <div class="fld"><label>Theme</label><span class="sub">For everyone who has not picked one in their own menu.</span>${skinCards(d.defSkin, "data-ap-skin")}</div>
+    <div class="fld"><label for="apTh">Light / dark (New Sessions)</label><select id="apTh" data-ap-f="defTheme">${[["auto", "Auto (follow OS)"], ["light", "Light"], ["dark", "Dark"]].map(([k, l]) => `<option value="${k}" ${d.defTheme === k ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+    ${swRow("accLight", "Accent Color · Light Mode, Default Theme", AP_SW_L)}
+    ${swRow("accDark", "Accent Color · Dark Mode, Default Theme", AP_SW_D)}
+    ${swRow("sideBg", "Sidebar Background Color, Default Theme", AP_SW_SB)}
   ` : `
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px">
       <div class="fld"><label for="apScale">Global UI Scale</label><select id="apScale" data-ap-f="scale">${[[0.80, "80% · Extra Compact"], [0.85, "85% · Compact"], [0.90, "90% · Balanced"], [0.95, "95% · Comfortable"], [1.00, "100% · Standard"]].map(([k, l]) => `<option value="${k}" ${Math.abs((+d.scale || 0.9) - k) < 0.02 ? "selected" : ""}>${l}</option>`).join("")}</select></div>
@@ -492,9 +494,11 @@ document.addEventListener("click", async e => {
   if (pv) { AP.pv = pv.dataset.apPv; render(false); return; }
   const sw = e.target.closest("[data-ap-sw]");
   if (sw && AP.d) { AP.d[sw.dataset.apSw] = sw.dataset.apVal; apApplyDraftLive(); render(false); return; }
+  const sk = e.target.closest("[data-ap-skin]");
+  if (sk && AP.d) { AP.d.defSkin = sk.dataset.apSkin; render(false); return; }
   const rs = e.target.closest('[data-ap="reset"]');
   if (rs && AP.d) {
-    Object.assign(AP.d, {brand: "TERA Dashboard", brandSub: "Dashboard", brandBy: "by IT Operation Center", footer: "© {year} IT Operation Center", scale: 0.90, radius: 14, defTheme: "auto", sideIco: 48, sideWm: 19, loginIco: 68, sideImg: "", loginImg: "", wmLight: "", wmDark: "", favImg: "", loginBg: "", accLight: "#1c5cab", accDark: "#6da7ec", sideBg: "#0f1b2d"});
+    Object.assign(AP.d, {brand: "TERA Dashboard", brandSub: "Dashboard", brandBy: "by IT Operation Center", footer: "© {year} IT Operation Center", scale: 0.90, radius: 14, defTheme: "auto", defSkin: "default", sideIco: 48, sideWm: 19, loginIco: 68, sideImg: "", loginImg: "", wmLight: "", wmDark: "", favImg: "", loginBg: "", accLight: "#1c5cab", accDark: "#6da7ec", sideBg: "#0f1b2d"});
     apApplyDraftLive(); render(false); return;
   }
   const clr = e.target.closest("[data-ap-clear]");
@@ -550,6 +554,7 @@ document.addEventListener("submit", async e => {
     ["ui.scale", +d.scale || 0.90],
     ["ui.card_radius", +d.radius || 14],
     ["ui.default_theme", d.defTheme || "auto"],
+    ["ui.default_skin", d.defSkin || "default"],
     ["ui.side_icon_px", +d.sideIco || 48],
     ["ui.side_wm_px", +d.sideWm || 19],
     ["ui.login_icon_px", +d.loginIco || 68],

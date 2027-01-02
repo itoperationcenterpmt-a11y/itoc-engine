@@ -28,8 +28,9 @@ const vzPal = [VZC.s1, VZC.s2, VZC.good, VZC.warn, VZC.sev, VZC.low];
 function vzGauge(pct, o = {}) {
   const lo = o.lo ?? 0, hi = o.hi ?? 1;
   const valTxt = pct == null ? "–" : o.fmt ? o.fmt(pct) : pc(pct, 1);
+  if (skin()) return skRing(pct, {...o, lo, hi, valTxt});
   if (typeof ecBox === "function" && typeof echarts !== "undefined") {
-    return ecBox({type: "gauge", pct, lo, hi, target: o.target, valTxt, sub: o.sub || ""}, 148, "ec-gauge");
+    return ecBox({type: "gauge", pct, lo, hi, target: o.target, noTarget: o.noTarget, valTxt, sub: o.sub || ""}, 148, "ec-gauge");
   }
   const f = x => Math.max(0, Math.min(1, (x - lo) / (hi - lo)));
   const R = 80, CX = 100, CY = 100, pt = (t, r = R) => [CX - r * Math.cos(Math.PI * t), CY - r * Math.sin(Math.PI * t)];
@@ -127,7 +128,7 @@ const VIZ_WIDGETS = [
   {key: "viz-gauge-cameras", grp: "Visual", mod: "cctv", need: "cctv", title: "Cameras online gauge", desc: "Cameras online out of online + offline", size: "c3",
     html: () => { const z = V.cctv.zbx, on = z.up + z.other; return vzGaugeCard("c3", "Cameras online", on + z.down ? on / (on + z.down) : null, {lo: 0, hi: 1, target: devTarget(), label: "Cameras online", sub: fmt(on) + " online · " + fmt(z.down) + " offline", note: "Marker = " + pc(devTarget(), 0)}); }},
   {key: "viz-gauge-recording", grp: "Visual", mod: "cctv", need: "cctv", title: "Camera recording gauge", desc: "Cameras recording centrally out of enabled cameras", size: "c3",
-    html: () => vzGaugeCard("c3", "Camera recording", V.cctv.camEnabled ? V.cctv.recording / V.cctv.camEnabled : null, {lo: 0, hi: 1, label: "Recording centrally", sub: fmt(V.cctv.recording) + " of " + fmt(V.cctv.camEnabled), note: "Interconnect cameras record on their own site"})},
+    html: () => vzGaugeCard("c3", "Camera recording", V.cctv.camEnabled ? V.cctv.recording / V.cctv.camEnabled : null, {lo: 0, hi: 1, noTarget: true, label: "Recording centrally", sub: fmt(V.cctv.recording) + " of " + fmt(V.cctv.camEnabled), note: "Interconnect cameras record on their own site"})},
   {key: "viz-donut-devices", grp: "Visual", mod: "devices", need: "dev", title: "Device status mix", desc: "Online, down, interface issue, maintenance, disabled", size: "c4",
     html: () => { const A = V.dev.all; return panel("c4", "Device status mix", "", vzDonut([{k: "Online", v: A.up, c: VZC.good}, {k: "Down", v: A.down, c: VZC.crit}, {k: "Interface issue", v: A.deg || 0, c: VZC.warn}, {k: "Maintenance", v: A.maint || 0, c: VZC.s1}, {k: "Disabled", v: A.off || 0, c: VZC.low}], {center: A.avail != null ? pc(A.avail, 0) : "–", sub: "online", label: "Device status"})); }},
   {key: "viz-donut-cameras", grp: "Visual", mod: "cctv", need: "cctv", title: "Camera status", desc: "Cameras online, offline, or unmonitored", size: "c4",
@@ -137,7 +138,10 @@ const VIZ_WIDGETS = [
   {key: "viz-donut-tickets", grp: "Visual", mod: "servicedesk", need: "tk", title: "Ticket status", desc: "Closed against still open", size: "c4",
     html: () => panel("c4", "Ticket status", "", vzDonut([{k: "Closed", v: V.tk.n - V.tk.open, c: VZC.good}, {k: "Still open", v: V.tk.open, c: VZC.warn}], {center: pc(V.tk.doneRate, 0), sub: "closed", label: "Ticket status"}))},
   {key: "viz-gauge-ap", grp: "Visual", mod: "wifi", need: "wifi", title: "Access Points online gauge", desc: "Access Points online out of all", size: "c3",
-    html: () => vzGaugeCard("c3", "Access Points online", V.wifi.apTotal ? V.wifi.apOnline / V.wifi.apTotal : null, {lo: 0, hi: 1, target: devTarget(), label: "Access Points online", sub: fmt(V.wifi.apTotal - V.wifi.apOnline) + " offline", note: "Marker = " + pc(devTarget(), 0)})},
+    html: () => vzGaugeCard("c3", "Access Points online", V.wifi.apTotal ? V.wifi.apOnline / V.wifi.apTotal : null, {lo: 0, hi: 1, target: devTarget(), label: "Access Points online", sub: fmt(V.wifi.apTotal - V.wifi.apOnline) + " offline", note: (skin() ? "Target ≥ " : "Marker = ") + pc(devTarget(), 0), link: skin() ? "wifi" : "",
+      stats: skin() ? [["Online", fmt(V.wifi.apOnline)], ["Offline", fmt(V.wifi.apTotal - V.wifi.apOnline), V.wifi.apTotal > V.wifi.apOnline ? "crit-t" : ""], ["Clients", fmt(V.wifi.total)]] : []})},
+  {key: "viz-gauge-blocked", grp: "Visual", mod: "soc", need: "soc", title: "Critical and high blocked gauge", desc: "Critical and high threats blocked by the firewall", size: "c3",
+    html: () => { const R = V.soc; return vzGaugeCard("c3", "Threats blocked", R.ch ? R.chBlkPct : null, {lo: 0, hi: 1, label: "Critical and high threats blocked", sub: R.ch ? "critical + high" : "no data", note: "Critical and high", link: "cyber", noTarget: true, stats: [["Critical + high", fmt(R.ch || 0)], ["Alert only", fmt(R.chAlert || 0), R.chAlert ? "warn-t" : ""], ["All events", vzShort(R.total || 0)]]}); }},
   {key: "viz-donut-band", grp: "Visual", mod: "wifi", need: "wifi", title: "WiFi clients by band", desc: "Share of active clients per radio band", size: "c4",
     html: () => panel("c4", "WiFi clients by band", "", vzDonut((V.wifi.byBand || []).map((x, i) => ({k: x.k, v: x.n, c: vzPal[i % vzPal.length]})), {sub: "clients", label: "Clients by band"}))},
   {key: "viz-spark-wifi", grp: "Visual", mod: "wifi", need: "wifi", title: "WiFi clients · 24 hours", desc: "Active clients over the last 24 hours", size: "c3",

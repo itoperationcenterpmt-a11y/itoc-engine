@@ -50,7 +50,7 @@ function showWantedPanel() {
   setTimeout(jump, 900);                                      // panels above that load their own data (SLA countdown) change the height afterwards
 }
 async function ensurePage(tab) {
-  for (const f of pageFiles(tab)) await loadScript(f);
+  for (let n = -1, fs; (fs = pageFiles(tab)).length !== n;) { n = fs.length; for (const f of fs) await loadScript(f); }     // new data can arrive while a file loads and need one more file
   if (!BASEMAP_ASKED && typeof loadBasemap === "function") {          // devices map background: loaded once, then the map pages are redrawn
     BASEMAP_ASKED = true;
     loadBasemap().then(() => { if (BASEMAP && (DEVTAB(S.tab) || S.tab === "ringkasan")) render(false); });
@@ -104,13 +104,13 @@ function buildWallSlides(keepIdx) {
     if (last && Math.abs(r.top - last.top) < 18) { last.els.push(el); last.h = Math.max(last.h, r.height); }
     else rows.push({top: r.top, h: r.height, els: [el]});
   });
-  const barH = ($("wallBar") ? $("wallBar").offsetHeight : 54) + 24;
+  const barH = (skin() ? skWallBar() : $("wallBar") ? $("wallBar").offsetHeight : 54) + 24;
   const avail = Math.max(420, window.innerHeight - barH);
   let slides = [];
   let cur = [], curH = 0;
   rows.forEach(row => {
     const addH = row.h + (cur.length ? 10 : 0);
-    if (cur.length && curH + addH > avail * 1.08) { slides.push(cur); cur = [...row.els]; curH = row.h; }
+    if (cur.length && curH + addH > avail * (skin() ? 1 : 1.08)) { slides.push(cur); cur = [...row.els]; curH = row.h; }
     else { cur.push(...row.els); curH += addH; }
   });
   if (cur.length) slides.push(cur);
@@ -153,8 +153,9 @@ function wallStep(dir) {
 /* The Overview board fills what is left under the wall bar. The bar can wrap to two rows (long view names, narrow screens), so measure it last. */
 function fitWallBoard() {
   const boards = WALL.on ? [...$("view").querySelectorAll(":scope > .wallboard")] : [], board = boards.find(b => b.getClientRects().length) || boards[0];   // measure the one on screen: a hidden screen has no position
-  if (board && window.innerWidth > 1100) { const h = Math.max(520, window.innerHeight - Math.round(board.getBoundingClientRect().top + window.scrollY) - 14) + "px"; boards.forEach(b => { b.style.height = h; }); }
+  if (board && window.innerWidth > 1100) { const h = Math.max(520, window.innerHeight - Math.round(board.getBoundingClientRect().top + window.scrollY) - 14 - (skin() ? skWallDock() : 0)) + "px"; boards.forEach(b => { b.style.height = h; }); }
   if (board && typeof wbTrim === "function") { fitCharts(); wbTrim(); }
+  if (skin()) skWallFit(board);
 }
 function updateWallBar() {
   if (!WALL.on) return;
@@ -178,6 +179,7 @@ function updateWallBar() {
     wp.hidden = P.length < 2;
     if (!wp.hidden) wp.innerHTML = P.map(p => `<option value="${esc(p.key)}" ${p.key === curProfile() ? "selected" : ""}>${esc(p.name)}</option>`).join("");
   }
+  if (skin()) skWallNav();
   if (cd) cd.textContent = WALL.refLeft + "s";
   if (prog) prog.style.width = Math.max(0, Math.min(100, (WALL.slideLeft / curSec) * 100)).toFixed(1) + "%";
 }
@@ -338,7 +340,7 @@ async function render(reload, silent) {
     await ensurePage(tab);
     if (S.tab !== tab) return;                                   // the user moved to another page while the script loaded
     const samePage = $("view").dataset.tab === S.tab;              // new figures on the page the TV is showing: stay on the same slide
-    $("view").innerHTML = VIEWS[S.tab](); $("view").dataset.tab = S.tab; if (S.tab === "admin" && !CFG.me.is_admin) lockAdmin(); applyLayout(); markAllLoc(); kpiCols(); groupSections(); tidyEmpty(); if (!WALL.on) devMaps(); if (typeof hydrateCharts === "function") hydrateCharts($("view")); showWantedPanel(); if (S.tab === "jadwal") { const td = $("view").querySelector(".sched .h.today"); if (td && td.scrollIntoView) td.scrollIntoView({inline: "center", block: "nearest"}); } if (WALL.on) requestAnimationFrame(() => buildWallSlides(samePage));
+    $("view").innerHTML = VIEWS[S.tab](); $("view").dataset.tab = S.tab; if (S.tab === "admin" && !CFG.me.is_admin) lockAdmin(); applyLayout(); markAllLoc(); kpiCols(); groupSections(); tidyEmpty(); $("view").classList.toggle("sk-in", !!skin() && !samePage); if (skin()) skCompose(); if (!WALL.on) devMaps(); if (typeof hydrateCharts === "function") hydrateCharts($("view")); showWantedPanel(); if (S.tab === "jadwal") { const td = $("view").querySelector(".sched .h.today"); if (td && td.scrollIntoView) td.scrollIntoView({inline: "center", block: "nearest"}); } if (WALL.on) requestAnimationFrame(() => buildWallSlides(samePage));
   } catch (e) { console.error(e); $("view").innerHTML = `<div class="grid"><section class="panel c12">${failed("Could not display the page: " + e.message, "page")}</section></div>`; }
 }
 /* On the summary pages a location filter cannot split every source (NDR, XDR, surveillance inventory, the Wi-Fi 24-hour trend): those panels say so. */
@@ -902,7 +904,7 @@ setInterval(() => {
 
 /* ---------- login & boot ---------- */
 function showLogin(msg, change) {
-  $("app").hidden = true; $("login").hidden = false;
+  setSkin(LOGIN.skin); $("app").hidden = true; $("login").hidden = false;
   const ssoErr = new URLSearchParams(location.search).get("sso_err");
   const ssoErrMap = {no_allowed_domains: "SSO is not set up completely (no allowed email domains). Contact an administrator.", no_id_token: "The identity provider did not return an ID token.", invalid_token: "The SSO sign-in could not be verified. Try again or contact an administrator.", not_registered: "Your SSO account is not registered yet. Contact an administrator.", domain_denied: "Your email domain is not permitted for SSO sign-in.", inactive: "Your account is currently disabled.", no_email: "Your SSO account did not send an email address. Contact an administrator.", email_unverified: "Your SSO email address is not verified.", expired_state: "SSO session expired. Please try again.", invalid_state: "Invalid SSO state. Please try again.", token_failed: "SSO authentication failed with identity provider."};
   const errTxt = msg || (ssoErr ? (ssoErrMap[ssoErr] || ("SSO sign-in error: " + ssoErr)) : "");
@@ -935,7 +937,7 @@ const brandHtml = () => {
 };
 function applyBrand() { document.title = BRAND; document.querySelectorAll(".brandName").forEach(e => e.innerHTML = brandHtml()); }
 let LOGIN = {tagline: "", points: [], place: "", eyebrow: "", acronym: [], headline: "", badge: "", support_phone: "", turnstile: "", sso_enabled: false, sso_label: "", login_icon_img: "", side_icon_img: "", favicon_img: "", wordmark_light_img: "", wordmark_dark_img: "", login_bg_img: ""};
-async function loadPublic() { try { const r = await (await fetch("/api/public")).json(); BRAND = r.brand || BRAND; if (typeof BSPLIT === "number") BSPLIT = +r.brand_split || BSPLIT; FOOT = r.footer || FOOT; LOGIN = {tagline: r.tagline || "", points: r.points || [], place: r.place || "", eyebrow: r.eyebrow || "", acronym: r.acronym || [], headline: r.headline || "", badge: r.badge || "", support_phone: r.support_phone || "", turnstile: r.turnstile || "", sso_enabled: !!r.sso_enabled, sso_label: r.sso_label || "Corporate SSO", login_icon_img: r.login_icon_img || "", side_icon_img: r.side_icon_img || "", favicon_img: r.favicon_img || "", wordmark_light_img: r.wordmark_light_img || "", wordmark_dark_img: r.wordmark_dark_img || "", login_bg_img: r.login_bg_img || ""}; applyAppearance({"ui.scale": r.scale, "ui.side_icon_px": r.side_icon_px, "ui.side_wm_px": r.side_wm_px, "ui.login_icon_px": r.login_icon_px, "ui.side_icon_img": r.side_icon_img, "ui.login_icon_img": r.login_icon_img, "ui.favicon_img": r.favicon_img, "ui.wordmark_light_img": r.wordmark_light_img, "ui.wordmark_dark_img": r.wordmark_dark_img, "ui.login_bg_img": r.login_bg_img, "ui.accent_light": r.accent_light, "ui.accent_dark": r.accent_dark, "ui.side_bg": r.side_bg, "ui.card_radius": r.card_radius, "ui.brand_sub": r.brand_sub, "ui.brand_by": r.brand_by, "ui.default_theme": r.default_theme}); } catch (_) {} applyBrand(); }
+async function loadPublic() { try { const r = await (await fetch("/api/public")).json(); BRAND = r.brand || BRAND; if (typeof BSPLIT === "number") BSPLIT = +r.brand_split || BSPLIT; FOOT = r.footer || FOOT; LOGIN = {tagline: r.tagline || "", points: r.points || [], place: r.place || "", eyebrow: r.eyebrow || "", acronym: r.acronym || [], headline: r.headline || "", badge: r.badge || "", support_phone: r.support_phone || "", turnstile: r.turnstile || "", sso_enabled: !!r.sso_enabled, sso_label: r.sso_label || "Corporate SSO", login_icon_img: r.login_icon_img || "", side_icon_img: r.side_icon_img || "", favicon_img: r.favicon_img || "", wordmark_light_img: r.wordmark_light_img || "", wordmark_dark_img: r.wordmark_dark_img || "", login_bg_img: r.login_bg_img || "", skin: r.default_skin || ""}; applyAppearance({"ui.scale": r.scale, "ui.side_icon_px": r.side_icon_px, "ui.side_wm_px": r.side_wm_px, "ui.login_icon_px": r.login_icon_px, "ui.side_icon_img": r.side_icon_img, "ui.login_icon_img": r.login_icon_img, "ui.favicon_img": r.favicon_img, "ui.wordmark_light_img": r.wordmark_light_img, "ui.wordmark_dark_img": r.wordmark_dark_img, "ui.login_bg_img": r.login_bg_img, "ui.accent_light": r.accent_light, "ui.accent_dark": r.accent_dark, "ui.side_bg": r.side_bg, "ui.card_radius": r.card_radius, "ui.brand_sub": r.brand_sub, "ui.brand_by": r.brand_by, "ui.default_theme": r.default_theme}); } catch (_) {} applyBrand(); }
 async function boot() {
   await loadPublic();
   try { if ((await fetch("/api/auth/me", {credentials: "same-origin"})).status === 401) return showLogin(); } catch (_) { return showLogin(); }

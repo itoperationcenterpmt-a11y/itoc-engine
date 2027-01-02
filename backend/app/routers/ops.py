@@ -5,6 +5,7 @@
 4. Major Incident War Room & Timeline (/api/incidents)
 5. Scheduled Automated Reports & Auto-Digest (/api/admin/schedules + worker runner)
 """
+import logging
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from urllib.parse import quote
@@ -26,6 +27,7 @@ from ..store import audit, bump_data, load_config
 from ..timeutil import ms
 from ..views import _tsite
 
+log = logging.getLogger("itoc.reports")
 router = APIRouter(prefix="/api", tags=["ops"])
 sched_admin = APIRouter(prefix="/api/admin/schedules", tags=["admin-schedules"], dependencies=[Depends(require_admin_area)])
 
@@ -378,6 +380,7 @@ def incident_add_update(iid: int, body: UpdateIn, db: Session = Depends(get_db),
 SCHED_FREQ = ("shift", "daily", "weekly", "monthly")
 ATTACH = ("img", "pdf", "xlsx", "pptx")                          # img: pictures of the Quick Summary, shown in the message
 QS_KINDS = {"qs_cctv": "cctv", "qs_network": "network"}            # schedules of one area of the Quick Summary
+PICTURE = {"full": "full", "summary": "full", "network": "noc", "noc": "isp", "cyber": "soc", "devices": "device", "cctv": "cctv", "wifi": "wifi"}    # the other reports carry the picture of the Quick Summary of their area
 CHANNELS = ("webhook", "email", "both", "chat")                   # chat: only the registered receivers in targets
 GRACE_H = {"shift": 2, "daily": 6, "weekly": 6, "monthly": 6}   # a run missed by a restart is caught up within this many hours, never days later
 
@@ -524,6 +527,15 @@ def compose_report(db: Session, s: ReportSchedule, o: dict, files: bool = True) 
         span = f"{o['d_from']:%B %Y}"
     if s.report_kind == "shift_summary" or s.report_kind in QS_KINDS:
         return _compose_quick(db, cfg, s, o, attach, span, owner, files)
+    pics = []
+    if "img" in attach and (pk := PICTURE.get(s.report_kind)):
+        from .. import quick
+        pk, site = "eos" if s.site and pk == "full" else pk, s.site or ""
+        try:                                                    # a picture that cannot be drawn never holds up the report
+            pics = [(quick.file_name(pk, o["d_from"].isoformat() + (f"_{o['d_to'].isoformat()}" if o["d_to"] != o["d_from"] else "") + (f"_shift{o['shift']}" if o["shift"] else ""), "jpg", site, i + 1), d, "image/jpeg")
+                    for i, d in enumerate(quick.images(db, cfg, pk, o["scope"], o["day"], site))]
+        except Exception:
+            log.exception("schedule %s: no picture", s.name)
     attach = [k for k in attach if k != "img"]
     render = {"pdf": EXP.to_pdf, "xlsx": EXP.to_xlsx, "pptx": EXP.to_pptx}
     f = SimpleNamespace(d_from=o["d_from"], d_to=o["d_to"], shift=o["shift"], site=s.site or "", prev=(o["d_from"] - (o["d_to"] - o["d_from"]) - timedelta(days=1), o["d_from"] - timedelta(days=1)),
@@ -535,7 +547,7 @@ def compose_report(db: Session, s: ReportSchedule, o: dict, files: bool = True) 
     names = [f"TERA_{s.report_kind}_{o['d_from'].isoformat()}_{o['d_to'].isoformat()}.{k}" for k in attach]
     path = f"#{'executive' if s.report_kind == 'summary' else 'report'}?dari={o['d_from']}&sampai={o['d_to']}" + (f"&lokasi={quote(s.site)}" if s.site else "")
     health = insight.site_health(db, cfg) if s.report_kind in ("summary", "full", "network") and not s.site else None
-    html = MH.report(cfg, m, health, path, names, s.name)
+    html = MH.report(cfg, m, health, path, names, s.name, [n for n, _, _ in pics])
     lead = MH.conclusion(m)
     one = len({k["area"] for k in MH._all_kpis(m)}) == 1
     lines = [f"- {'' if one else k['area'] + ', '}{k['name']}: {REP.fmt(k['value'], k['kind'])}" + (f" (target {REP.fmt(k['target'], k['kind'])})" if k.get("target") is not None else "") for k in MH._all_kpis(m)[:12] if k.get("value") is not None]
@@ -544,8 +556,8 @@ def compose_report(db: Session, s: ReportSchedule, o: dict, files: bool = True) 
     chat = lambda links: "\n".join([f"📊 *{s.name}*", m["period"] + (f" · {s.site}" if s.site else ""), "", *lead, "", "*Key figures*", *lines] + (["", "*Data notes*"] + [f"- {n}" for n in notes[:4]] if notes else [])
                                    + (["", "*Files*", *links] if links else []) + (["", f"{base}/{path}"] if base else []))
     text_ = chat([]).replace("*", "")
-    return {"subject": f"{s.name}: {span}" + (f", {s.site}" if s.site else ""), "html": html, "text": text_, "chat": chat, "names": names, "span": span, "owner": owner,
-            "pictures": [], "files": [(n, render[k](m), EXP.MIME[k]) for n, k in zip(names, attach)] if files else []}
+    return {"subject": f"{s.name}: {span}" + (f", {s.site}" if s.site else ""), "html": html, "text": text_, "chat": chat, "names": [n for n, _, _ in pics] + names, "span": span, "owner": owner,
+            "pictures": pics, "files": pics + [(n, render[k](m), EXP.MIME[k]) for n, k in zip(names, attach)] if files else []}
 
 
 def _compose_quick(db: Session, cfg, s: ReportSchedule, o: dict, attach: list, span: str, owner: User, files: bool) -> dict:

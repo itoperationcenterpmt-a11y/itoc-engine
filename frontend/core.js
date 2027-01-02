@@ -56,6 +56,7 @@ function applyConfig(c) {
   GROUPS = (P.personel || {}).groups || []; BRAND = P["ui.brand_name"] || BRAND; BSPLIT = +P["ui.brand_split"] || BSPLIT; FOOT = P["ui.footer"] || FOOT;
   DIMS = P["sd.dims"]; NST = P["net.status_labels"]; UST = P["net.util_labels"];
   applyAppearance(P);
+  setSkin(c.me.skin || P["ui.default_skin"]);  renderSkinPick();
 }
 function applyAppearance(P) {
   if (!P) return;
@@ -94,8 +95,9 @@ function applyAppearance(P) {
   const fav = document.querySelector('link[rel="icon"]');
   if (fav) fav.href = favImg || "assets/tera-favicon.png";
   const dt = String(P["ui.default_theme"] || "auto");
+  if (dt === "light" || dt === "dark") r.dataset.baseTheme = dt; else delete r.dataset.baseTheme;
   try {
-    if (!localStorage.getItem("itoc.theme") && (dt === "light" || dt === "dark")) r.dataset.theme = dt;
+    if (skin() !== "control" && !localStorage.getItem("itoc.theme") && (dt === "light" || dt === "dark")) r.dataset.theme = dt;
   } catch (_) {}
 }
 const SHIFTS = () => [...CFG.shifts].sort((a, b) => a.start - b.start);

@@ -61,7 +61,7 @@ Tab **Scheduled Reports** → **+ Add schedule**: pilih laporan, frekuensi, jam,
 
 **CCTV** dan **Network devices** (Quick Summary) melaporkan satu bidang: online dari total per cabang, gangguan massal, dan perangkat yang belum pulih. PDF berisi gambarnya, Excel berisi daftar lengkap semua perangkat.
 
-Centang **Images in the message** untuk menyertakan gambar:
+Centang **Images in the message** untuk menyertakan gambar. Semua jenis laporan punya gambar kecuali **Ticketing**; laporan di luar Quick Summary (misalnya Full Report) membawa gambar Quick Summary bidangnya. Jadwal yang dibuat sebelum fitur ini ada otomatis ikut mengirim gambar setelah TERA diperbarui.
 
 | Saluran | Urutan |
 |---|---|

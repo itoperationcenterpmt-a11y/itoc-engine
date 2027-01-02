@@ -13,9 +13,18 @@ FITTED = re.compile(r"wall|\.wb-|wslide|\.lg-|\.lk-|vz-heat")      # TV wall, si
 
 
 def _rules():
-    for sel, body in re.findall(r"([^{}]*)\{([^{}]*)\}", (FRONT / "app.css").read_text(encoding="utf-8")):
-        if not FITTED.search(sel):
-            yield sel.strip()[-60:], body
+    for name in ("app.css", "skins.css"):
+        for sel, body in re.findall(r"([^{}]*)\{([^{}]*)\}", (FRONT / name).read_text(encoding="utf-8")):
+            if not FITTED.search(sel):
+                yield sel.strip()[-60:], body
+
+
+def test_themes_are_the_same_on_the_server_and_in_the_browser():
+    from app.routers.dashboard import SKINS
+    js = (FRONT / "theme.js").read_text(encoding="utf-8")
+    assert tuple(re.findall(r'\["(\w+)", "', js.split("const SKINS = ")[1].split(";")[0])) == SKINS
+    css = (FRONT / "skins.css").read_text(encoding="utf-8")
+    assert all(f'data-skin="{k}"' in css for k in SKINS if k != "default")
 
 
 def test_font_sizes_are_on_the_scale():

@@ -69,6 +69,7 @@ class User(Base):
     last_login: Mapped[datetime | None] = mapped_column(DateTime)
     site: Mapped[str | None] = mapped_column(String(120))  # untuk role EOS: batasi ke branch sendiri
     profile: Mapped[str] = mapped_column(String(40), default="default", server_default="default")   # chosen dashboard profile
+    skin: Mapped[str | None] = mapped_column(String(20))   # chosen theme; NULL = the default set by the administrator (ui.default_skin)
     token_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")   # JWT claim "tv"; bumped on logout/password change so old tokens stop working
     role: Mapped[Role] = relationship(lazy="joined")
 

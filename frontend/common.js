@@ -242,6 +242,8 @@ function renderDuty() {
     e.querySelector(".th").textContent = hh; e.querySelector(".tm").textContent = mm; e.querySelector(".ts").textContent = ss;
   });
   $("dutyM").textContent = `Team ${tm} · ${SN[n.shift]} · ${hh}:${mm}`;
+  if (skin() && WALL.on) $("wallClk").innerHTML = `<b>${hh}:${mm}<i>${ss}</i></b><small>${dlong(iso(nowMs()))}</small>`;
+  if (skin() === "control") $("skClk").innerHTML = `<b>${hh}:${mm}<i>${ss}</i></b><small>${dlong(iso(nowMs()))} · Team ${tm} · ${SN[n.shift]} ${shiftHours(n.shift)}</small>`;
 }
 /* Skeleton placeholder shown in #view while a page's data loads (only when the page changed or the view is empty; a refresh of the same page keeps the old content dimmed). */
 function skeletonHtml() {
@@ -256,10 +258,10 @@ function renderShell(loading) {
   const listed = new Set(NAV_GROUPS.flatMap(g => g[1]));
   const grouped = [...NAV_GROUPS, ["More", NAVT.map(t => t[0]).filter(k => !listed.has(k))]].map(([g, keys]) => [g, keys.map(k => NAVT.find(t => t[0] === k)).filter(Boolean)]).filter(g => g[1].length);
   const flatNav = grouped.flatMap(g => g[1]), main4 = [...MOBILE_MAIN.filter(k => flatNav.some(t => t[0] === k)), ...flatNav.map(t => t[0]).filter(k => !MOBILE_MAIN.includes(k))].slice(0, 4);
-  $("tabs").innerHTML = grouped.map(([g, items]) => `<span class="navhd" aria-hidden="true">${g}</span>` + items.map(([k, l]) => `<a role="tab"${main4.includes(k) ? "" : ' class="mhide"'} href="#${k}" data-tab="${k}" title="${esc(l)}" aria-selected="${k === curTop}">${icon(k)}<span>${SHORT[k] ? `<span class="lf">${esc(l)}</span><span class="ls">${SHORT[k]}</span>` : esc(l)}</span></a>${k === curTop ? subL(k) : ""}`).join("")).join("");
+  $("tabs").innerHTML = grouped.map(([g, items]) => `<span class="navhd" aria-hidden="true">${g}</span>` + items.map(([k, l]) => `<a role="tab"${main4.includes(k) ? "" : ' class="mhide"'} href="#${k}" data-tab="${k}"${subnav(k) ? " data-sub" : ""} title="${esc(l)}" aria-selected="${k === curTop}">${icon(k)}<span>${SHORT[k] ? `<span class="lf">${esc(l)}</span><span class="ls">${SHORT[k]}</span>` : esc(l)}</span></a>${k === curTop ? subL(k) : ""}`).join("")).join("");
   $("sheetGrid").innerHTML = NAVT.map(([k, l, bd]) => `<a href="#${k}" data-tab="${k}" aria-selected="${k === curTop}">${icon(k)}<span>${esc(l)}</span></a>`).join("");
   $("moreBtn").classList.toggle("on", !main4.includes(curTop));
-  const cur = TABS.find(t => t[0] === S.tab), par = (MODS[S.tab] || {}).parent, grp = SUBSUM[S.tab] ? S.tab : (SUBSUM[par] ? par : "");
+  const cur = TABS.find(t => t[0] === S.tab), par = (MODS[S.tab] || {}).parent, grp = SUBSUM[S.tab] ? S.tab : (SUBSUM[par] && MODS[par] ? par : "");
   const crumb = $("pcrumb");
   if (crumb) crumb.textContent = !cur ? "TERA" : grp ? (MODS[grp].label + " › " + (S.tab === grp ? SUBSUM[grp] : cur[1])).toUpperCase() : ("DASHBOARD › " + cur[1]).toUpperCase();
   $("ptitle").textContent = !cur ? "" : (S.tab === grp ? MODS[grp].label : cur[1]);

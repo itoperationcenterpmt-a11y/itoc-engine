@@ -259,7 +259,7 @@ table.rt td.cut{white-space:normal;overflow:visible}
 .warn-t{color:var(--warn-text)}
 .pill{display:inline-flex;align-items:center;gap:6px;font-size:calc(12px*var(--fs));font-weight:500;white-space:nowrap}
 .pill i{width:16px;height:16px;border-radius:50%;display:inline-grid;place-items:center;font-style:normal;font-size:max(var(--minfs),calc(11px*var(--fs)));font-weight:700;color:#fff;flex:none}
-.pill.good i{background:#0b7a0b;color:#fff} .pill.warn i{background:var(--warn);color:#10171e} .pill.crit i{background:var(--crit)} .pill.idle i{background:var(--low)}
+.pill.good i{background:#0b7a0b;color:#fff} .pill.warn i{background:var(--warn);color:#10171e} .pill.crit i{background:var(--crit)} .pill.idle i{background:var(--muted);color:var(--surface)}
 .tag{display:inline-block;font-size:max(var(--minfs),calc(11px*var(--fs)));padding:0 8px;border-radius:10px;background:var(--sunken);color:var(--ink2);white-space:nowrap}
 
 /* perlu perhatian */
@@ -711,7 +711,7 @@ footer{margin-top:24px;color:var(--muted);font-size:calc(12px*var(--fs));display
 .ph-popwrap[hidden]{display:none}
 .userpill{display:inline-flex;align-items:center;gap:8px;height:34px;padding:4px 12px 4px 4px;border-radius:999px;border:1px solid var(--line);background:var(--surface);color:var(--ink);font:600 calc(13px*var(--fs)) var(--f-body);cursor:pointer;box-shadow:var(--shadow);white-space:nowrap;transition:border-color .15s,background .15s}
 .userpill:hover,.userpill[aria-expanded="true"]{border-color:var(--accent);background:var(--wash)}
-.userpill .uav{width:25px;height:25px;border-radius:50%;background:var(--accent);color:#fff;display:grid;place-items:center;font:700 12px var(--f-display);flex:none}
+.userpill .uav{width:25px;height:25px;border-radius:50%;background:var(--accent);color:var(--accent-ink);display:grid;place-items:center;font:700 12px var(--f-display);flex:none}
 .userpill .uname{max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ph-pop{position:absolute;top:calc(100% + 8px);right:0;min-width:210px;background:var(--surface);border:1px solid var(--line);border-radius:14px;box-shadow:0 16px 40px -12px rgba(15,26,42,.28);padding:6px;z-index:40;display:flex;flex-direction:column;gap:2px}
 .ph-pop[hidden]{display:none}
@@ -886,6 +886,8 @@ body.wall .vz-more{display:none}
 /* desktop spacing: little air, so more fits on one screen; the Monitoring Wall keeps its own sizes */
 @media (min-width:901px){
 body:not(.wall) .wrap{padding:14px 18px 36px;max-width:1760px}
+@media (max-width:1300px){.vz-stats .vz-st>span{text-transform:none;letter-spacing:0;white-space:normal}}
+@media (min-width:2300px){body:not(.wall) .wrap{max-width:2200px}}
 body:not(.wall) .panel{padding:11px 14px;gap:7px}
 body:not(.wall) .grid{gap:10px}
 body:not(.wall) .kpi{padding-top:9px;padding-bottom:9px}
@@ -910,7 +912,7 @@ body:not(.wall) .ex-col{height:112px}
 .wallbar .wbrand{gap:10px;flex:none}.wallbar .wbrand .wb-ico{height:36px;width:auto}.wallbar .wb-id{display:flex;flex-direction:column;gap:3px;line-height:1}.wallbar .wbrand .wb-wm{height:17px;width:auto;display:block;align-self:flex-start}.wallbar .wb-id small{font:500 11px var(--f-body);letter-spacing:.14em;text-transform:uppercase;color:#9fb3c9}
 .wallbar .wpage{font:700 calc(18px*var(--fs)) var(--f-display);color:#fff;padding-left:14px;border-left:1px solid rgba(255,255,255,.18);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .wallbar .dutychip{white-space:nowrap;flex:none}.wallbar .wacts{flex-wrap:nowrap;flex:none}
-.wallbar .wctrl{height:38px}.wallbar .wctrl button{width:32px;height:32px}.wallbar .wctrl svg,.wallbar .wico svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.wallbar .wctrl{height:38px}.wallbar .wctrl>button{width:32px;height:32px}.wallbar .wctrl svg,.wallbar .wico svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
 .wallbar .wico{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:38px;min-width:38px;padding:0 10px;border-radius:99px;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.07);color:#dbe6f3;cursor:pointer;position:relative;font:600 13px var(--f-mono)}
 .wallbar .wico[hidden]{display:none}.wallbar .wico:hover{background:rgba(255,255,255,.14);color:#fff}.wallbar .wico:focus-within,.wallbar .wico:focus-visible{outline:2px solid #6da7ec;outline-offset:2px}
 .wallbar .wpick{width:38px;padding:0}.wallbar .wpick select{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;display:block}.wallbar .wpick select option{color:#0f1a2a;background:#fff}
@@ -1154,7 +1156,7 @@ button.loc{cursor:pointer}button.loc:hover{background:var(--sunken)}button.loc:f
 .loc em{font-style:normal;font-size:max(var(--minfs),calc(11px*var(--fs)));line-height:1.15;color:var(--ink2);letter-spacing:-.03em}
 .loc-lg b.crit{background:var(--crit)}.loc-lg b.warn{background:var(--warn)}.loc-lg b.known{background:var(--low)}.loc-lg b.good{background:var(--good)}
 .loc-panel header{flex-wrap:wrap}.loc-panel header .legend{margin-left:auto}
-@media (max-width:1700px){body:not(.wall) .locs{grid-template-columns:repeat(var(--h),minmax(0,1fr));row-gap:8px}}
+@media (max-width:2299px){body:not(.wall) .locs{grid-template-columns:repeat(var(--h),minmax(0,1fr));row-gap:8px}}
 @media (max-width:1080px){body:not(.wall) .locs{grid-template-columns:repeat(auto-fill,minmax(76px,1fr))}}
 @media (max-width:620px){body:not(.wall) .locs{grid-template-columns:repeat(4,minmax(0,1fr))}.loc-panel header .legend{margin-left:0}}
 
